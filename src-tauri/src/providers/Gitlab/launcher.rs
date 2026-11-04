@@ -52,6 +52,7 @@ pub async fn __get_launcher_latest_release(s: &Gitlab, owner: &str, project_id: 
     name: release[0].name.clone(),
     version: release[0].tag_name.clone(),
     assets: assets,
+    engine: None,
   })
 }
 

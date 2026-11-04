@@ -65,3 +65,38 @@ pub async fn __update_repo(s: &Gitlab, repo_id: &str, data: UpdateRepoDtoGitlab)
 
   Ok(())
 }
+
+pub async fn __is_repo_public(s: &Gitlab, repo_id: &str) -> Result<bool> {
+  #[derive(serde::Deserialize)]
+  struct ProjectVisibility {
+    visibility: Visibility,
+  }
+
+  let url = format!("{}/projects/{}", s.host, &repo_id);
+  let resp = s
+    .get(&url)
+    .send()
+    .await
+    .context(format!("Failed to send request to GitLab (is_repo_public) repo_id: {}", &repo_id))?;
+
+  if !resp.status().is_success() {
+    let status = resp.status();
+    let body = resp.text().await?;
+    bail!("__is_repo_public, GitLab API error ({}): {} url: {}", status, body, url);
+  }
+
+  let project: ProjectVisibility = resp.json().await.context("parse GitLab project visibility")?;
+  Ok(project.visibility == Visibility::Public)
+}
+
+pub async fn __set_repo_public(s: &Gitlab, repo_id: &str, public: bool) -> Result<()> {
+  __update_repo(
+    s,
+    repo_id,
+    UpdateRepoDtoGitlab {
+      visibility: Some(if public { Visibility::Public } else { Visibility::Private }),
+      ..UpdateRepoDtoGitlab::default()
+    },
+  )
+  .await
+}

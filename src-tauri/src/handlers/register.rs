@@ -58,6 +58,7 @@ pub fn register_handlers(app: Builder<Wry>) -> Builder<Wry> {
     handlers::verify_install::verify_installed_version,
     handlers::verify_install::cancel_verify_installed_version,
     handlers::verify_install::start_repair_version,
+    handlers::verify_install::repair_engine,
     handlers::release::get_available_versions,
     handlers::release::refresh_available_versions,
     handlers::release::create_release_repos,
@@ -85,6 +86,18 @@ pub fn register_handlers(app: Builder<Wry>) -> Builder<Wry> {
     handlers::patch_install::get_version_patches,
     handlers::patch_install::start_install_patch,
     handlers::patch_install::cancel_install_patch,
+    // engine edition & debug symbols
+    handlers::engine::set_engine_edition,
+    handlers::engine::download_engine_symbols,
+    handlers::engine::delete_engine_symbols,
+    handlers::engine::get_engine_state,
+    handlers::engine::delete_engine_edition,
+    handlers::engine::cancel_engine_operation,
+    crate::utils::engine_detect::detect_engine_version,
+    // engine publish (developer: xray-16 -> engine_1)
+    handlers::engine_publish::list_engine_source_versions,
+    handlers::engine_publish::publish_engine_assets,
+    handlers::engine_publish::cancel_engine_publish,
     // Profiles
     handlers::profiles::get_key_profiles,
     handlers::profiles::add_profile,

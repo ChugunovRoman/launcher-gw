@@ -66,3 +66,39 @@ pub async fn __update_repo(s: &Github, repo_name: &str, data: UpdateRepoDtoGithu
 
   Ok(())
 }
+
+pub async fn __is_repo_public(s: &Github, repo_name: &str) -> Result<bool> {
+  #[derive(serde::Deserialize)]
+  struct RepoVisibility {
+    private: bool,
+  }
+
+  let url = format!("{}/repos/{}/{}", s.host, GITHUB_ORG, repo_name);
+  let resp = s
+    .get(&url)
+    .send()
+    .await
+    .context(format!("Failed to send request to Github (is_repo_public) repo_name: {}", &repo_name))?;
+
+  if !resp.status().is_success() {
+    let status = resp.status();
+    let body = resp.text().await?;
+    bail!("__is_repo_public, Github API error ({}): {} url: {}", status, body, url);
+  }
+
+  let repo: RepoVisibility = resp.json().await.context("parse Github repo visibility")?;
+  Ok(!repo.private)
+}
+
+pub async fn __set_repo_public(s: &Github, repo_name: &str, public: bool) -> Result<()> {
+  __update_repo(
+    s,
+    repo_name,
+    UpdateRepoDtoGithub {
+      visibility: Some(if public { "public" } else { "private" }.to_owned()),
+      private: Some(!public),
+      ..UpdateRepoDtoGithub::default()
+    },
+  )
+  .await
+}

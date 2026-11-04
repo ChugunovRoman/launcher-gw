@@ -54,6 +54,10 @@ pub struct ReleaseGithub {
   pub name: String,
   pub tag_name: String,
   pub assets: Vec<ReleaseAssetGithub>,
+  /// Upload URL template of the release's assets (`{?name,label}` suffix);
+  /// present in release-by-tag responses, stripped by the provider.
+  #[serde(default)]
+  pub upload_url: Option<String>,
   // Optional fields for the release listing (patch chain / release notes).
   #[serde(default)]
   pub body: Option<String>,

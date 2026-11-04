@@ -23,6 +23,7 @@ use crate::handlers::patch_install::{project_id_for, resolve_updates_project};
 use crate::handlers::upload_v2::{UploadCancelMap, build_asset_url, make_tag_name};
 use crate::providers::dto::CreateReleaseAsset;
 use crate::service::main::Service;
+use crate::utils::engine_detect;
 use crate::utils::errors::log_full_error;
 use crate::utils::patch_collect::{self, RepoTagReport};
 
@@ -501,6 +502,8 @@ pub async fn upload_patch(
   // `None` — the frontend has no selection for this folder (collected in an
   // earlier session); everything staged then travels.
   updatedFields: Option<Vec<String>>,
+  // Engine build pin for patches that touched the engine (plan §4.9).
+  engineVersion: Option<String>,
 ) -> Result<PatchUploadResult, String> {
   let target = StageTarget {
     app: app.clone(),
@@ -520,6 +523,7 @@ pub async fn upload_patch(
     deletedFiles,
     baseReleaseTag,
     updatedFields,
+    engineVersion,
   )
   .await;
 
@@ -582,6 +586,7 @@ async fn run_upload_patch(
   deleted_files: Vec<String>,
   base_release_tag: Option<String>,
   updated_fields: Option<Vec<String>>,
+  engine_version: Option<String>,
 ) -> Result<PatchUploadResult, StageFailure<PatchUploadStage>> {
   use PatchUploadStage as Stage;
   let app = &reporter.target.app;
@@ -622,6 +627,15 @@ async fn run_upload_patch(
   if !Path::new(patch_dir).is_dir() {
     return Err(reporter.fail(Stage::Prepare, format!("Patch dir does not exist: {}", patch_dir), None));
   }
+  // A hand-typed pin becomes a tag lookup and a cache dir name on the
+  // player's side: reject anything that cannot be one.
+  let manual_engine_pin = engine_detect::normalize_manual_pin(engine_version.as_deref()).map_err(|code| {
+    reporter.fail(
+      Stage::Prepare,
+      format!("Invalid engine version '{}'", engine_version.as_deref().unwrap_or("")),
+      Some(code),
+    )
+  })?;
 
 
   // Get api_client (drop Service guard immediately, mirrors upload_v2).
@@ -686,6 +700,37 @@ async fn run_upload_patch(
       .add_file_to_repo(&project_id, ".gitkeep", "", "Initialize updates repo", DEFAULT_BRANCH)
       .await;
   }
+
+  // Engine pin (fixes plan §1.2): a patch that changes engine binaries
+  // (`bin/*.dll|exe`) is checked against the xray-16 tags — xrCore of the
+  // patch (else of the game source folder) carries its commit. Detected and
+  // no pin passed → the detected build is the pin; a pin passed by hand is
+  // kept and only compared.
+  let engine_version = {
+    let touches_engine = engine_detect::has_engine_binaries(Path::new(patch_dir));
+    let game_source = game_source_dir.as_deref().filter(|s| !s.is_empty()).map(Path::new);
+    let mut sources: Vec<&Path> = vec![Path::new(patch_dir)];
+    sources.extend(game_source);
+    let outcome = engine_detect::detect_for_upload(service, &sources, touches_engine, Some(name)).await;
+    if let engine_detect::DetectOutcome::Detected(d) = &outcome {
+      reporter.log(format!(
+        "Engine build detected: {} (commit {}, published in engine_1: {})",
+        d.version.as_deref().unwrap_or("not an xray-16 release"),
+        d.commit.as_deref().unwrap_or("unknown"),
+        if d.published_checked { if d.published { "yes" } else { "no" } } else { "not checked" }
+      ));
+    }
+    let (pin, warnings) = engine_detect::decide_engine_pin(manual_engine_pin.as_deref(), &outcome);
+    for w in warnings {
+      reporter.warn(Stage::Prepare, w.message, Some(w.code));
+    }
+    match (&pin, &manual_engine_pin) {
+      (Some(p), None) => reporter.log(format!("Engine pin (detected): {}", p)),
+      (Some(p), Some(_)) => reporter.log(format!("Engine pin: {}", p)),
+      _ => {}
+    }
+    pin
+  };
   reporter.done(Stage::Prepare);
 
   // ------------------------------------------------------------------
@@ -761,6 +806,7 @@ async fn run_upload_patch(
     deleted_files,
     updated_fields: fe_updated_fields,
     breaks_saves,
+    engine_version: engine_version.filter(|s| !s.is_empty()),
   };
 
   reporter.log("Packing patch archives ...".to_string());
@@ -778,6 +824,7 @@ async fn run_upload_patch(
     pack_dir_str.clone(),
     PATCH_CHUNK_SIZE_MB,
     patch_pack_excludes(),
+    None,
     None,
     Some(patch_meta),
     Vec::new(),

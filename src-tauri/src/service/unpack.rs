@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use zip::ZipArchive;
 
@@ -41,6 +41,12 @@ impl ServiceUnpacker {
 
   /// Extract `file_path` into `extract_to`.
   ///
+  /// `skip_mod_files` enables the engine-archive denylist (plan §4.7): engine
+  /// artifacts carry only `bin/` binaries, so entries the mod owns or ships
+  /// (`fsgame.ltx`, `patches/`, `utils/`, `license*`, `readme*`) are skipped
+  /// with a warning. Game zips pass `false` and extract unchanged (the mod
+  /// ships its own `fsgame.ltx` into the install root).
+  ///
   /// On failure the files already written to disk are listed in the log: the
   /// extraction has no rollback, so that list is the only way to tell what a
   /// half-updated install contains.
@@ -50,170 +56,205 @@ impl ServiceUnpacker {
     file_name: &str,
     file_path: &Path,
     extract_to: &Path,
+    skip_mod_files: bool,
   ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let mut extracted = ExtractedFiles::default();
-    let result = self.extract_zip_inner(release_name, file_name, file_path, extract_to, &mut extracted);
+    let callback = self.callback.clone();
+    let mut progress = |done: usize, total: usize| (callback)(release_name, file_name, done, total);
+    extract_archive(file_name, file_path, extract_to, skip_mod_files, &mut progress, None)
+  }
+}
 
-    if let Err(ref e) = result {
-      log::error!("Failed to extract {:?} into {:?}: {}", file_path, extract_to, e);
-      log_extracted_files(extract_to, &extracted);
-    }
+/// Extract `file_path` into `extract_to`, reporting `progress(done, total)`
+/// (throttled, see below). `written`, when given, receives the relative
+/// '/'-separated path of every file written (engine state bookkeeping).
+/// On failure the files already written are logged (no rollback here).
+fn extract_archive(
+  file_name: &str,
+  file_path: &Path,
+  extract_to: &Path,
+  skip_mod_files: bool,
+  progress: &mut dyn FnMut(usize, usize),
+  written: Option<&mut Vec<String>>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+  let mut extracted = ExtractedFiles::default();
+  let result = extract_archive_inner(file_name, file_path, extract_to, skip_mod_files, progress, written, &mut extracted);
 
-    result
+  if let Err(ref e) = result {
+    log::error!("Failed to extract {:?} into {:?}: {}", file_path, extract_to, e);
+    log_extracted_files(extract_to, &extracted);
   }
 
-  fn extract_zip_inner(
-    &self,
-    release_name: &str,
-    file_name: &str,
-    file_path: &Path,
-    extract_to: &Path,
-    extracted: &mut ExtractedFiles,
-  ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let file = fs::File::open(file_path)?;
-    let mut archive = ZipArchive::new(file)?;
+  result
+}
 
-    if !extract_to.exists() {
-      fs::create_dir_all(extract_to)?;
+fn extract_archive_inner(
+  file_name: &str,
+  file_path: &Path,
+  extract_to: &Path,
+  skip_mod_files: bool,
+  progress: &mut dyn FnMut(usize, usize),
+  mut written: Option<&mut Vec<String>>,
+  extracted: &mut ExtractedFiles,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+  let file = fs::File::open(file_path)?;
+  let mut archive = ZipArchive::new(file)?;
+
+  if !extract_to.exists() {
+    fs::create_dir_all(extract_to)?;
+  }
+
+  let total_files = archive.len();
+  let mut skipped: Vec<String> = Vec::new();
+
+  // Empty archive — signal completion so the UI does not stay stuck at "unpacking".
+  if total_files == 0 {
+    progress(1, 1);
+    return Ok(());
+  }
+
+  // ~2 Hz throttle, same policy as the download progress in `ServiceFiles`:
+  // the frontend rebuilds its whole progress state on every event, and a
+  // dataN.zip with tens of thousands of entries fired one event per entry,
+  // which froze the UI for the length of the extraction. The guaranteed
+  // final 100% call still happens below.
+  const PROGRESS_EMIT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
+  let mut last_emit = std::time::Instant::now();
+
+  for i in 0..total_files {
+    // Первый вызов — сразу (иначе прогресс стоит на нуле до 500 мс),
+    // дальше не чаще PROGRESS_EMIT_INTERVAL.
+    if i == 0 || last_emit.elapsed() >= PROGRESS_EMIT_INTERVAL {
+      progress(i, total_files);
+      last_emit = std::time::Instant::now();
     }
 
-    let total_files = archive.len();
-    let mut skipped: Vec<String> = Vec::new();
+    let mut file = archive.by_index(i)?;
 
-    // Empty archive — signal completion so the UI does not stay stuck at "unpacking".
-    if total_files == 0 {
-      (self.callback)(release_name, file_name, 1, 1);
-      return Ok(());
+    // Plan §4.7: engine archives must never write over mod-owned files —
+    // the mod ships its own `fsgame.ltx`, `patches/` and `utils/` content.
+    // Only target-set (engine) zips get this denylist; game zips extract
+    // into the install root unchanged.
+    if skip_mod_files && is_denied_engine_entry(file.name()) {
+      let name = file.name().to_string();
+      log::warn!("Skipping mod-owned entry '{}' from engine archive '{}'", &name, file_name);
+      skipped.push(name);
+      continue;
     }
 
-    // ~2 Hz throttle, same policy as the download progress in `ServiceFiles`:
-    // the frontend rebuilds its whole progress state on every event, and a
-    // dataN.zip with tens of thousands of entries fired one event per entry,
-    // which froze the UI for the length of the extraction. The guaranteed
-    // final 100% call still happens below.
-    const PROGRESS_EMIT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
-    let mut last_emit = std::time::Instant::now();
-
-    for i in 0..total_files {
-      // Первый вызов — сразу (иначе прогресс стоит на нуле до 500 мс),
-      // дальше не чаще PROGRESS_EMIT_INTERVAL.
-      if i == 0 || last_emit.elapsed() >= PROGRESS_EMIT_INTERVAL {
-        (self.callback)(release_name, file_name, i, total_files);
-        last_emit = std::time::Instant::now();
-      }
-
-      let mut file = archive.by_index(i)?;
-
-      // Ключевое изменение: получаем путь, который безопасен для системы
-      let outpath = match file.enclosed_name() {
-        Some(path) => {
-          // Validate each path component for Windows-illegal characters and
-          // reserved device names (CON, NUL, COM1 …).
-          if !is_safe_path(&path) {
-            let name = file.name().to_string();
-            log::warn!("Skipping archive entry with unsafe path component: {}", &name);
-            skipped.push(name);
-            continue;
-          }
-          extract_to.join(path)
-        }
-        None => {
+    // Ключевое изменение: получаем путь, который безопасен для системы
+    let rel_name: String;
+    let outpath = match file.enclosed_name() {
+      Some(path) => {
+        // Validate each path component for Windows-illegal characters and
+        // reserved device names (CON, NUL, COM1 …).
+        if !is_safe_path(&path) {
           let name = file.name().to_string();
-          log::warn!("Skipping suspicious archive entry: {}", &name);
+          log::warn!("Skipping archive entry with unsafe path component: {}", &name);
           skipped.push(name);
           continue;
         }
-      };
+        rel_name = path.to_string_lossy().replace('\\', "/");
+        extract_to.join(path)
+      }
+      None => {
+        let name = file.name().to_string();
+        log::warn!("Skipping suspicious archive entry: {}", &name);
+        skipped.push(name);
+        continue;
+      }
+    };
 
-      // Используем встроенный метод is_dir() вместо проверки на '/'
-      if file.is_dir() {
-        fs::create_dir_all(&outpath)?;
-      } else {
-        // Убеждаемся, что родительская директория существует
-        if let Some(p) = outpath.parent() {
-          if !p.exists() {
-            fs::create_dir_all(p)?;
-          }
+    // Используем встроенный метод is_dir() вместо проверки на '/'
+    if file.is_dir() {
+      fs::create_dir_all(&outpath)?;
+    } else {
+      // Убеждаемся, что родительская директория существует
+      if let Some(p) = outpath.parent() {
+        if !p.exists() {
+          fs::create_dir_all(p)?;
         }
+      }
 
-        // Remove read-only attribute so File::create does not fail midway
-        // through extraction (leaving a half-updated install).
-        if outpath.exists() {
-          let mut perms = fs::metadata(&outpath)?.permissions();
-          if perms.readonly() {
-            perms.set_readonly(false);
-            fs::set_permissions(&outpath, perms)?;
-          }
+      // Remove read-only attribute so File::create does not fail midway
+      // through extraction (leaving a half-updated install).
+      if outpath.exists() {
+        let mut perms = fs::metadata(&outpath)?.permissions();
+        if perms.readonly() {
+          perms.set_readonly(false);
+          fs::set_permissions(&outpath, perms)?;
         }
+      }
 
-        // Retry file creation up to 3 times on transient permission errors
-        let mut outfile = None;
-        let mut last_err = None;
-        for attempt in 0..3u32 {
-          match fs::File::create(&outpath) {
-            Ok(f) => { outfile = Some(f); break; }
-            Err(e) => {
-              if attempt < 2 {
-                log::warn!("File::create attempt {} failed for {:?}: {}", attempt + 1, outpath, e);
-                std::thread::sleep(std::time::Duration::from_millis(100 * (attempt as u64 + 1)));
-              }
-              last_err = Some(e);
+      // Retry file creation up to 3 times on transient permission errors
+      let mut outfile = None;
+      let mut last_err = None;
+      for attempt in 0..3u32 {
+        match fs::File::create(&outpath) {
+          Ok(f) => { outfile = Some(f); break; }
+          Err(e) => {
+            if attempt < 2 {
+              log::warn!("File::create attempt {} failed for {:?}: {}", attempt + 1, outpath, e);
+              std::thread::sleep(std::time::Duration::from_millis(100 * (attempt as u64 + 1)));
             }
+            last_err = Some(e);
           }
         }
-        let mut outfile = outfile.ok_or_else(|| {
-          let e = last_err.unwrap();
-          format!("Failed to create {:?}: {}", outpath, e)
-        })?;
-
-        // Name the file in the error: a bare `?` here reported only "disk full"
-        // or "access denied" with no way to tell which entry died.
-        let entry_name = file.name().to_string();
-        std::io::copy(&mut file, &mut outfile).map_err(|e| {
-          format!("Failed to write {:?} (archive entry '{}'): {}", outpath, entry_name, e)
-        })?;
-
-        extracted.push(outpath.to_string_lossy().into_owned());
       }
+      let mut outfile = outfile.ok_or_else(|| {
+        let e = last_err.unwrap();
+        format!("Failed to create {:?}: {}", outpath, e)
+      })?;
 
-      // Установка прав доступа для Unix
-      #[cfg(unix)]
-      {
-        use std::os::unix::fs::PermissionsExt;
-        if let Some(mode) = file.unix_mode() {
-          fs::set_permissions(&outpath, fs::Permissions::from_mode(mode))?;
-        }
+      // Name the file in the error: a bare `?` here reported only "disk full"
+      // or "access denied" with no way to tell which entry died.
+      let entry_name = file.name().to_string();
+      std::io::copy(&mut file, &mut outfile).map_err(|e| {
+        format!("Failed to write {:?} (archive entry '{}'): {}", outpath, entry_name, e)
+      })?;
+
+      extracted.push(outpath.to_string_lossy().into_owned());
+      if let Some(list) = written.as_deref_mut() {
+        list.push(rel_name.clone());
       }
     }
 
-    // Skipping is a warning, not a failure. Failing here used to mark the whole
-    // install as unsuccessful *after* the archive had already been written to
-    // disk (and there is no rollback), so a single mod folder whose name ends
-    // with a space made every install of that version fail forever.
-    if !skipped.is_empty() {
-      log::warn!(
-        "Skipped {} archive entries with unsafe names while extracting {:?}: {}{}",
-        skipped.len(),
-        file_path,
-        skipped
-          .iter()
-          .take(UNPACK_SKIPPED_LOG_LIMIT)
-          .cloned()
-          .collect::<Vec<_>>()
-          .join(", "),
-        if skipped.len() > UNPACK_SKIPPED_LOG_LIMIT { ", …" } else { "" }
-      );
+    // Установка прав доступа для Unix
+    #[cfg(unix)]
+    {
+      use std::os::unix::fs::PermissionsExt;
+      if let Some(mode) = file.unix_mode() {
+        fs::set_permissions(&outpath, fs::Permissions::from_mode(mode))?;
+      }
     }
-
-    // Финальный вызов callback
-    (self.callback)(release_name, file_name, total_files, total_files);
-    log::info!(
-      "Successfully extracted {:?} to {:?} ({} files written, {} skipped)",
-      file_path, extract_to, extracted.total, skipped.len()
-    );
-
-    Ok(())
   }
+
+  // Skipping is a warning, not a failure. Failing here used to mark the whole
+  // install as unsuccessful *after* the archive had already been written to
+  // disk (and there is no rollback), so a single mod folder whose name ends
+  // with a space made every install of that version fail forever.
+  if !skipped.is_empty() {
+    log::warn!(
+      "Skipped {} archive entries with unsafe names while extracting {:?}: {}{}",
+      skipped.len(),
+      file_path,
+      skipped
+        .iter()
+        .take(UNPACK_SKIPPED_LOG_LIMIT)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", "),
+      if skipped.len() > UNPACK_SKIPPED_LOG_LIMIT { ", …" } else { "" }
+    );
+  }
+
+  // Финальный вызов callback
+  progress(total_files, total_files);
+  log::info!(
+    "Successfully extracted {:?} to {:?} ({} files written, {} skipped)",
+    file_path, extract_to, extracted.total, skipped.len()
+  );
+
+  Ok(())
 }
 
 /// Dump what already landed on disk so a broken install can be cleaned up by
@@ -231,6 +272,181 @@ fn log_extracted_files(extract_to: &Path, extracted: &ExtractedFiles) {
     extracted.names.len(),
     extracted.names.join(", ")
   );
+}
+
+// ---------------------------------------------------------------------------
+// Engine dirs (plans/launcher/engine-distribution-fixes-plan.md §1.4)
+// ---------------------------------------------------------------------------
+
+/// Progress of an engine extraction: `(zip file name, entries done, total)`.
+pub(crate) type EngineExtractProgress<'a> = &'a mut dyn FnMut(&str, usize, usize);
+
+/// Sibling work dir of `dir`: `<parent>/.<name>.<suffix>`.
+fn sibling_dir(dir: &Path, suffix: &str) -> anyhow::Result<PathBuf> {
+  let parent = dir.parent().ok_or_else(|| anyhow::anyhow!("engine dir {:?} has no parent", dir))?;
+  let name = dir
+    .file_name()
+    .ok_or_else(|| anyhow::anyhow!("engine dir {:?} has no name", dir))?
+    .to_string_lossy();
+  Ok(parent.join(format!(".{}.{}", name, suffix)))
+}
+
+fn remove_dir_if_exists(dir: &Path) {
+  if dir.exists() {
+    if let Err(e) = fs::remove_dir_all(dir) {
+      log::warn!("Cannot remove {:?}: {}", dir, e);
+    }
+  }
+}
+
+/// Extract every zip of `zips` into `dest` with the engine denylist and
+/// return the written entries (relative, '/'-separated, deduplicated, sorted).
+fn extract_engine_zips(zips: &[PathBuf], dest: &Path, progress: EngineExtractProgress<'_>) -> anyhow::Result<Vec<String>> {
+  let mut written: Vec<String> = Vec::new();
+  for zip in zips {
+    let label = zip.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut on_progress = |done: usize, total: usize| progress(&label, done, total);
+    extract_archive(&label, zip, dest, true, &mut on_progress, Some(&mut written))
+      .map_err(|e| anyhow::anyhow!("extract '{}': {}", label, e))?;
+  }
+  written.sort();
+  written.dedup();
+  Ok(written)
+}
+
+/// Install a complete engine build into the edition dir `engine_dir`
+/// atomically (fixes plan §1.4): the engine zips (and symbols zips, if any)
+/// are extracted into `.<dir>.staging`, `state.files` (sha256 per engine
+/// file) and `state.symbols` are filled and written there, then `<dir>` is
+/// renamed to `.<dir>.old`, the staging dir to `<dir>`, and `.old` is
+/// removed. Any failure removes the staging dir and puts `.old` back, so the
+/// previous build stays intact and no file of it survives a success.
+///
+/// Never use it for the flat Windows `bin/` (it holds the game itself) —
+/// only `symbols` are ever added there (`add_engine_symbols`).
+pub(crate) fn install_engine_dir_atomic(
+  engine_dir: &Path,
+  engine_zips: &[PathBuf],
+  symbols_zips: &[PathBuf],
+  state: &mut crate::utils::engine::EngineDirState,
+  progress: EngineExtractProgress<'_>,
+) -> anyhow::Result<()> {
+  use anyhow::Context;
+
+  let staging = sibling_dir(engine_dir, "staging")?;
+  let old = sibling_dir(engine_dir, "old")?;
+
+  // Leftovers of an interrupted run: a stray `.old` next to a missing dir is
+  // the previous build caught between the two renames — restore it.
+  remove_dir_if_exists(&staging);
+  if old.exists() {
+    if engine_dir.exists() {
+      remove_dir_if_exists(&old);
+    } else {
+      log::warn!("Restoring engine dir {:?} from an interrupted swap", engine_dir);
+      fs::rename(&old, engine_dir).with_context(|| format!("restore {:?}", old))?;
+    }
+  }
+
+  let filled = (|| -> anyhow::Result<()> {
+    fs::create_dir_all(&staging).with_context(|| format!("create {:?}", staging))?;
+    let files = extract_engine_zips(engine_zips, &staging, progress)?;
+    state.files.clear();
+    for rel in files {
+      let sha = crate::utils::hash::sha256_file(&staging.join(&rel), None, None)?;
+      state.files.insert(rel, sha);
+    }
+    state.symbols = extract_engine_zips(symbols_zips, &staging, progress)?;
+    if !staging.join(crate::utils::resources::game_exe()).is_file() {
+      log::warn!("Engine archives of {:?} carry no {}", engine_dir, crate::utils::resources::game_exe());
+    }
+    crate::utils::engine::write_engine_state(&staging, state)
+  })();
+  if let Err(e) = filled {
+    remove_dir_if_exists(&staging);
+    return Err(e);
+  }
+
+  // Swap. A running engine keeps its dir locked on Windows: the first rename
+  // fails and nothing changed.
+  let had_old = engine_dir.exists();
+  if had_old {
+    if let Err(e) = fs::rename(engine_dir, &old) {
+      remove_dir_if_exists(&staging);
+      return Err(e).with_context(|| format!("move {:?} aside (is the game running?)", engine_dir));
+    }
+  }
+  if let Err(e) = fs::rename(&staging, engine_dir) {
+    if had_old {
+      if let Err(back) = fs::rename(&old, engine_dir) {
+        log::error!("Rollback of {:?} failed: {} (previous build left in {:?})", engine_dir, back, old);
+      }
+    }
+    remove_dir_if_exists(&staging);
+    return Err(e).with_context(|| format!("move {:?} into place", staging));
+  }
+  remove_dir_if_exists(&old);
+  log::info!(
+    "Engine {} installed into {:?} ({} files, {} symbol entries)",
+    state.version,
+    engine_dir,
+    state.files.len(),
+    state.symbols.len()
+  );
+  Ok(())
+}
+
+/// Add the symbols zips to an existing engine dir (edition dir or the flat
+/// Windows `bin/`): extract into `.<dir>.symbols.staging`, then move every
+/// entry into `engine_dir`. On failure the entries moved so far are removed
+/// again. Returns the moved entries (for `EngineDirState::symbols`).
+pub(crate) fn add_engine_symbols(engine_dir: &Path, symbols_zips: &[PathBuf], progress: EngineExtractProgress<'_>) -> anyhow::Result<Vec<String>> {
+  use anyhow::Context;
+
+  let staging = sibling_dir(engine_dir, "symbols.staging")?;
+  remove_dir_if_exists(&staging);
+  let result = (|| -> anyhow::Result<Vec<String>> {
+    let entries = extract_engine_zips(symbols_zips, &staging, progress)?;
+    let mut moved: Vec<String> = Vec::new();
+    for rel in &entries {
+      let from = staging.join(rel);
+      let to = engine_dir.join(rel);
+      let step = (|| -> std::io::Result<()> {
+        if let Some(parent) = to.parent() {
+          fs::create_dir_all(parent)?;
+        }
+        if to.is_file() {
+          fs::remove_file(&to)?;
+        }
+        fs::rename(&from, &to)
+      })();
+      if let Err(e) = step {
+        let _ = crate::utils::engine::delete_listed_files(engine_dir, &moved);
+        return Err(e).with_context(|| format!("move symbol entry '{}' into {:?}", rel, engine_dir));
+      }
+      moved.push(rel.clone());
+    }
+    Ok(moved)
+  })();
+  remove_dir_if_exists(&staging);
+  result
+}
+
+/// Plan §4.7 denylist for engine archives: entries the mod owns (`fsgame.ltx`),
+/// ships itself (`patches/*`, `utils/*`) or that are pure documentation
+/// (`license*`, `readme*`, matched on the file name) are never extracted over
+/// the install. Comparison is case-insensitive and '/'-normalized — Windows
+/// file systems are case-insensitive, and a `FSGAME.LTX` entry would otherwise
+/// still overwrite the mod's `fsgame.ltx`.
+fn is_denied_engine_entry(entry_name: &str) -> bool {
+  let normalized = entry_name.replace('\\', "/");
+  let lower = normalized.to_ascii_lowercase();
+  let bare = lower.trim_end_matches('/');
+  if bare == "fsgame.ltx" || lower.starts_with("patches/") || lower.starts_with("utils/") {
+    return true;
+  }
+  let file_name = bare.rsplit('/').next().unwrap_or(bare);
+  file_name.starts_with("license") || file_name.starts_with("readme")
 }
 
 /// Windows reserved device names that must not appear as file/directory names.
@@ -294,6 +510,145 @@ mod tests {
     assert_eq!(extracted.total, UNPACK_EXTRACTED_LOG_LIMIT + 25);
     assert_eq!(extracted.names.len(), UNPACK_EXTRACTED_LOG_LIMIT);
     assert_eq!(extracted.names[0], "file0.txt");
+  }
+
+  fn temp_root(tag: &str) -> PathBuf {
+    let root = std::env::temp_dir().join(format!("gw-unpack-{}-{}", std::process::id(), tag));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    root
+  }
+
+  fn make_zip(path: &Path, entries: &[(&str, &[u8])]) -> PathBuf {
+    use std::io::Write;
+    let mut zip = zip::ZipWriter::new(fs::File::create(path).unwrap());
+    for (name, data) in entries {
+      zip.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+      zip.write_all(data).unwrap();
+    }
+    zip.finish().unwrap();
+    path.to_path_buf()
+  }
+
+  fn no_progress() -> impl FnMut(&str, usize, usize) {
+    |_: &str, _: usize, _: usize| {}
+  }
+
+  #[test]
+  fn engine_dir_install_replaces_the_old_build_atomically() {
+    use crate::utils::engine::{EngineDirState, read_engine_state};
+    let root = temp_root("atomic");
+    let dir = root.join("bin").join("linux_amd64_debug");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("old_only.so"), b"old").unwrap();
+    fs::write(dir.join("xr_3da"), b"old").unwrap();
+
+    let engine = make_zip(&root.join("engine.zip"), &[("xr_3da", b"new"), ("libxrCore.so", b"core"), ("fsgame.ltx", b"mod")]);
+    let symbols = make_zip(&root.join("symbols.zip"), &[("xr_3da.debug", b"dbg")]);
+    let mut state = EngineDirState::new("1.2.3", "debug", Some("ubuntu".into()));
+    install_engine_dir_atomic(&dir, &[engine], &[symbols], &mut state, &mut no_progress()).unwrap();
+
+    // New build only: files of the previous one do not survive.
+    assert_eq!(fs::read(dir.join("xr_3da")).unwrap(), b"new");
+    assert!(!dir.join("old_only.so").exists());
+    // The denylist still applies.
+    assert!(!dir.join("fsgame.ltx").exists());
+    assert_eq!(state.files.keys().collect::<Vec<_>>(), ["libxrCore.so", "xr_3da"]);
+    assert_eq!(state.files["xr_3da"], crate::utils::hash::sha256_file(&dir.join("xr_3da"), None, None).unwrap());
+    assert_eq!(state.symbols, ["xr_3da.debug"]);
+    assert_eq!(read_engine_state(&dir), Some(state));
+    // No work dirs left behind.
+    let leftovers: Vec<_> = fs::read_dir(root.join("bin")).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(leftovers, ["linux_amd64_debug"]);
+    let _ = fs::remove_dir_all(&root);
+  }
+
+  #[test]
+  fn engine_dir_install_rolls_back_on_a_broken_archive() {
+    let root = temp_root("rollback");
+    let dir = root.join("bin").join("linux_amd64_debug");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("xr_3da"), b"old").unwrap();
+
+    let good = make_zip(&root.join("good.zip"), &[("xr_3da", b"new")]);
+    let broken = root.join("broken.zip");
+    fs::write(&broken, b"not a zip").unwrap();
+    let mut state = crate::utils::engine::EngineDirState::new("2.0", "debug", None);
+    assert!(install_engine_dir_atomic(&dir, &[good, broken], &[], &mut state, &mut no_progress()).is_err());
+
+    // The previous build is untouched, the staging dir is gone.
+    assert_eq!(fs::read(dir.join("xr_3da")).unwrap(), b"old");
+    assert!(!root.join("bin").join(".linux_amd64_debug.staging").exists());
+    assert!(!root.join("bin").join(".linux_amd64_debug.old").exists());
+    let _ = fs::remove_dir_all(&root);
+  }
+
+  #[test]
+  fn engine_dir_install_restores_an_interrupted_swap() {
+    // A crash between the two renames leaves only `.old`: it is the previous
+    // build and is put back before the next attempt.
+    let root = temp_root("interrupted");
+    let bin = root.join("bin");
+    let old = bin.join(".linux_amd64_debug.old");
+    fs::create_dir_all(&old).unwrap();
+    fs::write(old.join("xr_3da"), b"old").unwrap();
+    let dir = bin.join("linux_amd64_debug");
+    let broken = root.join("broken.zip");
+    fs::write(&broken, b"not a zip").unwrap();
+    let mut state = crate::utils::engine::EngineDirState::new("2.0", "debug", None);
+    assert!(install_engine_dir_atomic(&dir, &[broken], &[], &mut state, &mut no_progress()).is_err());
+    assert_eq!(fs::read(dir.join("xr_3da")).unwrap(), b"old");
+    assert!(!old.exists());
+    let _ = fs::remove_dir_all(&root);
+  }
+
+  #[test]
+  fn symbols_are_added_into_an_existing_dir() {
+    let root = temp_root("symbols");
+    let dir = root.join("bin");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("xrEngine.exe"), b"exe").unwrap();
+    fs::write(dir.join("xrCore.pdb"), b"stale").unwrap();
+    let symbols = make_zip(
+      &root.join("symbols.zip"),
+      &[("xrCore.pdb", b"pdb"), ("sub/xrGame.pdb", b"pdb"), ("readme.txt", b"doc")],
+    );
+    let added = add_engine_symbols(&dir, &[symbols], &mut no_progress()).unwrap();
+    assert_eq!(added, ["sub/xrGame.pdb", "xrCore.pdb"]);
+    assert_eq!(fs::read(dir.join("xrCore.pdb")).unwrap(), b"pdb");
+    assert!(dir.join("sub").join("xrGame.pdb").exists());
+    assert!(!dir.join("readme.txt").exists());
+    assert!(dir.join("xrEngine.exe").exists());
+    assert!(!root.join(".bin.symbols.staging").exists());
+
+    // Deleting exactly the recorded list leaves the dir as it was otherwise.
+    assert_eq!(crate::utils::engine::delete_listed_files(&dir, &added).unwrap(), 2);
+    assert!(!dir.join("sub").exists());
+    assert!(dir.join("xrEngine.exe").exists());
+    let _ = fs::remove_dir_all(&root);
+  }
+
+  /// Plan §4.7: engine archives must never touch mod-owned files.
+  #[test]
+  fn engine_denylist_covers_mod_owned_entries() {
+    // The mod ships its own fsgame.ltx — root exact match only.
+    assert!(is_denied_engine_entry("fsgame.ltx"));
+    assert!(is_denied_engine_entry("FSGAME.LTX"));
+    assert!(is_denied_engine_entry("patches/"));
+    assert!(is_denied_engine_entry("patches/x.ltx"));
+    assert!(is_denied_engine_entry("Patches\\x.ltx"));
+    assert!(is_denied_engine_entry("utils/"));
+    assert!(is_denied_engine_entry("utils/foo.script"));
+    // Name-based checks work at any depth, case-insensitively.
+    assert!(is_denied_engine_entry("license.txt"));
+    assert!(is_denied_engine_entry("docs/README.md"));
+    assert!(is_denied_engine_entry("License.rtf"));
+    // Binaries and renderers are the payload — always extracted.
+    assert!(!is_denied_engine_entry("xr_3da"));
+    assert!(!is_denied_engine_entry("bin/xrEngine.exe"));
+    assert!(!is_denied_engine_entry("xrRender_R4.dll"));
+    // Only names STARTING with license/readme are denied.
+    assert!(!is_denied_engine_entry("mylicensecheck.dll"));
   }
 
   #[cfg(windows)]

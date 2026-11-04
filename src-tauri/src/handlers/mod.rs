@@ -4,6 +4,8 @@ pub mod compress;
 pub mod configs;
 pub mod continue_download_version;
 pub mod dto;
+pub mod engine;
+pub mod engine_publish;
 pub mod faction_settings;
 pub mod logger;
 pub mod patch_install;

@@ -1,6 +1,6 @@
 use crate::{
   configs::AppConfig::{AppConfig, FileProgress, VersionProgress},
-  handlers::dto::{DownlaodFileStat, DownloadProgress, DownloadStatus, ManifestFileKind},
+  handlers::dto::{DownlaodFileStat, DownloadProgress, DownloadStatus, EngineInstallRequest, ManifestFileKind},
   service::{files::ServiceFiles, get_release::ServiceGetRelease, main::Service, unpack::ServiceUnpacker},
   utils::errors::log_full_error,
 };
@@ -103,6 +103,73 @@ pub fn enrich_file_progress(file: &mut FileProgress, manifest: Option<&crate::ha
   file.target = entry.target.clone();
 }
 
+/// Can the engine `edition` (+ symbols) of a published build be installed on
+/// `target` (fixes plan §1.1)? Windows + release needs no engine zip (the
+/// flat `bin/` ships with the game), every other edition needs one — after
+/// the distro → `generic` fallback of `select_engine_assets`. Wanted symbols
+/// must be published too. Err = `ENGINE_NOT_AVAILABLE_FOR_PLATFORM`.
+pub(crate) fn check_engine_available(
+  assets: &[crate::service::index::EngineAsset],
+  target: &crate::utils::engine::EngineTarget,
+  edition: &str,
+  want_symbols: bool,
+) -> Result<(), &'static str> {
+  let selection = crate::utils::engine::select_engine_assets(assets, target, edition);
+  if !target.is_flat_edition(edition) && selection.engine.is_empty() {
+    return Err(crate::handlers::engine::ERR_ENGINE_NOT_AVAILABLE_FOR_PLATFORM);
+  }
+  if want_symbols && selection.symbols.is_empty() {
+    return Err(crate::handlers::engine::ERR_ENGINE_NOT_AVAILABLE_FOR_PLATFORM);
+  }
+  Ok(())
+}
+
+/// Engine part of a fresh download (fixes plan §1.1): None for a release
+/// without an engine pin (legacy: the Windows engine is the flat `bin/` of
+/// the game files). With a pin, the build must be installable on this
+/// machine BEFORE anything is downloaded — otherwise a Linux/macOS install
+/// would finish "successfully" with no engine at all. The artifacts come from
+/// the index, else straight from the provider (`resolve_engine_artifacts`);
+/// Windows + release without symbols needs no lookup at all.
+async fn plan_engine_install(
+  service: &Arc<Mutex<Service>>,
+  version_name: &str,
+  pin: Option<String>,
+  edition: &'static str,
+  want_symbols: bool,
+) -> Result<Option<EngineInstallRequest>, String> {
+  let Some(pin) = pin else {
+    return Ok(None);
+  };
+  let target = crate::utils::engine::EngineTarget::current();
+  if !target.is_flat_edition(edition) || want_symbols {
+    let (_, engine) = crate::handlers::engine::resolve_engine_artifacts(service, version_name, &pin)
+      .await
+      .map_err(|e| {
+        log_full_error(&e);
+        crate::handlers::engine::engine_error_string(&e)
+      })?;
+    if let Err(code) = check_engine_available(&engine.assets, &target, edition, want_symbols) {
+      log::error!(
+        "start_download_version '{}': engine {} has no {} build (symbols: {}) for {}/{}/{:?}",
+        version_name,
+        &pin,
+        edition,
+        want_symbols,
+        target.os,
+        target.arch,
+        target.distro
+      );
+      return Err(code.to_string());
+    }
+  }
+  Ok(Some(EngineInstallRequest {
+    version: pin,
+    edition: edition.to_string(),
+    symbols: want_symbols,
+  }))
+}
+
 #[tauri::command]
 pub async fn start_download_version(
   app: tauri::AppHandle,
@@ -115,11 +182,24 @@ pub async fn start_download_version(
   installPath: String,
   versionName: String,
   versionId: Option<u32>,
+  engineEdition: Option<String>,
+  engineSymbols: Option<bool>,
 ) -> Result<(), String> {
   // Guard before insert so a second start cannot orphan the first cancel channel.
   if crate::utils::locks::lock(&channel_map).contains_key(&versionName) {
     return Err(crate::consts::ERR_DOWNLOAD_ALREADY_RUNNING.to_string());
   }
+  // A reinstall over an installed version must not race its patch install,
+  // verify or engine operation (a game session of another version is fine).
+  if let Some(reason) =
+    crate::handlers::engine::version_busy_reason(&app, &versionName, &[crate::handlers::engine::BusyKind::Game]).await
+  {
+    return Err(reason.to_string());
+  }
+  let engine_edition = match engineEdition.as_deref().filter(|e| !e.is_empty()) {
+    Some(raw) => Some(crate::utils::engine::normalize_edition(raw).ok_or_else(|| format!("Unknown engine edition '{}'", raw))?),
+    None => None,
+  };
 
   // Bug C fix: single broadcast channel for the whole command. Previously there
   // were two disconnected channels: `tx`/`rx` (registered first) and `cancel_tx`
@@ -183,6 +263,7 @@ pub async fn start_download_version(
     downloaded_files_cnt: 0,
     total_file_count,
     manifest: selected_version.manifest.clone(),
+    engine: None,
   };
 
   let _ = app.emit(
@@ -229,6 +310,26 @@ pub async fn start_download_version(
   if release.assets.is_empty() {
     log::error!("start_download_version: release '{}' carries no assets — refusing to start", &versionName);
     return Err(crate::consts::ERR_RELEASE_NO_ASSETS.to_string());
+  }
+
+  // Engine (fixes plan §1.1): checked BEFORE anything is downloaded, then
+  // installed by the pipeline's engine stage once the game files are in
+  // place (`download_worker::install_engine_stage`). The request is saved
+  // with the progress, so a resume installs the same engine.
+  let engine_pin = selected_version
+    .manifest
+    .as_ref()
+    .and_then(|m| m.engine.as_ref())
+    .map(|p| p.version.clone())
+    .or_else(|| release.engine.as_ref().map(|e| e.version.clone()))
+    .filter(|s| !s.is_empty());
+  let edition = engine_edition.unwrap_or_else(|| crate::utils::engine::edition_or_default(selected_version.engine_edition.as_deref()));
+  version.engine = plan_engine_install(service.inner(), &versionName, engine_pin, edition, engineSymbols.unwrap_or(false)).await?;
+  log::info!("start_download_version '{}': engine request {:?}", &versionName, &version.engine);
+
+  if rx.try_recv().is_ok() {
+    log::info!("Download task '{}' was cancelled", &versionName);
+    return Err(crate::consts::ERR_USER_CANCELLED.to_string());
   }
 
   version.total_file_count = release.assets.len() as u32;
@@ -323,4 +424,63 @@ pub async fn start_download_version(
     cancel,
   )
   .await
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::handlers::engine::ERR_ENGINE_NOT_AVAILABLE_FOR_PLATFORM;
+  use crate::service::index::EngineAsset;
+  use crate::utils::engine::EngineTarget;
+
+  fn asset(os: &str, distro: Option<&str>, edition: &str, symbols: bool) -> EngineAsset {
+    let kind = if symbols { "symbols" } else { "engine" };
+    let name = match distro {
+      Some(d) => format!("{}-{}-{}-amd64-{}.zip", kind, os, d, edition),
+      None => format!("{}-{}-amd64-{}.zip", kind, os, edition),
+    };
+    EngineAsset {
+      name,
+      size: 1,
+      url: String::new(),
+      sha256: None,
+      os: os.to_string(),
+      distro: distro.map(str::to_string),
+      arch: "amd64".to_string(),
+      edition: edition.to_string(),
+      symbols,
+    }
+  }
+
+  const WINDOWS: EngineTarget = EngineTarget { os: "windows", distro: None, arch: "amd64" };
+  const FEDORA: EngineTarget = EngineTarget { os: "linux", distro: Some("fedora"), arch: "amd64" };
+
+  #[test]
+  fn windows_release_needs_no_engine_zip() {
+    assert_eq!(check_engine_available(&[], &WINDOWS, "release", false), Ok(()));
+    // Symbols must be published when asked for.
+    assert_eq!(check_engine_available(&[], &WINDOWS, "release", true), Err(ERR_ENGINE_NOT_AVAILABLE_FOR_PLATFORM));
+    let assets = vec![asset("windows", None, "release", true)];
+    assert_eq!(check_engine_available(&assets, &WINDOWS, "release", true), Ok(()));
+  }
+
+  #[test]
+  fn other_editions_need_an_engine_zip_for_this_platform() {
+    let assets = vec![asset("windows", None, "release", false), asset("linux", Some("ubuntu"), "debug", false)];
+    assert_eq!(check_engine_available(&assets, &WINDOWS, "debug", false), Err(ERR_ENGINE_NOT_AVAILABLE_FOR_PLATFORM));
+    // Another distro only: no build for this machine.
+    assert_eq!(check_engine_available(&assets, &FEDORA, "debug", false), Err(ERR_ENGINE_NOT_AVAILABLE_FOR_PLATFORM));
+    assert_eq!(check_engine_available(&assets, &FEDORA, "release", false), Err(ERR_ENGINE_NOT_AVAILABLE_FOR_PLATFORM));
+  }
+
+  #[test]
+  fn linux_falls_back_to_the_generic_build() {
+    let assets = vec![asset("linux", Some("generic"), "release", false)];
+    assert_eq!(check_engine_available(&assets, &FEDORA, "release", false), Ok(()));
+    // Symbols come from the same (generic) build.
+    assert_eq!(check_engine_available(&assets, &FEDORA, "release", true), Err(ERR_ENGINE_NOT_AVAILABLE_FOR_PLATFORM));
+    let mut assets = assets;
+    assets.push(asset("linux", Some("generic"), "release", true));
+    assert_eq!(check_engine_available(&assets, &FEDORA, "release", true), Ok(()));
+  }
 }

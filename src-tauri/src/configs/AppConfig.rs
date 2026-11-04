@@ -42,6 +42,20 @@ pub struct Version {
   #[serde(default)]
   pub is_local: bool,
 
+  // Engine of this version (plans/launcher/engine-distribution-fixes-plan.md
+  // §1.3). What is actually installed lives on disk in
+  // `<engine_dir>/.gw_engine.json` (`utils::engine::EngineDirState`).
+  /// Edition chosen by the player (`release`/`debug`/`mixed`/`mastergold`),
+  /// written only after its engine was downloaded successfully.
+  /// None = default (`release`).
+  #[serde(default)]
+  pub engine_edition: Option<String>,
+  /// Target engine version (xray-16 release tag): the main manifest pin, then
+  /// the pin of the last installed patch. Written BEFORE the download, so a
+  /// failed download shows up as "engine needs an update".
+  #[serde(default)]
+  pub engine_pin: Option<String>,
+
   pub manifest: Option<ReleaseManifest>,
 }
 
@@ -67,6 +81,10 @@ pub struct VersionProgress {
   pub total_file_count: u32,
 
   pub manifest: Option<ReleaseManifest>,
+  /// Engine to install after the game files (fresh download of a release
+  /// with an engine pin). None = no engine stage (legacy release, repair).
+  #[serde(default)]
+  pub engine: Option<crate::handlers::dto::EngineInstallRequest>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VersionProgressUpload {
@@ -489,6 +507,34 @@ impl Default for AppConfig {
 impl AppConfig {
   pub fn should_apply_key_profile(&self) -> bool {
     self.apply_key_profile.unwrap_or(self.selected_profile.is_some())
+  }
+
+  /// Key in `installed_versions` of the version known as `name`: the map key
+  /// itself, else the entry whose `name`, `path` or `installed_path` matches.
+  /// HashMap iteration order is arbitrary, so several matches resolve to the
+  /// smallest key — the same entry every time.
+  pub fn installed_key(&self, name: &str) -> Option<String> {
+    if self.installed_versions.contains_key(name) {
+      return Some(name.to_string());
+    }
+    self
+      .installed_versions
+      .iter()
+      .filter(|(_, v)| v.name == name || v.path == name || v.installed_path == name)
+      .map(|(k, _)| k)
+      .min()
+      .cloned()
+  }
+
+  /// Installed version known as `name` (see `installed_key`).
+  pub fn installed_version(&self, name: &str) -> Option<&Version> {
+    self.installed_key(name).and_then(|k| self.installed_versions.get(&k))
+  }
+
+  /// Mutable installed version known as `name` (see `installed_key`).
+  pub fn installed_version_mut(&mut self, name: &str) -> Option<&mut Version> {
+    let key = self.installed_key(name)?;
+    self.installed_versions.get_mut(&key)
   }
 
   /// Загружает конфиг из файла. Если файла нет — создаёт новый с first_run = true.

@@ -17,6 +17,8 @@
     status,
   } from "../store/pack";
   import { configReady } from "../store/main";
+  import { versions } from "../store/upload";
+  import { errorText, hasErrorCode, translateBackendError, translateEngineWarning } from "../lib/errorCodes";
   import { choosePath, chooseFilePath } from "../utils/path";
   import { DEFAULT_EXCLUDE_PATTERNS } from "../consts";
 
@@ -28,9 +30,46 @@
   let targetPath = $state("");
   let chunkSize = $state(2000);
   let exePath = $state("");
+  // Engine build (xray-16 tag) the release is pinned to; empty = detected
+  // from bin/xrCore.dll of the source (nothing detected = bundled engine).
+  let engineVersion = $state("");
+  // Game release the pack is for: the detected build is checked against its engine_1.
+  let packReleaseName = $state("");
+  let engineDetecting = $state(false);
+  let engineDetection = $state<EngineDetection | null>(null);
+  let engineDetectError = $state("");
+  // Engine pin outcome of the last successful pack.
+  let packEngineVersion = $state<string | null>(null);
+  let packEngineWarnings = $state<EngineWarning[]>([]);
 
   async function chooseSrcPath() {
-    await choosePath((selected) => (packPath = selected));
+    await choosePath((selected) => {
+      packPath = selected;
+      engineDetection = null;
+      engineDetectError = "";
+      void detectEngine();
+    });
+  }
+
+  /// Engine build of `<packPath>/bin/xrCore.dll` (fixes plan §1.2): prefills
+  /// an empty pin; the pack detects it again and warns on a mismatch.
+  async function detectEngine() {
+    if (!packPath.trim() || engineDetecting) return;
+    engineDetecting = true;
+    engineDetection = null;
+    engineDetectError = "";
+    try {
+      const detection = await invoke<EngineDetection>("detect_engine_version", {
+        sourcePath: packPath,
+        releaseName: packReleaseName.trim(),
+      });
+      engineDetection = detection;
+      if (detection.version && !engineVersion.trim()) engineVersion = detection.version;
+    } catch (e) {
+      engineDetectError = errorText(e);
+    } finally {
+      engineDetecting = false;
+    }
   }
   async function chooseTargetPath() {
     await choosePath((selected) => (targetPath = selected));
@@ -41,6 +80,9 @@
   type PackResult = {
     skippedFiles: string[];
     totalFilesCount: number;
+    engineVersion: string | null;
+    engineDetection: EngineDetection | null;
+    engineWarnings: EngineWarning[];
   };
 
   async function startPack() {
@@ -57,6 +99,8 @@
     $success = false;
     $error = "";
     $skippedFiles = [];
+    packEngineVersion = null;
+    packEngineWarnings = [];
 
     try {
       await invoke<AppConfig>("set_pack_paths", { source: packPath, target: targetPath });
@@ -66,8 +110,12 @@
         targetPath: targetPath,
         chunkSize,
         exePath: exePath && exePath.length ? exePath : null,
+        engineVersion: engineVersion.trim() || null,
+        releaseName: packReleaseName.trim() || null,
         excludePatterns: DEFAULT_EXCLUDE_PATTERNS,
       });
+      packEngineVersion = result?.engineVersion ?? null;
+      packEngineWarnings = result?.engineWarnings ?? [];
 
       $progress = 100;
       // `success` survives the effect below (which immediately clears
@@ -83,7 +131,7 @@
       // used to end up as an unhandled rejection — the user only saw the button
       // reset (item 33).
       console.error("pack failed: ", e);
-      $error = e instanceof Error ? e.message : String(e);
+      $error = translateBackendError(e, $_);
       $progress = 0;
       $isInProcess = false;
       $finish = false;
@@ -161,6 +209,71 @@
   </div>
 
   <div class="input-group">
+    <!-- svelte-ignore a11y_label_has_associated_control -->
+    <label class="input-label">{$_("app.pack.releaseName")}</label>
+    <div class="input-row">
+      <input
+        type="text"
+        list="pack-release-names"
+        bind:value={packReleaseName}
+        disabled={$isInProcess}
+        placeholder={$_("app.pack.releaseNameHint")}
+        class="uuid-input" />
+      <datalist id="pack-release-names">
+        {#each $versions as v (v.path + "|" + v.name)}
+          <option value={v.name}></option>
+        {/each}
+      </datalist>
+    </div>
+  </div>
+
+  <div class="input-group">
+    <label class="input-label">{$_("app.pack.engineVersion")}</label>
+    <div class="input-row">
+      <input
+        type="text"
+        bind:value={engineVersion}
+        disabled={$isInProcess}
+        placeholder={$_("app.pack.engineVersionHint")}
+        class="uuid-input" />
+      <button type="button" onclick={detectEngine} class="choose-btn" disabled={$isInProcess || engineDetecting || !packPath.trim()}>
+        {#if engineDetecting}
+          <Spin size={14} />
+        {:else}
+          {$_("app.engineDetect.button")}
+        {/if}
+      </button>
+    </div>
+    {#if engineDetection}
+      <div class="engine-detect-line">
+        {#if engineDetection.version}
+          {$_("app.engineDetect.detected", { values: { version: engineDetection.version } })}
+          {#if packReleaseName.trim()}
+            {#if engineDetection.published}
+              <span class="ok-text">{$_("app.engineDetect.published")}</span>
+            {:else}
+              <span class="pack-warning">{$_("app.engineDetect.notPublished")}</span>
+            {/if}
+          {/if}
+        {:else}
+          <span class="pack-warning">{$_("app.engineDetect.notReleaseBuild")}</span>
+        {/if}
+        {#if engineDetection.commit}
+          <span class="engine-detect-commit">{$_("app.engineDetect.commit", { values: { commit: engineDetection.commit.slice(0, 12) } })}</span>
+        {/if}
+      </div>
+    {:else if engineDetectError}
+      <div class="engine-detect-line">
+        {#if hasErrorCode(engineDetectError, "ENGINE_BINARY_NOT_FOUND")}
+          {$_("app.engineDetect.noEngine")}
+        {:else}
+          <span class="pack-warning">{$_("app.engineDetect.failed")}: {translateBackendError(engineDetectError, $_)}</span>
+        {/if}
+      </div>
+    {/if}
+  </div>
+
+  <div class="input-group">
     <label class="input-label">{$_("app.pack.chunkSize")}</label>
     <div class="input-row">
       <input type="number" min="1" step="1" bind:value={chunkSize} placeholder={$_("app.pack.chunkSize")} class="uuid-input" />
@@ -186,6 +299,16 @@
     {#if $skippedFiles.length}
       <div class="pack-warning">{$_("app.pack.skippedFiles", { values: { count: $skippedFiles.length } })}</div>
     {/if}
+    <div class="pack-summary">
+      {#if packEngineVersion}
+        {$_("app.pack.enginePinned", { values: { version: packEngineVersion } })}
+      {:else}
+        {$_("app.pack.engineNotPinned")}
+      {/if}
+    </div>
+    {#each packEngineWarnings as w}
+      <div class="pack-warning" title={w.message}>{translateEngineWarning(w, $_)}</div>
+    {/each}
   {/if}
 
   <span
@@ -287,6 +410,31 @@
   }
   .choose-btn:hover {
     background-color: rgba(61, 93, 236, 1);
+  }
+  .choose-btn:disabled {
+    cursor: default;
+    opacity: 0.6;
+  }
+
+  /* Engine pin: detection result of bin/xrCore.dll */
+  .engine-detect-line {
+    -webkit-app-region: no-drag;
+    margin-top: 0.4rem;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    color: #ccc;
+    font-size: 0.85rem;
+  }
+  .engine-detect-line .pack-warning {
+    margin-top: 0;
+  }
+  .engine-detect-commit {
+    color: #888;
+    font-family: monospace;
+  }
+  .ok-text {
+    color: #4caf50;
   }
 
   .packbtn {

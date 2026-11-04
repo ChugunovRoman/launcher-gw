@@ -80,6 +80,7 @@ impl ServiceUpdater {
           name: "Launcher".to_string(),
           version: index.launcher.version,
           assets,
+          engine: None,
         }));
       }
       return Ok(None);

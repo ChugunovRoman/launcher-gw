@@ -17,10 +17,13 @@
     updatePatchUpload,
     getPatchUpload,
     resetPatchUploadProgress,
+    resetPatchUploadForm,
     isPatchUploadActive,
     type PatchUploadState,
   } from "../store/patchUpload";
+  import { openEnginePublish } from "../lib/enginePublish";
   import { PATCH_UPLOAD_STAGES, PATCH_STAGE_LABEL_KEYS, PATCH_HINT_KEYS } from "../lib/patchUpload";
+  import { hasErrorCode, translateBackendError, translateEngineWarning } from "../lib/errorCodes";
 
   import Progress from "../Components/Progress.svelte";
   import Button from "../Components/Button.svelte";
@@ -197,10 +200,12 @@
       if (expandedName !== null && !expandedName.startsWith("__")) {
         const vn = expandedName;
         // Never swap the folder under a patch that is uploading right now.
-        if (vn && !isPatchUploadActive(getPatchUpload(vn)))
+        if (vn && !isPatchUploadActive(getPatchUpload(vn))) {
           updateUploadState(vn, (s) => {
             s.uploadPath = patchResult!.patch_dir;
           });
+          void detectPatchEngine(vn);
+        }
       }
       invoke("set_patch_upload_dir", { path: patchResult.patch_dir });
     } catch (e) {
@@ -247,9 +252,10 @@
           st.status = "done";
           st.result = outcome.result;
           st.repos = outcome.result.repos;
-          st.warnings = [...new Set([...st.warnings, ...outcome.result.warnings])];
+          const engineMessages = new Set(st.engineWarnings.map((w) => w.message));
+          st.warnings = [...new Set([...st.warnings, ...outcome.result.warnings.filter((w) => !engineMessages.has(w))])];
           st.currentStage = null;
-          st.uploadName = "";
+          resetPatchUploadForm(st);
         } else {
           st.status = "failed";
           st.error = { stage: st.currentStage, message: outcome.error, code: null };
@@ -264,10 +270,56 @@
     await choosePath((selected) => {
       updateUploadState(versionName, (s) => {
         s.uploadPath = selected;
+        // The detection belongs to the previous folder.
+        s.engineDetection = null;
+        s.engineDetectError = null;
       });
       invoke("set_patch_upload_dir", { path: selected });
+      void detectPatchEngine(versionName);
     });
   }
+
+  /// Engine build of the patch folder (`<uploadPath>/bin/xrCore.dll`,
+  /// fixes plan §1.2): prefills an empty engine pin and shows whether the
+  /// build is published in engine_1 of the release.
+  async function detectPatchEngine(versionName: string) {
+    const state = readUploadState(get(patchUploads), versionName);
+    if (!state.uploadPath.trim() || state.engineDetecting) return;
+    const sourcePath = state.uploadPath;
+    updateUploadState(versionName, (s) => {
+      s.engineDetecting = true;
+      s.engineDetection = null;
+      s.engineDetectError = null;
+    });
+    try {
+      const detection = await invoke<EngineDetection>("detect_engine_version", { sourcePath, releaseName: versionName });
+      updateUploadState(versionName, (s) => {
+        if (s.uploadPath !== sourcePath) return;
+        s.engineDetection = detection;
+        if (detection.version && !s.engineVersion.trim()) s.engineVersion = detection.version;
+      });
+    } catch (e) {
+      updateUploadState(versionName, (s) => {
+        if (s.uploadPath === sourcePath) s.engineDetectError = errText(e);
+      });
+    } finally {
+      updateUploadState(versionName, (s) => {
+        s.engineDetecting = false;
+      });
+    }
+  }
+
+  // Detect the engine of the patch folder when a release card opens with a
+  // folder that was not checked yet in this session.
+  $effect(() => {
+    const vn = expandedName;
+    if (!vn || vn.startsWith("__")) return;
+    const s = getPatchUpload(vn);
+    const path = s?.uploadPath ?? lastPatchUploadPath;
+    if (path.trim() && !s?.engineDetection && !s?.engineDetectError && !s?.engineDetecting && !isPatchUploadActive(s)) {
+      void detectPatchEngine(vn);
+    }
+  });
 
   async function handleUploadPatch(event: Event, releaseNameStr: string) {
     event.stopPropagation();
@@ -301,6 +353,7 @@
         // Faction editor props kept by the developer; the backend rebuilds the
         // fragment from them (empty list = no fragment travels with the patch).
         updatedFields: fromCollect && patchResult ? patchResult.fe_updated_fields.filter((f) => feSelectedFields.has(f)) : null,
+        engineVersion: state.engineVersion.trim() || null,
       });
       applyUploadFallback(releaseNameStr, { result });
     } catch (e) {
@@ -975,6 +1028,17 @@
                 {$_("app.releases.getSha")}
               {/if}
             </button>
+            <!-- Engine publish (xray-16 -> engine_1 of this release): a
+                 release-level action, not a step of the patch form. -->
+            <button
+              type="button"
+              class="get-sha-btn"
+              onclick={(e) => {
+                e.stopPropagation();
+                openEnginePublish(version.name);
+              }}>
+              {$_("app.enginePublish.button")}
+            </button>
           </div>
           {#if shaErrors.has(version.name)}
             <div class="expanded-content"><span class="repo-status error">{shaErrors.get(version.name)}</span></div>
@@ -1015,6 +1079,63 @@
                   placeholder={$_("app.releases.patch.name")}
                   class="release-input" />
               </div>
+            </div>
+            <div class="input-group">
+              <label class="input-label">{$_("app.releases.patch.engineVersion")}</label>
+              <div class="input-row">
+                <input
+                  type="text"
+                  value={ups.engineVersion}
+                  disabled={isPatchUploadActive(ups)}
+                  oninput={(e) =>
+                    updateUploadState(version.name, (s) => {
+                      s.engineVersion = (e.target as HTMLInputElement).value;
+                    })}
+                  placeholder={$_("app.releases.patch.engineVersionHint")}
+                  class="release-input" />
+                <button
+                  type="button"
+                  class="choose-btn"
+                  disabled={isPatchUploadActive(ups) || ups.engineDetecting || !ups.uploadPath.trim()}
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    detectPatchEngine(version.name);
+                  }}>
+                  {#if ups.engineDetecting}
+                    <Spin size={14} />
+                  {:else}
+                    {$_("app.engineDetect.button")}
+                  {/if}
+                </button>
+              </div>
+              {#if ups.engineDetection}
+                <div class="engine-detect-line">
+                  {#if ups.engineDetection.version}
+                    {$_("app.engineDetect.detected", { values: { version: ups.engineDetection.version } })}
+                    {#if ups.engineDetection.published}
+                      <span class="repo-status collected">{$_("app.engineDetect.published")}</span>
+                    {:else}
+                      <span class="repo-status error">{$_("app.engineDetect.notPublished")}</span>
+                    {/if}
+                  {:else}
+                    <span class="repo-status error">{$_("app.engineDetect.notReleaseBuild")}</span>
+                  {/if}
+                  {#if ups.engineDetection.commit}
+                    <span class="engine-detect-commit">{$_("app.engineDetect.commit", { values: { commit: ups.engineDetection.commit.slice(0, 12) } })}</span>
+                  {/if}
+                </div>
+              {:else if ups.engineDetectError}
+                <div class="engine-detect-line">
+                  {#if hasErrorCode(ups.engineDetectError, "ENGINE_BINARY_NOT_FOUND")}
+                    {$_("app.engineDetect.noEngine")}
+                  {:else}
+                    <span class="repo-status error">{$_("app.engineDetect.failed")}: {translateBackendError(ups.engineDetectError, $_)}</span>
+                  {/if}
+                </div>
+              {/if}
+              {#each ups.engineWarnings as w}
+                <div class="engine-detect-line repo-status error" title={w.message}>{translateEngineWarning(w, $_)}</div>
+              {/each}
             </div>
             <div class="input-row patch-actions">
               <button
@@ -1206,6 +1327,24 @@
   .get-sha-btn:disabled {
     opacity: 0.6;
     cursor: wait;
+  }
+  /* Only the first header button is pushed to the right edge. */
+  .get-sha-btn + .get-sha-btn {
+    margin-left: 0;
+  }
+
+  /* Engine pin of the patch form: detection result and warnings. */
+  .engine-detect-line {
+    margin-top: 0.4rem;
+    color: #ccc;
+    font-size: 0.85rem;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+  .engine-detect-commit {
+    color: #888;
+    font-family: monospace;
   }
 
   .status-icon {

@@ -144,6 +144,10 @@ fn sync_queue_with_version(
 /// live provider. Adds new files, removes disappeared ones, resets progress
 /// for files whose size or sha changed, refreshes server metadata for all of
 /// them and refuses to touch anything when the server list looks bogus.
+/// Engine artifacts are not files of the queue: the saved engine request
+/// (`VersionProgress::engine`) is installed by the pipeline's engine stage,
+/// so leftovers of an older launcher build are dropped here like any other
+/// file that is not in `assets`.
 async fn reconcile_with_release(
   version: &mut crate::configs::AppConfig::VersionProgress,
   files_to_download: &mut Vec<FileProgress>,
@@ -356,6 +360,14 @@ pub async fn continue_download_version(
   versionName: String,
 ) -> Result<(), String> {
   log::info!("Start continue_download_version, version: {:?}", &versionName);
+
+  // A resume over an installed version (repair) must not race its patch
+  // install, verify or engine operation.
+  if let Some(reason) =
+    crate::handlers::engine::version_busy_reason(&app, &versionName, &[crate::handlers::engine::BusyKind::Game]).await
+  {
+    return Err(reason.to_string());
+  }
 
   // 1. Инициализация каналов отмены
   let cancel = crate::handlers::start_download_version::CancelHandle::new();
@@ -926,6 +938,7 @@ mod tests {
       is_downloaded: false,
       files: map,
       manifest: None,
+      engine: None,
     }
   }
 
@@ -1127,6 +1140,48 @@ mod tests {
     assert_eq!(fp.target.as_deref(), Some("gamedata/x.db"));
     assert!(fp.last_error.is_none(), "corrected manifest must clear BAD_MANIFEST");
     assert_eq!(to_download.len(), 1, "unblocked file must be queued again");
+  }
+
+  /// Engine artifacts are not queue files any more (fixes plan §3 A2): an
+  /// engine zip left in the saved progress by an older build is dropped like
+  /// any file gone from the release (it would otherwise be extracted
+  /// non-atomically), while the saved engine request survives for the
+  /// pipeline's engine stage.
+  #[tokio::test]
+  async fn reconcile_drops_engine_queue_entries_and_keeps_the_engine_request() {
+    let dir = tmp_dir("engine");
+    let mut engine_fp = file("engine-linux-ubuntu-amd64-debug.zip", 10, "https://eng/1", Some("ee"));
+    engine_fp.target = Some("bin/linux_amd64_debug".to_string());
+    let mut version = version(
+      dir.to_str().unwrap(),
+      vec![file("data0.zip", 100, "https://old/1", Some("aa")), engine_fp.clone()],
+    );
+    let request = crate::handlers::dto::EngineInstallRequest {
+      version: "1.2.3".to_string(),
+      edition: "debug".to_string(),
+      symbols: true,
+    };
+    version.engine = Some(request.clone());
+    let mut to_download: Vec<FileProgress> = vec![engine_fp];
+    let mut to_postprocess: Vec<FileProgress> = vec![];
+    let manifest = manifest_of(vec![("data0.zip", 100, Some("aa"), None)]);
+
+    reconcile_with_release(
+      &mut version,
+      &mut to_download,
+      &mut to_postprocess,
+      &[asset("data0.zip", 100, "https://old/1")],
+      Some(&manifest),
+      "test",
+    )
+    .await
+    .expect("reconcile must succeed");
+
+    assert!(!version.files.contains_key("engine-linux-ubuntu-amd64-debug.zip"));
+    assert!(to_download.is_empty(), "the engine zip must leave the queue");
+    assert!(version.files.contains_key("data0.zip"), "game files must survive");
+    assert_eq!(version.total_file_count, 1);
+    assert_eq!(version.engine.as_ref(), Some(&request));
   }
 
   /// D3: queued tasks are rebuilt from the reconciled file list — stale entries

@@ -9,7 +9,6 @@ use crate::{
   configs::{AlifeConfig::AlifeConfig, AppConfig::AppConfig, AppConfig::Version, GameConfig::GameConfig, RunParams, TmpLtx, UserLtx},
   consts::*,
   service::{index::IndexPreset, keybind_manager::KeybindManager},
-  utils::resources::game_exe,
 };
 
 /// What actually happened to an ltx file the launcher tried to patch.
@@ -104,7 +103,7 @@ pub fn alife_ltx_path_in(game_root: &Path) -> PathBuf {
 pub(crate) fn resolve_active_version(config: &AppConfig) -> Option<Version> {
   // Prefer main game next to launcher (same priority as LaunchBtn mainVersion).
   let install = Path::new(&config.install_path);
-  if install.join(BIN_DIR).join(game_exe()).exists() {
+  if crate::utils::engine::has_game_exe(install) {
     return Some(Version {
       id: 0,
       name: String::new(),
@@ -117,6 +116,8 @@ pub(crate) fn resolve_active_version(config: &AppConfig) -> Option<Version> {
       download_path: String::new(),
       installed_updates: vec![],
       is_local: true,
+      engine_edition: None,
+      engine_pin: None,
       manifest: None,
     });
   }
@@ -498,6 +499,8 @@ mod tests {
       download_path: String::new(),
       installed_updates: vec![],
       is_local: true,
+      engine_edition: None,
+      engine_pin: None,
       manifest: None,
     }
   }

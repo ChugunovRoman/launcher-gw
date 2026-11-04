@@ -34,6 +34,17 @@
   import { showDlgFactionPatchApply, factionPatchContext } from "../store/factionSettings";
   import { inspectFactionPatch } from "../lib/factionSettings";
   import { normalizeLaunchError, warnIfTempPath } from "../lib/main";
+  import { engineStates, engineOps, engineProgress, engineErrors, versionTasks, isVersionBusy, type VersionTask } from "../store/engine";
+  import {
+    ENGINE_EDITIONS,
+    DEFAULT_ENGINE_EDITION,
+    refreshEngineState,
+    runEngineOperation,
+    cancelEngineOperation,
+    isCancellableEngineOp,
+    engineProgressPercent,
+  } from "../lib/engine";
+  import { errorText, hasErrorCode, translateBackendError } from "../lib/errorCodes";
   import { COFF_FROM_COMPRESSED_SIZE, DownloadStatus } from "../consts";
   import { Play, Pause, Stop, Installed, CinC, Installed2 } from "../Icons";
   import { FileDown, RotateCw } from "lucide-svelte";
@@ -65,6 +76,37 @@
   let verifyErrors = $state<Map<string, string>>(new Map());
   let repairing = $state<string | null>(null);
   let repairProgress = $state<number | null>(null);
+
+  // Engine block: state, running operation, progress and errors live in the
+  // global store/engine.ts (they survive a tab switch). Local: the two-step
+  // confirmation of deleting an edition folder.
+  let confirmDeleteEdition = $state<{ version: string; edition: string } | null>(null);
+  // Engine choice of the download form of a release (remote card).
+  let downloadEngineEdition = $state<string>(DEFAULT_ENGINE_EDITION);
+  let downloadEngineSymbols = $state(false);
+  // Start/continue errors of a release download (translated codes).
+  let downloadErrors = $state<Map<string, string>>(new Map());
+
+  const ENGINE_OP_LABEL_KEYS: Record<EngineOpKind, string> = {
+    edition: "app.engine.ops.edition",
+    update: "app.engine.ops.update",
+    "symbols-download": "app.engine.ops.symbolsDownload",
+    "symbols-delete": "app.engine.ops.symbolsDelete",
+    "delete-edition": "app.engine.ops.deleteEdition",
+  };
+
+  /// Mark a long-running task of an installed version (isVersionBusy) for the
+  /// duration of `fn`. Refused (returns false) while the version is busy.
+  async function withVersionTask(name: string, task: VersionTask, fn: () => Promise<void>): Promise<boolean> {
+    if ($isVersionBusy(name)) return false;
+    versionTasks.setItem(name, task);
+    try {
+      await fn();
+    } finally {
+      versionTasks.delItem(name);
+    }
+    return true;
+  }
 
   function parseSize(size: number | null): string {
     if (!size) return "";
@@ -131,6 +173,10 @@
   }
 
   async function handleInstallPatch(version: Version, patchName: string) {
+    await withVersionTask(version.name, "patch", () => installPatch(version, patchName));
+  }
+
+  async function installPatch(version: Version, patchName: string) {
     installingPatch = { version: version.name, patch: patchName };
     const name = version.name;
     patchErrors = new Map(patchErrors);
@@ -150,7 +196,18 @@
     patchDownloadInfo = null;
 
     try {
-      await invoke<void>("start_install_patch", { versionName: name, patchName });
+      const result = await invoke<PatchInstallResult>("start_install_patch", { versionName: name, patchName });
+      // The patch is installed even when its engine step failed: the engine
+      // block then offers "Update engine" (engine_pin already points at the
+      // new build).
+      if (result?.engine_error) {
+        patchErrors = new Map(patchErrors).set(
+          name,
+          $_("app.patches.engineFailed", {
+            values: { version: result.engine_version ?? "", error: translateBackendError(result.engine_error, $_) },
+          }),
+        );
+      }
       // Refresh installed_updates in the local store.
       await fetchLocalVersions();
       // Re-check available patches.
@@ -158,13 +215,15 @@
       // Ask about the faction editor settings this patch brought, if any.
       await offerPatchSettings(name, patchName, true);
     } catch (e: any) {
-      const msg = typeof e === "string" ? e : String(e?.message ?? e);
-      patchErrors = new Map(patchErrors).set(name, msg);
+      patchErrors = new Map(patchErrors).set(name, translateBackendError(e, $_));
     } finally {
       installingPatch = null;
       // Clear progress stores so no stale state bleeds into the next install.
       patchInstallProgress.set(null);
       patchDownloadInfo = null;
+      engineProgress.delItem(name);
+      // A patch may move the engine pin (and update the engine).
+      await refreshEngineState(name);
     }
   }
 
@@ -236,6 +295,10 @@
 
   // ---- Integrity check of an installed version (raw files only) ----
   async function handleVerifyIntegrity(version: Version) {
+    await withVersionTask(version.name, "verify", () => verifyIntegrity(version));
+  }
+
+  async function verifyIntegrity(version: Version) {
     const name = version.name;
     verifying = name;
     verifyProgress = null;
@@ -249,8 +312,7 @@
       const report = await invoke<VerifyReport>("verify_installed_version", { versionName: name });
       verifyReports = new Map(verifyReports).set(name, report);
     } catch (e: any) {
-      const msg = typeof e === "string" ? e : String(e?.message ?? e);
-      verifyErrors = new Map(verifyErrors).set(name, msg);
+      verifyErrors = new Map(verifyErrors).set(name, translateBackendError(e, $_));
     } finally {
       verifying = null;
       verifyProgress = null;
@@ -281,10 +343,15 @@
   });
 
   async function handleRepair(version: Version) {
+    await withVersionTask(version.name, "repair", () => repairFiles(version));
+  }
+
+  async function repairFiles(version: Version) {
     const report = verifyReports.get(version.name);
     if (!report || repairing) return;
 
     // Labels may look like "name (target)" — the manifest name is the first part.
+    // Engine entries (report.engine_files) are repaired by repair_engine only.
     const files = [...report.missing, ...report.size_mismatch, ...report.hash_mismatch].map((f) => f.split(" (")[0]);
     if (files.length === 0) return;
 
@@ -296,16 +363,78 @@
 
     try {
       await invoke<void>("start_repair_version", { versionName: version.name, files });
+      // Keep the engine part of the report until the engine is repaired.
       verifyReports = new Map(verifyReports);
-      verifyReports.delete(version.name);
+      if (report.engine_files.length > 0 || report.engine_needs_update) {
+        verifyReports.set(version.name, { ...report, missing: [], size_mismatch: [], hash_mismatch: [] });
+      } else {
+        verifyReports.delete(version.name);
+      }
     } catch (e: any) {
-      const msg = typeof e === "string" ? e : String(e?.message ?? e);
-      verifyErrors = new Map(verifyErrors).set(version.name, msg);
+      verifyErrors = new Map(verifyErrors).set(version.name, translateBackendError(e, $_));
     } finally {
       repairing = null;
       repairProgress = null;
     }
   }
+
+  // ---- Engine edition & debug symbols (installed versions) ----
+  // Every handler re-checks isVersionBusy: <Button isDisabled> only greys the
+  // button out, the click still arrives.
+
+  /// Engine files from the integrity check: bring the current edition to the pin.
+  async function handleRepairEngine(name: string) {
+    if ($isVersionBusy(name)) return;
+    await runEngineOperation(name, "update", "repair_engine");
+    if (!$engineErrors.has(name)) {
+      const report = verifyReports.get(name);
+      if (report) {
+        verifyReports = new Map(verifyReports).set(name, { ...report, engine_files: [], engine_needs_update: false });
+      }
+    }
+  }
+  function handleEngineEditionChange(e: Event, name: string, state: EngineState) {
+    const select = e.currentTarget as HTMLSelectElement;
+    const edition = select.value;
+    // The select keeps showing the edition that is on disk: the choice is
+    // recorded by the backend only after the new engine is installed, and a
+    // failed/cancelled switch must not leave the other option selected.
+    select.value = state.edition;
+    if (edition === state.edition || $isVersionBusy(name)) return;
+    void runEngineOperation(name, "edition", "set_engine_edition", { edition });
+  }
+  /// "Update engine": set_engine_edition with the current edition downloads the target build.
+  function handleUpdateEngine(name: string, state: EngineState) {
+    if ($isVersionBusy(name)) return;
+    void runEngineOperation(name, "update", "set_engine_edition", { edition: state.edition });
+  }
+  function handleDownloadSymbols(name: string) {
+    if ($isVersionBusy(name)) return;
+    void runEngineOperation(name, "symbols-download", "download_engine_symbols");
+  }
+  function handleDeleteSymbols(name: string) {
+    if ($isVersionBusy(name)) return;
+    void runEngineOperation(name, "symbols-delete", "delete_engine_symbols");
+  }
+  /// Two-step: the first click asks for confirmation, the second deletes.
+  function handleDeleteEdition(name: string, edition: string) {
+    if ($isVersionBusy(name)) return;
+    if (confirmDeleteEdition?.version !== name || confirmDeleteEdition.edition !== edition) {
+      confirmDeleteEdition = { version: name, edition };
+      return;
+    }
+    confirmDeleteEdition = null;
+    void runEngineOperation(name, "delete-edition", "delete_engine_edition", { edition });
+  }
+
+  // Engine state of the expanded installed version (re-read on every expand).
+  $effect(() => {
+    const key = $expandedKey;
+    const prefix = localKey("");
+    if (key && key.startsWith(prefix)) {
+      void refreshEngineState(key.slice(prefix.length));
+    }
+  });
 
   function formatInstalledDate(iso: string | null | undefined): string {
     if (!iso) return "";
@@ -360,6 +489,44 @@
     }
   }
 
+  function setDownloadError(name: string, message: string | null) {
+    downloadErrors = new Map(downloadErrors);
+    if (message) downloadErrors.set(name, message);
+    else downloadErrors.delete(name);
+  }
+
+  /// Outcome of a failed start/continue of a release download.
+  function applyDownloadError(name: string, error: unknown) {
+    // Re-read version from store to get fresh wasCanceled flag after async gap.
+    const updatedVersion = $versions.find((v) => v.name === name);
+    if (hasErrorCode(error, "DOWNLOAD_FAILED")) {
+      // Some files failed permanently — the version stays errored with a
+      // Retry button; this is NOT a pause.
+      updateVersionProgress(name, () => ({
+        inProgress: false,
+        isStoped: false,
+        status: DownloadStatus.Error,
+      }));
+    } else if (hasErrorCode(error, "DOWNLOAD_ALREADY_RUNNING")) {
+      // A download for this version is already running (e.g. this Retry
+      // click raced with an in-flight one) — leave the current progress
+      // state alone instead of resetting it to "Start".
+    } else if (hasErrorCode(error, "USER_CANCELLED") && !updatedVersion?.wasCanceled) {
+      updateVersionProgress(name, () => ({
+        inProgress: false,
+        isStoped: true,
+      }));
+    } else {
+      updateVersionProgress(name, () => ({
+        inProgress: false,
+        isStoped: false,
+      }));
+      // Refusals before the download starts (ENGINE_NOT_AVAILABLE_FOR_PLATFORM,
+      // another operation of the version is running, ...).
+      if (!hasErrorCode(error, "USER_CANCELLED")) setDownloadError(name, translateBackendError(error, $_));
+    }
+  }
+
   async function handleContinueDownload(
     event: MouseEvent & {
       currentTarget: EventTarget & HTMLButtonElement;
@@ -381,38 +548,14 @@
       isStoped: false,
       status: DownloadStatus.DownloadFiles,
     }));
+    setDownloadError(version.name, null);
 
     try {
       await invoke<void>("continue_download_version", {
         versionName: version.name,
       });
     } catch (error: any) {
-      // Re-read version from store to get fresh wasCanceled flag after async gap.
-      const updatedVersion = $versions.find((v) => v.name === version.name);
-      const msg = typeof error === "string" ? error : String(error?.message ?? error);
-      if (msg.includes("DOWNLOAD_FAILED")) {
-        // Some files failed permanently — the version stays errored with a
-        // Retry button; this is NOT a pause.
-        updateVersionProgress(version.name, () => ({
-          inProgress: false,
-          isStoped: false,
-          status: DownloadStatus.Error,
-        }));
-      } else if (msg.includes("DOWNLOAD_ALREADY_RUNNING")) {
-        // A download for this version is already running (e.g. this Retry
-        // click raced with an in-flight one) — leave the current progress
-        // state alone instead of resetting it to "Start".
-      } else if (msg.includes("USER_CANCELLED") && !updatedVersion?.wasCanceled) {
-        updateVersionProgress(version.name, () => ({
-          inProgress: false,
-          isStoped: true,
-        }));
-      } else {
-        updateVersionProgress(version.name, () => ({
-          inProgress: false,
-          isStoped: false,
-        }));
-      }
+      applyDownloadError(version.name, error);
     }
   }
 
@@ -541,37 +684,22 @@
       filesProgress: filesProgressFromManifest(manifest),
       status: DownloadStatus.DownloadFiles,
     }));
+    setDownloadError(releaseName, null);
+
+    // Engine choice only for releases that pin an engine build; otherwise the
+    // backend uses its defaults.
+    const pinsEngine = !!manifest.engine?.version;
 
     try {
       await invoke<void>("start_download_version", {
         downloadPath: version.download_path,
         installPath: version.installed_path,
         versionName: version.name,
+        engineEdition: pinsEngine ? downloadEngineEdition : null,
+        engineSymbols: pinsEngine ? downloadEngineSymbols : null,
       });
     } catch (error: any) {
-      const updatedVersion = $versions.find((v) => v.name === releaseName);
-      const msg = typeof error === "string" ? error : String(error?.message ?? error);
-      if (msg.includes("DOWNLOAD_FAILED")) {
-        // Some files failed permanently — keep progress, show Retry.
-        updateVersionProgress(releaseName, () => ({
-          inProgress: false,
-          isStoped: false,
-          status: DownloadStatus.Error,
-        }));
-      } else if (msg.includes("DOWNLOAD_ALREADY_RUNNING")) {
-        // A download for this version is already running — leave the
-        // current progress state alone instead of resetting it to "Start".
-      } else if (msg.includes("USER_CANCELLED") && !updatedVersion!.wasCanceled) {
-        updateVersionProgress(releaseName, () => ({
-          inProgress: false,
-          isStoped: true,
-        }));
-      } else {
-        updateVersionProgress(releaseName, () => ({
-          inProgress: false,
-          isStoped: false,
-        }));
-      }
+      applyDownloadError(releaseName, error);
     }
   }
 
@@ -628,8 +756,9 @@
     event.stopPropagation();
 
     // The backend tracker is the single source of "is running"; while any
-    // game session is live, no other version can be launched.
-    if ($gameStatus.running) return;
+    // game session is live, no other version can be launched. Nor can a
+    // version with a running engine/patch/verify operation.
+    if ($gameStatus.running || $isVersionBusy(version.name)) return;
 
     try {
       await invoke<GameStatus>("run_game", { versionName: version.name, useMain: version.name === $mainVersion?.name });
@@ -640,18 +769,23 @@
   }
   async function deleteVersion(event: Event, version: Version) {
     event.stopPropagation();
+    if ($isVersionBusy(version.name)) return;
 
     $removeVersion = version;
     $showDlgRemoveVersion = true;
   }
   async function handleMoveVerson(version: Version) {
+    if ($isVersionBusy(version.name)) return;
     const selected = await choosePath(() => {});
 
     if (!selected) {
       return;
     }
 
-    await invoke("move_version", { versionName: version.path, dest: selected });
+    const started = await withVersionTask(version.name, "move", async () => {
+      await invoke("move_version", { versionName: version.path, dest: selected });
+    });
+    if (!started) return;
 
     updateLocalVersion(version.name, (version) => ({
       ...version,
@@ -765,7 +899,7 @@
             onclick={(e) => runVersion(e, version)}
             class="choose-btn"
             class:choose-btn-inactive={$gameStatus.running && $gameStatus.version_name === name}
-            disabled={$gameStatus.running && $gameStatus.version_name !== name}
+            disabled={($gameStatus.running && $gameStatus.version_name !== name) || $isVersionBusy(name)}
             style="margin-left: auto; margin-right: 10px; white-space: nowrap">
             {#if $gameStatus.running && $gameStatus.version_name === name}
               {$_("app.launch.inGame")}
@@ -785,6 +919,7 @@
                 type="button"
                 onclick={(e) => deleteVersion(e, version)}
                 class="choose-btn cancel-btn"
+                disabled={$isVersionBusy(name)}
                 style="margin-left: auto; margin-right: 10px">
                 {#if $removeVersionInProcess && $removeVersion?.name === version.name}
                   {$_("app.releases.deleting")}
@@ -796,7 +931,7 @@
             </div>
             <div class="input-group">
               <div class="input-buttons">
-                <Button size="slim" onclick={() => handleMoveVerson(version)}>
+                <Button size="slim" isDisabled={$isVersionBusy(name)} onclick={() => handleMoveVerson(version)}>
                   {$_("app.releases.move")}
                 </Button>
                 <Button size="slim" onclick={() => handleOpenGameDir(version)}>
@@ -810,6 +945,105 @@
                 </Button>
               </div>
             </div>
+
+            <!-- Engine: edition, update, debug symbols, editions on disk
+                 (get_engine_state; hidden for releases without an engine pin). -->
+            {#if $engineStates.get(name)?.supported}
+              {@const st = $engineStates.get(name)!}
+              {@const op = $engineOps.get(name) ?? st.busy}
+              {@const busy = $isVersionBusy(name)}
+              {@const progress = $engineProgress.get(name)}
+              <div class="patch-section engine-group">
+                <div class="patch-section-header">
+                  <span class="patch-section-title">{$_("app.engine.title")}</span>
+                </div>
+                <div class="engine-row">
+                  <span>{$_("app.engine.edition")}</span>
+                  <select class="edition-select" disabled={busy} value={st.edition} onchange={(e) => handleEngineEditionChange(e, name, st)}>
+                    {#each ENGINE_EDITIONS as ed}
+                      <option value={ed}>{$_(`app.engine.editions.${ed}`)}</option>
+                    {/each}
+                  </select>
+                  {#if st.needs_update}
+                    <Button size="slim" isYellow isDisabled={busy} onclick={() => handleUpdateEngine(name, st)}>
+                      {$_("app.engine.update")}
+                    </Button>
+                  {/if}
+                  {#if st.symbols}
+                    <Button size="slim" isDisabled={busy} onclick={() => handleDeleteSymbols(name)}>
+                      {$_("app.engine.deleteSymbols")}
+                    </Button>
+                  {:else}
+                    <Button size="slim" isDisabled={busy} onclick={() => handleDownloadSymbols(name)}>
+                      {$_("app.engine.downloadSymbols")}
+                    </Button>
+                  {/if}
+                </div>
+                <div class="engine-hint">
+                  {$_("app.engine.installedVersion")}: {st.installed_version ?? $_("app.engine.notInstalled")}
+                  · {$_("app.engine.targetVersion")}: {st.target_version ?? "—"}
+                </div>
+                {#if st.needs_update && !op}
+                  <div class="engine-hint engine-warn">{$_("app.engine.needsUpdate")}</div>
+                {/if}
+
+                {#if op}
+                  <div class="patch-install-progress">
+                    <div class="patch-install-stage"><Spin size={12} /> {$_(ENGINE_OP_LABEL_KEYS[op])}</div>
+                    {#if progress}
+                      <div class="patch-dl-info">
+                        {progress.stage === "extract" ? $_("app.engine.stageExtract") : $_("app.engine.stageDownload")}
+                        — {progress.file} ({progress.file_index + 1}/{progress.file_count})
+                        {#if progress.stage === "download"}
+                          · {parseSize(progress.bytes)} / {parseSize(progress.total_bytes)}
+                        {/if}
+                      </div>
+                      <Progress progress={engineProgressPercent(progress)} />
+                    {/if}
+                    {#if isCancellableEngineOp(op)}
+                      <button type="button" class="cancel-btn choose-btn patch-cancel-btn" onclick={() => cancelEngineOperation(name)}>
+                        {$_("app.engine.cancel")}
+                      </button>
+                    {/if}
+                  </div>
+                {/if}
+
+                {#if $engineErrors.has(name)}
+                  <div class="patch-error">{translateBackendError($engineErrors.get(name), $_)}</div>
+                {/if}
+
+                {#if st.editions_on_disk.length > 0}
+                  <div class="patch-subsection">{$_("app.engine.onDisk")}</div>
+                  {#each st.editions_on_disk as d (d.edition)}
+                    <div class="patch-row">
+                      <span class="patch-name">{$_(`app.engine.editions.${d.edition}`)}</span>
+                      <span class="patch-date">{d.version ?? "—"}</span>
+                      {#if d.symbols}
+                        <span class="patch-tag">{$_("app.engine.withSymbols")}</span>
+                      {/if}
+                      <span class="patch-size">{parseSize(d.size_bytes)}</span>
+                      {#if d.current}
+                        <span class="patch-hint">{$_("app.engine.current")}</span>
+                      {:else if d.deletable}
+                        {@const confirming = confirmDeleteEdition?.version === name && confirmDeleteEdition.edition === d.edition}
+                        <button
+                          type="button"
+                          class="choose-btn cancel-btn patch-install-btn"
+                          disabled={busy}
+                          onclick={() => handleDeleteEdition(name, d.edition)}>
+                          {confirming ? $_("app.engine.deleteEditionConfirm") : $_("app.engine.deleteEdition")}
+                        </button>
+                        {#if confirming}
+                          <button type="button" class="choose-btn patch-check-btn" onclick={() => (confirmDeleteEdition = null)}>
+                            {$_("app.dlg.no")}
+                          </button>
+                        {/if}
+                      {/if}
+                    </div>
+                  {/each}
+                {/if}
+              </div>
+            {/if}
 
             <!-- Patch section -->
             <div class="patch-section">
@@ -883,8 +1117,9 @@
                           type="button"
                           class="download-btn patch-install-btn"
                           class:patch-install-btn-busy={installingPatch?.version === name}
-                          disabled={installingPatch?.version === name}
+                          disabled={$isVersionBusy(name)}
                           onclick={() => {
+                            if ($isVersionBusy(name)) return;
                             // Save-breaking patches need an explicit confirm:
                             // after the install the old saves are gone for good.
                             if (patch.breaks_saves) {
@@ -926,6 +1161,20 @@
                       {patchDownloadInfo.sfxValue}
                     </div>
                     <Progress progress={(patchDownloadInfo.bytes / Math.max(patchDownloadInfo.totalBytes, 1)) * 100} />
+                  {:else if $patchInstallProgress.stage === "engine"}
+                    <!-- The patch pins a new engine build: byte progress of
+                         that step arrives as engine-download-progress. -->
+                    {@const ep = $engineProgress.get(name)}
+                    <div class="patch-install-stage">
+                      {$_("app.patches.stageEngine", { values: { version: $patchInstallProgress.file } })}
+                    </div>
+                    {#if ep}
+                      <div class="patch-dl-info">
+                        {ep.stage === "extract" ? $_("app.engine.stageExtract") : $_("app.engine.stageDownload")}
+                        — {ep.file} ({ep.file_index + 1}/{ep.file_count})
+                      </div>
+                      <Progress progress={engineProgressPercent(ep)} />
+                    {/if}
                   {:else}
                     <div class="patch-install-stage">
                       {#if $patchInstallProgress.stage === "download"}
@@ -943,7 +1192,7 @@
                     </div>
                     <Progress progress={$patchInstallProgress.total_progress} />
                   {/if}
-                  {#if $patchInstallProgress.stage === "download"}
+                  {#if $patchInstallProgress.stage === "download" || $patchInstallProgress.stage === "engine"}
                     <button type="button" class="cancel-btn choose-btn patch-cancel-btn" onclick={() => handleCancelInstall(name)}>
                       {$_("app.patches.cancel")}
                     </button>
@@ -964,7 +1213,7 @@
                 <button
                   type="button"
                   class="choose-btn patch-check-btn"
-                  disabled={verifying === name || repairing === name}
+                  disabled={$isVersionBusy(name)}
                   title={$_("app.verify.zipNote")}
                   onclick={() => handleVerifyIntegrity(version)}>
                   {#if verifying === name}
@@ -1027,12 +1276,34 @@
                   <button
                     type="button"
                     class="download-btn patch-install-btn"
-                    disabled={repairing === name}
+                    disabled={$isVersionBusy(name)}
                     onclick={() => handleRepair(version)}>
                     {#if repairing === name}
                       <Spin size={12} /> {$_("app.verify.repairing")}
                     {:else}
                       {$_("app.verify.repair")}
+                    {/if}
+                  </button>
+                {/if}
+                <!-- Engine part of the check: repaired by repair_engine (the
+                     engine block shows its progress), not by the file repair. -->
+                {#if report.engine_files.length > 0 || report.engine_needs_update}
+                  <div class="patch-subsection">{$_("app.verify.engineTitle")}</div>
+                  {#if report.engine_needs_update}
+                    <div class="patch-dl-info">{$_("app.verify.engineNeedsUpdate")}</div>
+                  {/if}
+                  {#each report.engine_files as f}
+                    <div class="patch-row"><span class="patch-name">{f}</span></div>
+                  {/each}
+                  <button
+                    type="button"
+                    class="download-btn patch-install-btn"
+                    disabled={$isVersionBusy(name)}
+                    onclick={() => handleRepairEngine(name)}>
+                    {#if $engineOps.get(name) === "update"}
+                      <Spin size={12} /> {$_("app.verify.repairing")}
+                    {:else}
+                      {$_("app.verify.repairEngine")}
                     {/if}
                   </button>
                 {/if}
@@ -1224,6 +1495,27 @@
                       <label class="input-label-2">{$_(`app.input.checks.${input2Checks}`)} {getInGb(input2Needed)}{$_("app.common.sfx")}</label>
                     {/if}
                   </div>
+                  {#if version.manifest?.engine?.version}
+                    <!-- The release pins an engine build: edition and debug
+                         symbols are installed together with the game. -->
+                    <div class="input-group">
+                      <div class="engine-row">
+                        <span>{$_("app.engine.edition")}</span>
+                        <select class="edition-select" bind:value={downloadEngineEdition}>
+                          {#each ENGINE_EDITIONS as ed}
+                            <option value={ed}>{$_(`app.engine.editions.${ed}`)}</option>
+                          {/each}
+                        </select>
+                        <label class="checkbox-label engine-symbols-label">
+                          <input type="checkbox" bind:checked={downloadEngineSymbols} />
+                          {$_("app.engine.withSymbolsDownload")}
+                        </label>
+                      </div>
+                    </div>
+                  {/if}
+                {/if}
+                {#if downloadErrors.has(version.name)}
+                  <div class="patch-error">{downloadErrors.get(version.name)}</div>
                 {/if}
                 {#if !version.inProgress && !version.isStoped && !isVersionErrored(version)}
                   <div style="margin-bottom: 50px;"></div>
@@ -1520,6 +1812,40 @@
 
   .input-group {
     margin-bottom: 1.25rem;
+  }
+  /* Engine block: edition selector, update / debug-symbols buttons */
+  .engine-group {
+    color: #fff;
+  }
+  .engine-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    color: #fff;
+  }
+  .engine-symbols-label {
+    width: auto;
+    margin-bottom: 0;
+  }
+  .edition-select {
+    -webkit-app-region: no-drag;
+    padding: 4px 8px;
+    border: 1px solid #555;
+    border-radius: 4px;
+    background-color: rgba(255, 255, 255, 0.8);
+    color: #111;
+  }
+  .edition-select:disabled {
+    opacity: 0.6;
+  }
+  .engine-hint {
+    margin-top: 6px;
+    color: rgba(255, 255, 255, 0.75);
+    font-size: 0.85rem;
+  }
+  .engine-warn {
+    color: rgba(236, 180, 61, 1);
   }
   .input-label {
     display: block;

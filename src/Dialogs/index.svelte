@@ -17,6 +17,7 @@
   import FactionPatchApply from "./FactionPatchApply.svelte";
   import FactionGameRunning from "./FactionGameRunning.svelte";
   import FactionResult from "./FactionResult.svelte";
+  import EnginePublish from "./EnginePublish.svelte";
 </script>
 
 <RestartApp />
@@ -37,5 +38,6 @@
 <FactionPatchApply />
 <FactionGameRunning />
 <FactionResult />
+<EnginePublish />
 
 <style></style>

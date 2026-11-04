@@ -1,6 +1,5 @@
 use crate::{
   configs::AppConfig::{AppConfig, Version},
-  consts::BIN_DIR,
   handlers::dto::{DownlaodFileStat, ReleaseManifest},
   providers::dto::AssetSha256,
   service::{create_release::ServiceRelease, get_release::{ServiceGetRelease, ReleaseSource}, main::Service},
@@ -214,15 +213,13 @@ pub async fn get_installed_versions(app_config: tauri::State<'_, Arc<Mutex<AppCo
         Some(value) => Path::new(value).exists(),
         None => false,
       };
-      let path_bin = path.join(BIN_DIR);
-      let path_exe = path_bin.join(game_exe());
       log::debug!(
         "get_installed_versions, filter version: {} installed_path: {} game_exe: {}",
         &v.name,
         &v.installed_path,
         game_exe()
       );
-      if !path.exists() || !((path_bin.exists() && path_exe.exists()) || (engine_path_exists && fsgame_path_exists)) || !path.is_dir() {
+      if !path.exists() || !(crate::utils::engine::has_game_exe(path) || (engine_path_exists && fsgame_path_exists)) || !path.is_dir() {
         continue;
       }
 
@@ -325,18 +322,30 @@ pub async fn delete_installed_version(app_config: tauri::State<'_, Arc<Mutex<App
 #[tauri::command]
 pub async fn has_root_version() -> Result<bool, String> {
   let curr_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+  Ok(crate::utils::engine::has_game_exe(&curr_dir))
+}
 
-  let bin = curr_dir.join(BIN_DIR);
-  if !bin.exists() {
-    return Ok(false);
+/// `engine_edition` / `engine_pin` of a version registered after a download.
+/// A download with an engine request reaches this point only after the
+/// engine stage succeeded, so its edition and pin are recorded. A repair (no
+/// request) keeps what the version had; a release without a request falls
+/// back to the pin of its manifest.
+fn installed_engine_fields(
+  request: Option<&crate::handlers::dto::EngineInstallRequest>,
+  manifest: Option<&ReleaseManifest>,
+  existing: Option<&Version>,
+) -> (Option<String>, Option<String>) {
+  if let Some(request) = request {
+    return (Some(request.edition.clone()), Some(request.version.clone()));
   }
-
-  let xr_engine = bin.join(game_exe());
-  if !xr_engine.exists() {
-    return Ok(false);
-  }
-
-  Ok(true)
+  let edition = existing.and_then(|v| v.engine_edition.clone());
+  let pin = existing.and_then(|v| v.engine_pin.clone()).or_else(|| {
+    manifest
+      .and_then(|m| m.engine.as_ref())
+      .map(|p| p.version.clone())
+      .filter(|s| !s.is_empty())
+  });
+  (edition, pin)
 }
 
 #[tauri::command]
@@ -362,6 +371,12 @@ pub async fn add_installed_version_from_config(app_config: tauri::State<'_, Arc<
     // installed-patch list of an already-installed version (bug fix).
     let existing = config_guard.installed_versions.get(&version.path).cloned();
 
+    // Engine bookkeeping (plans/launcher/engine-distribution-fixes-plan.md
+    // §1.3): the config keeps the chosen edition and the target build only —
+    // what is installed lives in `<engine_dir>/.gw_engine.json`, written by
+    // the pipeline's engine stage (the flat Windows `bin/` included).
+    let (engine_edition, engine_pin) = installed_engine_fields(version.engine.as_ref(), version.manifest.as_ref(), existing.as_ref());
+
     config_guard.installed_versions.insert(
       version.path.clone(),
       Version {
@@ -379,6 +394,8 @@ pub async fn add_installed_version_from_config(app_config: tauri::State<'_, Arc<
           .as_ref()
           .and_then(|m| m.exe_path.clone())
           .or_else(|| existing.as_ref().and_then(|v| v.exe_path.clone())),
+        engine_edition,
+        engine_pin,
         installed_updates: existing.map(|v| v.installed_updates).unwrap_or_default(),
         is_local: false,
       },
@@ -418,6 +435,8 @@ pub async fn add_installed_version_from_local_path(app_config: tauri::State<'_, 
     exe_path: None,
     installed_updates: vec![],
     is_local: true,
+    engine_edition: None,
+    engine_pin: None,
   };
 
   {
@@ -467,6 +486,8 @@ pub async fn add_installed_version_from_ui(
     exe_path: None,
     installed_updates: vec![],
     is_local: true,
+    engine_edition: None,
+    engine_pin: None,
   };
 
   {
@@ -673,4 +694,51 @@ pub async fn get_release_assets_sha(
   log::info!("get_release_assets_sha '{}': {}", &name, &json);
 
   Ok(manifest)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::handlers::dto::{EngineInstallRequest, EnginePin};
+
+  fn installed(edition: Option<&str>, pin: Option<&str>) -> Version {
+    let mut v: Version = serde_json::from_str(r#"{"engine_path":null,"fsgame_path":null,"userltx_path":null,"manifest":null}"#).unwrap();
+    v.engine_edition = edition.map(str::to_string);
+    v.engine_pin = pin.map(str::to_string);
+    v
+  }
+
+  fn manifest(pin: &str) -> ReleaseManifest {
+    ReleaseManifest {
+      engine: Some(EnginePin { version: pin.to_string() }),
+      ..Default::default()
+    }
+  }
+
+  #[test]
+  fn fresh_install_records_the_engine_request() {
+    let request = EngineInstallRequest {
+      version: "1.2".to_string(),
+      edition: "debug".to_string(),
+      symbols: true,
+    };
+    let old = installed(Some("release"), Some("1.0"));
+    assert_eq!(
+      installed_engine_fields(Some(&request), Some(&manifest("1.1")), Some(&old)),
+      (Some("debug".to_string()), Some("1.2".to_string()))
+    );
+  }
+
+  #[test]
+  fn repair_keeps_the_engine_fields_of_the_version() {
+    let old = installed(Some("mixed"), Some("1.0"));
+    assert_eq!(
+      installed_engine_fields(None, Some(&manifest("1.1")), Some(&old)),
+      (Some("mixed".to_string()), Some("1.0".to_string()))
+    );
+    // No pin recorded yet: the manifest pin is the target.
+    let old = installed(None, None);
+    assert_eq!(installed_engine_fields(None, Some(&manifest("1.1")), Some(&old)), (None, Some("1.1".to_string())));
+    assert_eq!(installed_engine_fields(None, Some(&manifest("")), None), (None, None));
+  }
 }

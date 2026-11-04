@@ -9,7 +9,7 @@ use crate::configs::AppConfig::{AppConfig, Version};
 use crate::consts::*;
 use crate::service::game_tracker::{snapshot_process, GameStatus, GameTracker, TrackedGame};
 use crate::service::keybind_manager::KeybindManager;
-use crate::utils::resources::{game_exe, STALKER_LAUNCHER_STEMS};
+use crate::utils::resources::game_exe;
 use crate::utils::split_args::split_args;
 use tauri::{Emitter, Manager};
 
@@ -56,6 +56,9 @@ pub enum LaunchError {
   ExitedImmediately(String),
   LtxPrepareFailed(String),
   ConfigLocked(String),
+  /// An engine download/update/swap of this version is running
+  /// (`engine:<name>` lock, handlers::engine).
+  EngineBusy(String),
 }
 
 impl LaunchError {
@@ -68,6 +71,7 @@ impl LaunchError {
       LaunchError::ExitedImmediately(_) => "exited_immediately",
       LaunchError::LtxPrepareFailed(_) => "ltx_prepare_failed",
       LaunchError::ConfigLocked(_) => "config_locked",
+      LaunchError::EngineBusy(_) => "engine_busy",
     }
   }
 
@@ -79,7 +83,8 @@ impl LaunchError {
       | LaunchError::SpawnFailed(d)
       | LaunchError::ExitedImmediately(d)
       | LaunchError::LtxPrepareFailed(d)
-      | LaunchError::ConfigLocked(d) => d.clone(),
+      | LaunchError::ConfigLocked(d)
+      | LaunchError::EngineBusy(d) => d.clone(),
     }
   }
 }
@@ -103,27 +108,17 @@ fn log_launch_error(e: LaunchError) -> LaunchError {
   e
 }
 
-/// True when the file name of `exe_path` is one of the known Stalker launcher
-/// stubs (Stalker-CoC.exe / Stalker-CoP.exe / Stalker-CS.exe / Stalker.exe).
-fn is_stalker_launcher_stub(exe_path: &str) -> bool {
-  let Some(file_name) = Path::new(exe_path).file_name().and_then(|n| n.to_str()) else {
-    return false;
-  };
-  STALKER_LAUNCHER_STEMS.iter().any(|stem| {
-    if cfg!(windows) {
-      file_name.eq_ignore_ascii_case(&format!("{stem}.exe"))
-    } else {
-      file_name.eq_ignore_ascii_case(stem)
-    }
-  })
-}
-
-// Resolve the launch target (exe, working dir) by priority tiers. The engine is
-// ALWAYS launched directly:
-//   1. version.exe_path          — manifest-provided engine exe. Stalker
+// Resolve the launch target (exe, working dir). The engine is ALWAYS launched
+// directly; the lookup order is `utils::engine::find_engine_exe`
+// (plans/launcher/engine-distribution-fixes-plan.md §1.5):
+//   1. engine_path + fsgame_path — manual engine; CWD = directory of fsgame.ltx
+//   2. chosen edition engine dir — bin/<os>_<arch>_<edition>/<game_exe()>, or
+//                                  the flat bin/ for Windows + release
+//   3. version.exe_path          — manifest-provided engine exe. Stalker
 //                                  launcher stubs are ignored (see below)
-//   2. engine_path + fsgame_path — manual engine; CWD = directory of fsgame.ltx
-//   5. default bin/xrEngine.exe
+//   4. flat bin/<game_exe()>     — legacy flat layout
+//   5. another edition dir of this platform (warned in the log)
+// Nothing found → the flat default path, so the caller reports ExeNotFound.
 //
 // The Stalker-CoC.exe / CoP / CS / Stalker stubs are compiled AutoHotkey
 // wrappers: they check the registry for an installed Call of Pripyat (and just
@@ -133,37 +128,17 @@ fn is_stalker_launcher_stub(exe_path: &str) -> bool {
 // in temp/rar$ paths and on machines without CoP. Launching the engine binary
 // directly avoids all of it, so the stubs are never used.
 pub(crate) fn resolve_launch_target(version: &Version, installed_path: &Path) -> (PathBuf, PathBuf) {
-  // Tier 1: explicit exe_path (relative to installed_path; absolute also works via join)
-  if let Some(exe_rel) = version.exe_path.as_ref() {
-    if is_stalker_launcher_stub(exe_rel) {
-      // Never launch the wrapper stubs — see the comment above.
-      log::info!("launch tier 1: exe_path {:?} is a Stalker launcher stub, ignored", exe_rel);
-    } else {
-      let candidate = installed_path.join(exe_rel);
-      if candidate.exists() {
-        log::info!("launch tier 1 (exe_path): {:?}", candidate);
-        return (candidate, installed_path.to_path_buf());
-      }
-      log::warn!("exe_path set but not found: {:?}; falling through", candidate);
+  match crate::utils::engine::find_engine_exe(installed_path, Some(version)) {
+    Some(found) => {
+      log::info!("launch target ({:?}): exe {:?}, cwd {:?}", found.source, found.exe, found.cwd);
+      (found.exe, found.cwd)
+    }
+    None => {
+      let exe = installed_path.join(BIN_DIR).join(game_exe());
+      log::warn!("launch target: no engine found in {:?}, defaulting to {:?}", installed_path, exe);
+      (exe, installed_path.to_path_buf())
     }
   }
-
-  // Tier 2: manual engine_path + fsgame_path; CWD = directory of fsgame.ltx
-  if let (Some(engine), Some(fsgame)) = (version.engine_path.as_ref(), version.fsgame_path.as_ref()) {
-    let exe = PathBuf::from(engine);
-    let cwd = Path::new(fsgame)
-      .parent()
-      .filter(|p| !p.as_os_str().is_empty())
-      .map(PathBuf::from)
-      .unwrap_or_else(|| installed_path.to_path_buf());
-    log::info!("launch tier 2 (engine_path): exe {:?}, cwd {:?}", exe, cwd);
-    return (exe, cwd);
-  }
-
-  // Tier 5: default bin/xrEngine.exe
-  let exe = installed_path.join(BIN_DIR).join(game_exe());
-  log::info!("launch tier 5 (default engine): {:?}", exe);
-  (exe, installed_path.to_path_buf())
 }
 
 /// Resolve launch target on the backend — never trust a full Version from IPC.
@@ -179,10 +154,7 @@ async fn resolve_version_for_launch(config: &AppConfig, version_name: Option<&st
   }
 
   let name = version_name.unwrap();
-  if let Some(v) = config.installed_versions.values().find(|v| v.name == name || v.path == name) {
-    return Ok(v.clone());
-  }
-  if let Some(v) = config.installed_versions.get(name) {
+  if let Some(v) = config.installed_version(name) {
     return Ok(v.clone());
   }
   if let Some(v) = config.versions.iter().find(|v| v.name == name || v.path == name) {
@@ -263,6 +235,17 @@ async fn run_game_claimed(
       config_guard.selected_provider_id.clone(),
     )
   };
+
+  // The engine dir may be mid-swap: never launch during an engine operation.
+  if let Some(map) = app.try_state::<crate::handlers::upload_v2::UploadCancelMap>() {
+    let map = crate::utils::locks::lock(&map);
+    if [&version.name, &version.path]
+      .iter()
+      .any(|n| !n.is_empty() && map.contains_key(&crate::handlers::engine::engine_lock_key(n)))
+    {
+      return Err(log_launch_error(LaunchError::EngineBusy(format!("Engine operation of '{}' is running", version.name))));
+    }
+  }
 
   let target_path = version.installed_path.clone();
 
@@ -500,7 +483,102 @@ pub fn open_explorer(path: String, createDir: Option<bool>) -> Result<(), String
 
 #[cfg(test)]
 mod tests {
-  use super::is_stalker_launcher_stub;
+  use super::resolve_launch_target;
+  use crate::configs::AppConfig::Version;
+  use crate::utils::engine::{EngineTarget, is_stalker_launcher_stub};
+  use crate::utils::resources::game_exe;
+  use std::path::Path;
+
+  fn version_with_edition(edition: Option<&str>) -> Version {
+    Version {
+      id: 0,
+      name: String::new(),
+      path: String::new(),
+      installed_path: String::new(),
+      engine_path: None,
+      fsgame_path: None,
+      userltx_path: None,
+      exe_path: Some(format!("bin/{}", game_exe())),
+      download_path: String::new(),
+      installed_updates: vec![],
+      is_local: true,
+      engine_edition: edition.map(|s| s.to_owned()),
+      engine_pin: None,
+      manifest: None,
+    }
+  }
+
+  fn fixture(tag: &str) -> std::path::PathBuf {
+    let root = std::env::temp_dir().join(format!("gw-launch-{}-{}", std::process::id(), tag));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    root
+  }
+
+  fn touch(path: &Path) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, b"x").unwrap();
+  }
+
+  #[test]
+  fn chosen_edition_dir_beats_exe_path() {
+    // Flat bundled engine + an edition-dir engine on disk.
+    let root = fixture("beats");
+    touch(&root.join(crate::consts::BIN_DIR).join(game_exe()));
+    let debug = root.join(EngineTarget::current().dir_rel("debug")).join(game_exe());
+    touch(&debug);
+    let (target, cwd) = resolve_launch_target(&version_with_edition(Some("debug")), &root);
+    assert_eq!(target, debug);
+    assert_eq!(cwd, root);
+    let _ = std::fs::remove_dir_all(&root);
+  }
+
+  #[test]
+  fn manual_engine_beats_the_edition_dir() {
+    let root = fixture("manual");
+    touch(&root.join(EngineTarget::current().dir_rel("debug")).join(game_exe()));
+    let mut v = version_with_edition(Some("debug"));
+    v.engine_path = Some(root.join("manual").join(game_exe()).to_string_lossy().into_owned());
+    v.fsgame_path = Some(root.join("game").join("fsgame.ltx").to_string_lossy().into_owned());
+    let (target, cwd) = resolve_launch_target(&v, &root);
+    assert_eq!(target, root.join("manual").join(game_exe()));
+    assert_eq!(cwd, root.join("game"));
+    let _ = std::fs::remove_dir_all(&root);
+  }
+
+  #[test]
+  fn edition_defaults_to_release_when_unset() {
+    let root = fixture("default");
+    let release = root.join(EngineTarget::current().engine_dir_rel("release")).join(game_exe());
+    touch(&release);
+    let (target, _) = resolve_launch_target(&version_with_edition(None), &root);
+    assert_eq!(target, release);
+    let _ = std::fs::remove_dir_all(&root);
+  }
+
+  #[test]
+  fn missing_edition_falls_back_to_exe_path_then_other_editions() {
+    // Flat engine only, the chosen edition dir is missing → exe_path (flat).
+    let root = fixture("flat");
+    touch(&root.join(crate::consts::BIN_DIR).join(game_exe()));
+    let (target, _) = resolve_launch_target(&version_with_edition(Some("debug")), Path::new(&root));
+    assert_eq!(target, root.join("bin").join(game_exe()));
+    let _ = std::fs::remove_dir_all(&root);
+
+    // Only another edition dir on disk → used as the last resort.
+    let root = fixture("other");
+    let mixed = root.join(EngineTarget::current().dir_rel("mixed")).join(game_exe());
+    touch(&mixed);
+    let (target, _) = resolve_launch_target(&version_with_edition(Some("debug")), &root);
+    assert_eq!(target, mixed);
+    let _ = std::fs::remove_dir_all(&root);
+
+    // Nothing at all → the flat default (reported as ExeNotFound later).
+    let root = fixture("none");
+    let (target, _) = resolve_launch_target(&version_with_edition(Some("debug")), &root);
+    assert_eq!(target, root.join("bin").join(game_exe()));
+    let _ = std::fs::remove_dir_all(&root);
+  }
 
   #[test]
   fn stalker_launcher_stub_filter() {

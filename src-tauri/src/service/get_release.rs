@@ -6,7 +6,7 @@ use crate::{
   handlers::dto::ReleaseManifest,
   providers::dto::{ReleaseAssetGit, ReleaseGit, ReleasePlatform, TreeItem},
   service::{index::ReleaseIndexEntry, main::Service},
-  utils::{encoding::read_cp1251_file, patch_markers::read_installed_patches, resources::game_exe},
+  utils::{encoding::read_cp1251_file, patch_markers::read_installed_patches},
 };
 
 use anyhow::{Result, anyhow, bail};
@@ -146,6 +146,8 @@ impl ServiceGetRelease for Service {
               download_path: "".to_owned(),
               installed_updates: vec![],
               is_local: false,
+              engine_edition: None,
+              engine_pin: None,
             })
             .collect();
 
@@ -185,6 +187,8 @@ impl ServiceGetRelease for Service {
         download_path: "".to_owned(),
         installed_updates: vec![],
         is_local: false,
+        engine_edition: None,
+        engine_pin: None,
       })
       .collect();
 
@@ -240,6 +244,8 @@ impl ServiceGetRelease for Service {
               download_path: "".to_owned(),
               installed_updates: vec![],
               is_local: false,
+              engine_edition: None,
+              engine_pin: None,
             })
             .collect();
           self.releases_cache.insert(provider_id, (Instant::now(), versions.clone()));
@@ -288,6 +294,8 @@ impl ServiceGetRelease for Service {
                 download_path: "".to_owned(),
                 installed_updates: vec![],
                 is_local: false,
+                engine_edition: None,
+                engine_pin: None,
               });
               added += 1;
             }
@@ -370,11 +378,15 @@ impl ServiceGetRelease for Service {
           name: entry.name.clone(),
           version: entry.tag.clone(),
           assets,
+          engine: entry.engine.clone(),
         });
       }
     }
 
-    // Fallback: original API path.
+    // Fallback: original API path. The release `engine` section stays None
+    // here: engine operations resolve their artifacts straight from the
+    // engine_1 repo (handlers::engine::resolve_engine_artifacts).
+    log::warn!("get_main_release '{}': not in the static index, falling back to the API (no engine section)", release_name);
 
     let repos = api.get_release_repos_by_name(release_name).await?;
 
@@ -485,13 +497,7 @@ pub async fn get_local_version_from_config(config: &AppConfig) -> Result<Vec<Ver
       continue;
     }
 
-    let bin_path = path.join(BIN_DIR);
-    if !bin_path.exists() {
-      continue;
-    }
-
-    let engine_path = bin_path.join(game_exe());
-    if !engine_path.exists() {
+    if !crate::utils::engine::has_game_exe(&path) {
       continue;
     }
 
@@ -528,6 +534,8 @@ pub async fn get_local_version_from_config(config: &AppConfig) -> Result<Vec<Ver
       installed_path: installed_path_str.clone(),
       download_path: installed_path_str,
       is_local: true,
+      engine_edition: None,
+      engine_pin: None,
     });
   }
 
@@ -539,14 +547,12 @@ pub async fn get_local_version_from_config(config: &AppConfig) -> Result<Vec<Ver
 pub async fn get_main_version_from_config(config: &AppConfig) -> Option<Version> {
   let current_path = Path::new(&config.install_path).to_owned();
 
-  let bin_path = current_path.join(BIN_DIR);
-  let exe_path = bin_path.join(game_exe());
   let gamedata_path = current_path.join(GAMEDATA_DIR);
   let scripts_path = gamedata_path.join(SCRIPTS_DIR);
   let g_script_path = scripts_path.join(SCRIPT_G);
   let mut name = "[UNKNOWN]".to_owned();
 
-  if !bin_path.exists() || !exe_path.exists() {
+  if !crate::utils::engine::has_game_exe(&current_path) {
     return None;
   }
 
@@ -586,6 +592,15 @@ pub async fn get_main_version_from_config(config: &AppConfig) -> Option<Version>
     }
   }
 
+  // The main game may also be registered as an installed version (same
+  // install dir): its engine choice and pin must apply to `useMain` launches
+  // too (fixes plan §1.5).
+  let registered = config
+    .installed_versions
+    .values()
+    .filter(|v| same_dir(Path::new(&v.installed_path), &current_path))
+    .min_by(|a, b| a.path.cmp(&b.path));
+
   Some(Version {
     id: 0,
     name: name.clone(),
@@ -599,5 +614,24 @@ pub async fn get_main_version_from_config(config: &AppConfig) -> Option<Version>
     installed_path: current_path.to_string_lossy().to_string(),
     download_path: current_path.to_string_lossy().to_string(),
     is_local: true,
+    engine_edition: registered.and_then(|v| v.engine_edition.clone()),
+    engine_pin: registered.and_then(|v| v.engine_pin.clone()),
   })
+}
+
+/// Same directory, tolerant to separators / trailing slashes / case on
+/// Windows (canonicalized when both exist).
+fn same_dir(a: &Path, b: &Path) -> bool {
+  if a.as_os_str().is_empty() || b.as_os_str().is_empty() {
+    return false;
+  }
+  if let (Ok(ca), Ok(cb)) = (a.canonicalize(), b.canonicalize()) {
+    return ca == cb;
+  }
+  let norm = |p: &Path| {
+    let s = p.to_string_lossy().replace('\\', "/");
+    let s = s.trim_end_matches('/').to_string();
+    if cfg!(windows) { s.to_lowercase() } else { s }
+  };
+  norm(a) == norm(b)
 }

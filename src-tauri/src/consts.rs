@@ -5,6 +5,9 @@ pub const GITHUB_API_HOST: &str = "https://api.github.com";
 pub const MAIN_DEVELOPER_NAME: &str = "ChugunovRoman";
 pub const GITHUB_ORG: &str = "Global-War-Releases";
 pub const GITHUB_LAUNCHER_REPO_NAME: &str = "launcher-gw";
+/// Public engine repo (`owner/name` on GitHub): its releases carry the engine
+/// artifacts (engine publish), its tags are the engine versions.
+pub const XRAY16_GITHUB_REPO: &str = "ChugunovRoman/xray-16";
 
 pub const GITLAB_API_HOST: &str = "https://gitlab.com/api/v4";
 

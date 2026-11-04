@@ -10,7 +10,7 @@
 // errors are logged but never abort the finished upload).
 // Also exposed as a manual "Re-publish index" button in the Releases view.
 
-use std::{collections::HashMap, time::Duration};
+use std::collections::HashMap;
 
 use anyhow::{Context, Result, bail};
 use serde_json;
@@ -18,7 +18,10 @@ use serde_json;
 use crate::{
   consts::*,
   handlers::dto::{ReleaseManifest, ReleaseManifestFile},
-  providers::{ApiProvider::ApiProvider, dto::Project},
+  providers::{
+    ApiProvider::ApiProvider,
+    dto::{AssetSha256, Project, RepoReleaseAsset},
+  },
   service::index::*,
 };
 
@@ -342,6 +345,8 @@ async fn collect_release_index(api: &(dyn ApiProvider + Send + Sync)) -> Result<
     };
 
     let mut patches: Vec<IndexPatch> = Vec::new();
+    // Patches pinning the same engine build share one engine_1 lookup.
+    let mut engine_by_version: HashMap<String, Option<EngineIndex>> = HashMap::new();
     for updates_repo in &updates_repos {
       let updates_project_id = project_id_for_api(api, updates_repo);
       let repo_releases = match api.get_repo_releases(&updates_project_id).await {
@@ -411,6 +416,34 @@ async fn collect_release_index(api: &(dyn ApiProvider + Send + Sync)) -> Result<
           }
         }
 
+        // Engine pin of the patch (plan §4.9): the player downloads exactly
+        // this build on install, so its artifacts must be in the index — the
+        // release-level `engine` section only covers the main manifest pin.
+        let old_patch_engine = old_entries_by_name
+          .get(&normalize_release_name(&release.name))
+          .and_then(|old| old.patches.iter().find(|p| p.tag == rr.tag_name))
+          .and_then(|p| p.engine.as_ref());
+        let engine = match patch_manifest.as_ref().and_then(|m| m.engine.as_ref()) {
+          Some(pin) if !pin.version.is_empty() => match engine_by_version.get(&pin.version) {
+            Some(cached) => cached.clone(),
+            None => match resolve_engine_index(api, &updates_key, &pin.version).await {
+              Ok(index) => {
+                // Only a successful lookup is shared: after a transient
+                // failure the next patch with the same pin tries again.
+                engine_by_version.insert(pin.version.clone(), index.clone());
+                index
+              }
+              Err(e) => {
+                log::warn!("index: engine resolution of patch '{}' failed: {:#}", &rr.tag_name, e);
+                carry_over_engine(old_patch_engine, Some(&pin.version))
+              }
+            },
+          },
+          // Unreadable manifest: keep the published pin (same as breaks_saves).
+          _ if patch_manifest.is_none() => carry_over_engine(old_patch_engine, None),
+          _ => None,
+        };
+
         patches.push(IndexPatch {
           tag: rr.tag_name,
           base_patch,
@@ -419,6 +452,7 @@ async fn collect_release_index(api: &(dyn ApiProvider + Send + Sync)) -> Result<
           assets: patch_assets,
           updated_fields,
           breaks_saves,
+          engine,
         });
       }
     }
@@ -458,6 +492,36 @@ async fn collect_release_index(api: &(dyn ApiProvider + Send + Sync)) -> Result<
       patches
     };
 
+    // ---- Engine artifacts (the release's engine_1 repo, plan §4.3) ----
+    // Filled only when the main manifest pins an engine version. Legacy
+    // releases (no pin) and releases whose engine_1 has no release for the
+    // pinned version keep `engine: None`.
+    let old_engine = old_entries_by_name
+      .get(&normalize_release_name(&release.name))
+      .and_then(|old| old.engine.as_ref());
+    let engine = match manifest_info.as_ref().map(|m| m.engine.as_ref()) {
+      Some(Some(pin)) if !pin.version.is_empty() => match resolve_engine_index(api, &updates_key, &pin.version).await {
+        Ok(index) => index,
+        Err(e) => {
+          // Transient API failure: keep whatever was published for this
+          // release (same pin only) instead of dropping the engine section
+          // for every player.
+          log::warn!("index: engine resolution for '{}' failed: {:#}", &release.name, e);
+          carry_over_engine(old_engine, Some(&pin.version))
+        }
+      },
+      // Unreadable manifest (CDN hiccup): the pin is unknown, keep the
+      // published section rather than erasing it.
+      None => {
+        if old_engine.is_some() {
+          log::warn!("index: manifest of '{}' is unreadable, keeping the published engine section", &release.name);
+        }
+        carry_over_engine(old_engine, None)
+      }
+      // The manifest pins no engine (legacy release).
+      Some(_) => None,
+    };
+
     release_entries.push(ReleaseIndexEntry {
       name: release.name.clone(),
       path: release.path.clone(),
@@ -466,6 +530,7 @@ async fn collect_release_index(api: &(dyn ApiProvider + Send + Sync)) -> Result<
       manifest: manifest_url,
       assets,
       patches,
+      engine,
       total_files_count: manifest_info.as_ref().map(|m| m.total_files_count).unwrap_or(0),
       total_size: manifest_info.as_ref().map(|m| m.total_size).unwrap_or(0),
       compressed_size: manifest_info.as_ref().map(|m| m.compressed_size).unwrap_or(0),
@@ -568,13 +633,9 @@ fn manifest_url_for(api: &(dyn ApiProvider + Send + Sync), main: &Project) -> St
 /// Returns `None` on any error (non-fatal — the writer should not abort).
 async fn extract_patch_manifest(manifest_url: Option<&str>) -> Option<ReleaseManifest> {
   let url = manifest_url?;
-  let cached = crate::utils::http_cache::fetch(
-    &crate::utils::http_cache::SHARED_CLIENT,
-    url,
-    Duration::from_secs(crate::consts::CACHE_TTL_RAW_FILE_SECS),
-  )
-  .await
-  .ok()?;
+  // Always revalidate (ETag, usually a 304): a manifest re-uploaded within
+  // the raw-file TTL would otherwise be published with its stale content.
+  let cached = crate::utils::http_cache::fetch_force(&crate::utils::http_cache::SHARED_CLIENT, url).await.ok()?;
   serde_json::from_slice(&cached.bytes).ok()
 }
 
@@ -588,16 +649,126 @@ fn project_id_for_api(api: &(dyn ApiProvider + Send + Sync), project: &Project) 
   }
 }
 
+/// Resolve the `engine` section of one release: the assets of the `engine_1`
+/// release `engine_version` (= xray-16 tag, plan §4.3). `Ok(None)` when the
+/// release has no engine_1 repo or no release for that version (legacy
+/// layouts) — only API failures surface as `Err`.
+///
+/// `engine_key` follows the `get_engine_repos_by_name` convention, the same
+/// key as `get_updates_repos_by_name`: on GitLab-like providers
+/// (`is_suppot_subgroups()`) the numeric id of the release group
+/// (`Release::id`), on GitHub the release name (`Release::name`, the repo
+/// description — not the dashed path).
+///
+/// Also the client-side fallback when the published index has no engine
+/// section for the wanted version.
+pub(crate) async fn resolve_engine_index(
+  api: &(dyn ApiProvider + Send + Sync),
+  engine_key: &str,
+  engine_version: &str,
+) -> Result<Option<EngineIndex>> {
+  let engine_repos = api.get_engine_repos_by_name(engine_key).await.context("index: get_engine_repos_by_name")?;
+  let Some(engine_repo) = engine_repos.first() else {
+    return Ok(None);
+  };
+  let project_id = project_id_for_api(api, engine_repo);
+
+  let repo_releases = api.get_repo_releases(&project_id).await.context("index: get_repo_releases (engine_1)")?;
+  let Some(release) = repo_releases.into_iter().find(|r| r.tag_name == engine_version) else {
+    log::warn!("index: engine release '{}' not found in '{}'", engine_version, project_id);
+    return Ok(None);
+  };
+
+  // Server-side state of the assets: sha256 + size (GitLab release links
+  // carry no size, it comes from the package files) and, above all, which
+  // files were really uploaded — GitLab links can point at a file whose
+  // upload never finished.
+  let uploaded: Option<HashMap<String, AssetSha256>> = match api.get_release_assets_sha256(&project_id, engine_version).await {
+    Ok(list) => Some(list.into_iter().map(|a| (a.name.clone(), a)).collect()),
+    Err(e) => {
+      log::warn!(
+        "index: get_release_assets_sha256('{}', '{}') failed, engine assets go without sha256: {:#}",
+        &project_id,
+        engine_version,
+        e
+      );
+      None
+    }
+  };
+
+  Ok(Some(EngineIndex {
+    version: engine_version.to_string(),
+    assets: build_engine_assets(&release.assets, uploaded.as_ref()),
+  }))
+}
+
+/// Engine assets of one `engine_1` release for the index (pure step of
+/// `resolve_engine_index`, testable without a provider):
+/// - only canonical artifact names (platform fields are parsed from them);
+/// - when the server-side list is known (`uploaded`), only assets present in
+///   it: a link/asset without an uploaded file would hand players a 404;
+/// - one asset per platform tuple: a synonym name (`x64`, `Release`) and the
+///   canonical one would both unpack into the same directory, so the asset
+///   under the canonical name wins, otherwise the first listed one.
+fn build_engine_assets(listed: &[RepoReleaseAsset], uploaded: Option<&HashMap<String, AssetSha256>>) -> Vec<EngineAsset> {
+  let mut by_key: HashMap<String, EngineAsset> = HashMap::new();
+  for a in listed {
+    let Some(id) = crate::utils::engine::parse_engine_asset_name(&a.name) else {
+      continue;
+    };
+    let remote = match uploaded {
+      Some(map) => match map.get(&a.name) {
+        Some(r) => Some(r),
+        None => {
+          log::warn!("index: engine asset '{}' is listed but not uploaded, skipped", &a.name);
+          continue;
+        }
+      },
+      None => None,
+    };
+    let canonical = canonical_engine_asset_name(&id);
+    if let Some(existing) = by_key.get(&canonical) {
+      if existing.name == canonical || a.name != canonical {
+        log::warn!("index: engine asset '{}' duplicates '{}', skipped", &a.name, &existing.name);
+        continue;
+      }
+      log::warn!("index: engine asset '{}' replaces its synonym '{}'", &a.name, &existing.name);
+    }
+    by_key.insert(
+      canonical,
+      EngineAsset {
+        name: a.name.clone(),
+        size: a.size.or_else(|| remote.and_then(|r| r.size)).unwrap_or(0),
+        url: a.download_link.clone(),
+        sha256: remote.and_then(|r| r.sha256.clone()),
+        os: id.os,
+        distro: id.distro,
+        arch: id.arch,
+        edition: id.edition.to_string(),
+        symbols: id.symbols,
+      },
+    );
+  }
+  let mut assets: Vec<EngineAsset> = by_key.into_values().collect();
+  assets.sort_by(|a, b| a.name.cmp(&b.name));
+  assets
+}
+
+/// Engine section to publish when the fresh resolution is unusable: the
+/// previously published section, but only for the same engine version when
+/// the pin is known (`expected_version`) — carrying a section of another
+/// version over would install the wrong engine. `None` = pin unknown
+/// (unreadable manifest), the old section is kept as is.
+fn carry_over_engine(old: Option<&EngineIndex>, expected_version: Option<&str>) -> Option<EngineIndex> {
+  old.filter(|e| expected_version.is_none_or(|v| e.version == v)).cloned()
+}
+
 /// Download a release manifest (raw URL) and extract size fields + exe_path.
 /// Returns `None` on any error (non-fatal — the index will just have 0 sizes).
 async fn extract_manifest_info(manifest_url: &str) -> Option<ReleaseManifest> {
-  let cached = crate::utils::http_cache::fetch(
-    &crate::utils::http_cache::SHARED_CLIENT,
-    manifest_url,
-    Duration::from_secs(crate::consts::CACHE_TTL_RAW_FILE_SECS),
-  )
-  .await
-  .ok()?;
+  // Always revalidate (ETag, usually a 304): the main manifest carries the
+  // engine pin, and a pin changed minutes ago must reach the index.
+  let cached = crate::utils::http_cache::fetch_force(&crate::utils::http_cache::SHARED_CLIENT, manifest_url).await.ok()?;
   serde_json::from_slice(&cached.bytes).ok()
 }
 
@@ -767,5 +938,102 @@ mod dev_managed_fields_tests {
     let merged = apply_dev_managed_fields(fresh, Some(existing));
 
     assert!(merged.presets.is_empty());
+  }
+}
+
+#[cfg(test)]
+mod engine_section_tests {
+  use super::*;
+
+  fn listed(name: &str) -> RepoReleaseAsset {
+    RepoReleaseAsset {
+      name: name.to_string(),
+      size: Some(10),
+      download_link: format!("https://x/{}", name),
+    }
+  }
+
+  fn uploaded(names: &[&str]) -> HashMap<String, AssetSha256> {
+    names
+      .iter()
+      .map(|n| {
+        (
+          n.to_string(),
+          AssetSha256 {
+            name: n.to_string(),
+            size: Some(10),
+            sha256: Some(format!("sha-{}", n)),
+          },
+        )
+      })
+      .collect()
+  }
+
+  fn engine(version: &str) -> EngineIndex {
+    EngineIndex { version: version.to_string(), assets: Vec::new() }
+  }
+
+  #[test]
+  fn carry_over_keeps_old_section_when_pin_is_unknown() {
+    let old = engine("1.0");
+    assert_eq!(carry_over_engine(Some(&old), None).map(|e| e.version), Some("1.0".to_string()));
+    assert!(carry_over_engine(None, None).is_none());
+  }
+
+  #[test]
+  fn carry_over_requires_the_same_version_when_pin_is_known() {
+    let old = engine("1.0");
+    assert_eq!(carry_over_engine(Some(&old), Some("1.0")).map(|e| e.version), Some("1.0".to_string()));
+    // The manifest moved to another engine build: the old section must not
+    // be published under the new pin.
+    assert!(carry_over_engine(Some(&old), Some("2.0")).is_none());
+  }
+
+  #[test]
+  fn engine_assets_dedup_prefers_canonical_name() {
+    let assets = build_engine_assets(
+      &[
+        listed("engine-windows-x64-Release.zip"),
+        listed("engine-windows-amd64-release.zip"),
+        listed("symbols-linux-ubuntu-x86_64-debug.zip"),
+        listed("readme.txt"),
+      ],
+      None,
+    );
+    let names: Vec<&str> = assets.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(names, ["engine-windows-amd64-release.zip", "symbols-linux-ubuntu-x86_64-debug.zip"]);
+    assert_eq!(assets[1].arch, "amd64");
+    assert_eq!(assets[1].distro.as_deref(), Some("ubuntu"));
+    assert!(assets[1].symbols);
+  }
+
+  #[test]
+  fn engine_assets_dedup_keeps_first_synonym_without_canonical() {
+    let assets = build_engine_assets(
+      &[listed("engine-windows-x64-Release.zip"), listed("engine-windows-x86_64-release.zip")],
+      None,
+    );
+    let names: Vec<&str> = assets.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(names, ["engine-windows-x64-Release.zip"]);
+  }
+
+  #[test]
+  fn engine_assets_skip_files_not_uploaded() {
+    let up = uploaded(&["engine-windows-amd64-release.zip"]);
+    let assets = build_engine_assets(
+      &[listed("engine-windows-amd64-release.zip"), listed("engine-windows-amd64-debug.zip")],
+      Some(&up),
+    );
+    assert_eq!(assets.len(), 1);
+    assert_eq!(assets[0].name, "engine-windows-amd64-release.zip");
+    assert_eq!(assets[0].sha256.as_deref(), Some("sha-engine-windows-amd64-release.zip"));
+  }
+
+  #[test]
+  fn canonical_name_is_rebuilt_from_parsed_fields() {
+    let id = crate::utils::engine::parse_engine_asset_name("symbols-linux-fedora-aarch64-Debug.zip").unwrap();
+    assert_eq!(canonical_engine_asset_name(&id), "symbols-linux-fedora-arm64-debug.zip");
+    let id = crate::utils::engine::parse_engine_asset_name("engine-windows-x64-Release.zip").unwrap();
+    assert_eq!(canonical_engine_asset_name(&id), "engine-windows-amd64-release.zip");
   }
 }

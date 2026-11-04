@@ -62,6 +62,15 @@ pub trait ApiProvider: Send + Sync {
   async fn create_release(&self, repo_id: &str, tag_name: &str, assets: Vec<CreateReleaseAsset>) -> Result<CreateReleaseResponse>;
   fn get_asset_url(&self) -> String;
 
+  /// Make sure an existing release `tag_name` lists every asset of `assets`
+  /// (name -> download URL). GitLab releases reference their generic-package
+  /// files through release links, and links are only created together with
+  /// the release — files added to an existing release (re-publish, interrupted
+  /// upload) stay invisible to the release listing without this call. Only
+  /// missing names are added. GitHub attaches uploaded assets to the release
+  /// by itself (no-op there).
+  async fn ensure_release_asset_links(&self, project_id: &str, tag_name: &str, assets: &[CreateReleaseAsset]) -> Result<()>;
+
   /// Server-side SHA-256 of every asset of a released tag (no download).
   /// Used to verify uploads and by the "Get SHA" developer tool.
   async fn get_release_assets_sha256(&self, project_id: &str, tag_name: &str) -> Result<Vec<AssetSha256>>;
@@ -82,7 +91,25 @@ pub trait ApiProvider: Send + Sync {
   async fn set_release_visibility(&self, release_id: &str, visibility: bool) -> Result<()>;
   async fn get_release_repos_by_name(&self, release_id: &str) -> Result<Vec<Project>>;
   async fn get_updates_repos_by_name(&self, release_name: &str) -> Result<Vec<Project>>;
+  /// Repos holding the engine artifacts of a game release (`engine_1`).
+  /// Same argument conventions as `get_updates_repos_by_name`: GitHub takes
+  /// the release name, GitLab-like providers the release group id.
+  async fn get_engine_repos_by_name(&self, release_name: &str) -> Result<Vec<Project>>;
   async fn get_repo_releases(&self, project_id: &str) -> Result<Vec<RepoReleaseInfo>>;
+  /// Whether a repo is public. `project_id` as in `get_repo_releases`
+  /// (GitHub: repo name, GitLab: numeric project id).
+  async fn is_repo_public(&self, project_id: &str) -> Result<bool>;
+  /// Make one repo public or private (same `project_id` convention).
+  async fn set_repo_public(&self, project_id: &str, public: bool) -> Result<()>;
+
+  /// Upload URL template (contains `<FILE_NAME>`) for assets of a release
+  /// that ALREADY exists — used to finish an interrupted upload without
+  /// re-creating the release. Providers with a static asset URL template
+  /// (GitLab generic packages) return `get_asset_url()`.
+  async fn get_release_upload_url(&self, project_id: &str, tag_name: &str) -> Result<String> {
+    let _ = (project_id, tag_name);
+    Ok(self.get_asset_url())
+  }
 
   async fn create_group(&self, name: &str, parent_id: &u32) -> Result<CreategGroupResponse>;
   async fn create_repo(&self, name: &str, description: &str, parent_id: &str) -> Result<CreateRepoResponse>;

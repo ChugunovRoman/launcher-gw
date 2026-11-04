@@ -13,6 +13,7 @@ use crate::configs::AppConfig::AppConfig;
 use crate::utils::patch_markers::{InstalledPatch, read_installed_patches, write_patch_marker};
 use crate::consts::MANIFEST_NAME;
 use crate::handlers::dto::ReleaseManifest;
+use crate::handlers::engine::BusyKind;
 use crate::handlers::upload_v2::UploadCancelMap;
 use crate::providers::ApiClient::ApiClient::ApiClient;
 use crate::providers::ApiProvider::ApiProvider;
@@ -52,12 +53,35 @@ pub struct PatchCheckResult {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PatchInstallProgress {
-  /// "download" | "unpack" | "delete" | "done" | "error"
+  /// "download" | "unpack" | "delete" | "engine" | "done" | "error".
+  /// `engine` — the patch pins a new engine build and the engine is being
+  /// brought to it (fixes plan §1.1): emitted at the start (`file_progress`
+  /// 0) and at the end (100) with `file` = the engine version; byte progress
+  /// of that step comes as `engine-download-progress`.
   pub stage: String,
   pub version: String,
   pub file: String,
   pub file_progress: f64,
   pub total_progress: f64,
+  /// Engine update failure (§2 code such as `USER_CANCELLED` /
+  /// `ENGINE_NOT_AVAILABLE_FOR_PLATFORM`, else the error text) on the final
+  /// `engine` and `done` events. The patch itself is installed either way.
+  pub error: Option<String>,
+}
+
+/// Result of `start_install_patch`.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct PatchInstallResult {
+  /// Engine build the patch pins (`engine.version` of its manifest), or None
+  /// when the patch does not touch the engine.
+  pub engine_version: Option<String>,
+  /// The engine dir changed (files downloaded or `.gw_engine.json` updated).
+  pub engine_updated: bool,
+  /// The engine update failed (same value as `PatchInstallProgress::error`).
+  /// The patch stays installed and `engine_pin` already points at the new
+  /// build, so `get_engine_state` reports `needs_update` and the version card
+  /// offers "Update engine" (`set_engine_edition` with the current edition).
+  pub engine_error: Option<String>,
 }
 
 fn install_log(app: &tauri::AppHandle, message: String) {
@@ -65,6 +89,18 @@ fn install_log(app: &tauri::AppHandle, message: String) {
 }
 
 fn install_progress(app: &tauri::AppHandle, stage: &str, version: &str, file: &str, file_progress: f64, total_progress: f64) {
+  install_progress_with_error(app, stage, version, file, file_progress, total_progress, None);
+}
+
+fn install_progress_with_error(
+  app: &tauri::AppHandle,
+  stage: &str,
+  version: &str,
+  file: &str,
+  file_progress: f64,
+  total_progress: f64,
+  error: Option<String>,
+) {
   let _ = app.emit(
     EVT_INSTALL_PROGRESS,
     PatchInstallProgress {
@@ -73,14 +109,16 @@ fn install_progress(app: &tauri::AppHandle, stage: &str, version: &str, file: &s
       file: file.to_string(),
       file_progress,
       total_progress,
+      error,
     },
   );
 }
 
-/// Download one patch asset with retries and manifest verification
+/// Download one asset with retries and manifest verification
 /// (size + sha256 when present). Returns the actual file size.
-/// Resume is out of scope for patch installs: every attempt starts from 0.
-async fn download_patch_asset_verified(
+/// Resume is out of scope here: every attempt starts from 0.
+/// Also used by the engine download commands (handlers/engine.rs).
+pub(crate) async fn download_patch_asset_verified(
   app: &tauri::AppHandle,
   service_files: &Arc<ServiceFiles>,
   api_client: &ApiClient,
@@ -496,7 +534,7 @@ pub async fn start_install_patch(
   service_unpack: tauri::State<'_, Arc<ServiceUnpacker>>,
   versionName: String,
   patchName: String,
-) -> Result<(), String> {
+) -> Result<PatchInstallResult, String> {
   // Guard: only one install per version at a time.
   let cancel_key = format!("patch-install:{}", &versionName);
   if crate::utils::locks::lock(&cancel_map).contains_key(&cancel_key) {
@@ -505,6 +543,16 @@ pub async fn start_install_patch(
   let (cancel_tx, _) = broadcast::channel::<()>(1);
   crate::utils::locks::lock(&cancel_map).insert(cancel_key.clone(), cancel_tx.clone());
   scopeguard::defer! { crate::utils::locks::lock(&cancel_map).remove(&cancel_key); };
+
+  // Not while the engine of this version is being changed, downloaded or
+  // verified (fixes plan §1.6). Checked after our own key is registered, so
+  // an engine operation started from now on sees the install and refuses.
+  // A running game is not a reason: it may be another version.
+  let skip = [BusyKind::PatchInstall, BusyKind::Game];
+  if let Some(reason) = crate::handlers::engine::version_busy_reason(&app, &versionName, &skip).await {
+    log::warn!("start_install_patch '{}': refused, {}", &versionName, reason);
+    return Err(reason.to_string());
+  }
 
   let result = start_install_patch_inner(
     &app,
@@ -534,7 +582,7 @@ async fn start_install_patch_inner(
   service_unpack: &tauri::State<'_, Arc<ServiceUnpacker>>,
   version_name: &str,
   patch_name: &str,
-) -> Result<()> {
+) -> Result<PatchInstallResult> {
   // The tag comes from the updates repo and is used below as a path component
   // (`.patches/<tag>/`, `<tag>.manifest.json`, the marker, the settings
   // fragment). Reject a bad one here, before anything is downloaded or
@@ -688,6 +736,7 @@ async fn start_install_patch_inner(
         } else {
           50.0
         },
+        error: None,
       },
     );
   }
@@ -744,7 +793,8 @@ async fn start_install_patch_inner(
       _ => {
         let dest = extract_to.clone();
         let archive = archive_path.clone();
-        tokio::task::spawn_blocking(move || svc.extract_zip(&vn, &unpack_name, &archive, &dest))
+        // Patch archives are mod content — no engine denylist.
+        tokio::task::spawn_blocking(move || svc.extract_zip(&vn, &unpack_name, &archive, &dest, false))
           .await
           .map_err(|e| anyhow::anyhow!("Unpack task failed: {}", e))?
           .map_err(|e| anyhow::anyhow!("Extract failed: {}", e))
@@ -767,6 +817,7 @@ async fn start_install_patch_inner(
         file: asset.name.clone(),
         file_progress: 100.0,
         total_progress: 50.0 + (unpack_progress as f64 / total_archives.max(1) as f64) * 40.0,
+        error: None,
       },
     );
   }
@@ -798,6 +849,7 @@ async fn start_install_patch_inner(
         file: rel_path.clone(),
         file_progress: 100.0,
         total_progress: 90.0 + (idx as f64 / manifest.deleted_files.len().max(1) as f64) * 10.0,
+        error: None,
       },
     );
   }
@@ -879,18 +931,70 @@ async fn start_install_patch_inner(
   }
 
   install_log(app, format!("Patch '{}' installed successfully!", patch_name));
-  let _ = app.emit(
-    EVT_INSTALL_PROGRESS,
-    PatchInstallProgress {
-      stage: "done".to_string(),
-      version: version_name_owned.clone(),
-      file: String::new(),
-      file_progress: 100.0,
-      total_progress: 100.0,
-    },
-  );
 
-  Ok(())
+  // The patch is fully applied and recorded above; the engine step comes
+  // last and never rolls it back (a failure only shows as "needs update").
+  let mut result = PatchInstallResult::default();
+  if let Some(pin) = manifest.engine.as_ref().map(|p| p.version.trim()).filter(|v| !v.is_empty()) {
+    result.engine_version = Some(pin.to_string());
+    match update_engine_for_patch(app, service.inner(), app_config.inner(), version_name, pin, cancel_tx).await {
+      Ok(changed) => result.engine_updated = changed,
+      Err(code) => result.engine_error = Some(code),
+    }
+  }
+
+  install_progress_with_error(app, "done", &version_name_owned, "", 100.0, 100.0, result.engine_error.clone());
+  Ok(result)
+}
+
+/// Engine step of a patch install (fixes plan §1.1): the patch pins engine
+/// build `pin`. `apply_engine_pin` records the pin first, then, under the
+/// `engine:<name>` lock registered with the install's own `cancel_tx` (so
+/// "cancel patch install" stops the engine download too):
+/// - Windows + release (flat `bin/`): the binaries came with this patch —
+///   nothing is downloaded except the symbols of the new build when the
+///   player had symbols; `bin/.gw_engine.json` moves to `pin`;
+/// - other editions / OSes: the engine of `pin` is downloaded into the
+///   edition dir (atomic swap), plus symbols when there were any.
+///
+/// Patches are installed one per `start_install_patch` call (the frontend
+/// installs the chain one by one), so this runs once per engine-pinning
+/// patch; a dir already at `pin` is not downloaded again.
+///
+/// Returns whether the engine dir changed, or the error for the player (§2
+/// code or text).
+async fn update_engine_for_patch(
+  app: &tauri::AppHandle,
+  service: &Arc<Mutex<Service>>,
+  app_config: &Arc<Mutex<AppConfig>>,
+  version_name: &str,
+  pin: &str,
+  cancel_tx: &broadcast::Sender<()>,
+) -> std::result::Result<bool, String> {
+  install_log(app, format!("Updating the engine to {} ...", pin));
+  install_progress(app, "engine", version_name, pin, 0.0, 100.0);
+  match crate::handlers::engine::apply_engine_pin(app, service, app_config, version_name, pin, cancel_tx).await {
+    Ok(outcome) => {
+      if outcome.changed {
+        install_log(app, format!("Engine updated to {}", pin));
+      } else {
+        install_log(app, format!("Engine {} is already installed", pin));
+      }
+      install_progress(app, "engine", version_name, pin, 100.0, 100.0);
+      Ok(outcome.changed)
+    }
+    Err(e) => {
+      log_full_error(&e);
+      let code = crate::handlers::engine::engine_error_string(&e);
+      log::warn!("patch_install: engine update to '{}' for '{}' failed: {}", pin, version_name, &code);
+      install_log(
+        app,
+        format!("Engine update to {} failed: {}. The patch is installed; use \"Update engine\" in the version card to retry.", pin, &code),
+      );
+      install_progress_with_error(app, "engine", version_name, pin, 100.0, 100.0, Some(code.clone()));
+      Err(code)
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------

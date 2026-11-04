@@ -77,6 +77,32 @@ pub struct ReleaseManifestFile {
   #[serde(default)]
   pub target: Option<String>,
 }
+/// Engine build this release (or patch) is pinned to
+/// (plans/launcher/engine-distribution-plan.md). Files live in the release's
+/// `engine_1` repo; `version` = the xray-16 release tag.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EnginePin {
+  #[serde(default)]
+  pub version: String,
+}
+
+/// Engine part of a version download (fixes plan §1.1, §3 A2), saved in the
+/// download progress so a resumed download installs the same engine. Engine
+/// artifacts never join the file queue: once every game file is in place the
+/// pipeline brings the engine dir to `version` through
+/// `handlers::engine::ensure_engine_version` (atomic install +
+/// `.gw_engine.json`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EngineInstallRequest {
+  /// Engine build (xray-16 tag) = the pin of the release manifest.
+  pub version: String,
+  /// Canonical edition chosen by the player (`utils::engine::normalize_edition`).
+  pub edition: String,
+  /// Download the debug symbols too.
+  #[serde(default)]
+  pub symbols: bool,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ReleaseManifest {
   /// 0 = legacy (no hashes), 2 = sha256 + kind/target manifest (this schema).
@@ -92,6 +118,10 @@ pub struct ReleaseManifest {
   pub files: Vec<ReleaseManifestFile>,
   #[serde(default)]
   pub exe_path: Option<String>,
+  /// Engine build pinned for this release. None = legacy release with the
+  /// Windows engine bundled flat into `bin/` (no engine downloads).
+  #[serde(default)]
+  pub engine: Option<EnginePin>,
   // Partial-update patch metadata. Absent (None/empty) for full release
   // manifests, so old manifests keep deserializing unchanged.
   /// Patch name = release tag in the updates repo.
@@ -133,6 +163,11 @@ pub struct PatchMeta {
   /// `patch_collect::scan_save_breaking`. Old `PatchMeta`s default to false.
   #[serde(default)]
   pub breaks_saves: bool,
+  /// Engine build this patch pins when it touched the engine (plan §4.9).
+  /// Written into the manifest as `engine.version`; empty/None = this patch
+  /// does not change the engine.
+  #[serde(default)]
+  pub engine_version: Option<String>,
 }
 
 #[derive(Clone, Serialize)]

@@ -249,6 +249,38 @@ pub async fn __get_updates_repos_by_name(s: &Github, release_name: &str) -> Resu
   Ok(repos)
 }
 
+/// `engine_1` repos of a game release (`<code>_engine_1`, plan §4.2) —
+/// same lookup as `__get_updates_repos_by_name` with the `_engine_` marker.
+pub async fn __get_engine_repos_by_name(s: &Github, release_name: &str) -> Result<Vec<Project>> {
+  __fetch_releases(s, true).await?;
+
+  let cached_projects = crate::utils::locks::lock(&s.projects_map).clone();
+  let mut repos: Vec<Project> = vec![];
+
+  for (id, project) in cached_projects {
+    if let Some(pos) = project.name.find("_engine_")
+      && pos > 0
+    {
+      let matches = project.description.as_deref() == Some(release_name)
+        || (project.description.as_deref().unwrap_or("").is_empty() && {
+          let derived = project.name[..project.name.rfind("_engine_").unwrap()].to_string();
+          derived == release_name
+        });
+      if matches {
+        repos.push(Project {
+          id,
+          name: project.name.clone(),
+          path: project.name,
+          ssh_remote_url: project.ssh_url,
+          marked_for_deletion_on: None,
+        });
+      }
+    }
+  }
+
+  Ok(repos)
+}
+
 pub async fn __set_release_visibility(s: &Github, release_name: &str, visibility: bool) -> Result<()> {
   __fetch_releases(s, true).await?;
 
@@ -261,6 +293,7 @@ pub async fn __set_release_visibility(s: &Github, release_name: &str, visibility
           .name
           .rsplit_once("_main_")
           .or_else(|| project.name.rsplit_once("_updates_"))
+          .or_else(|| project.name.rsplit_once("_engine_"))
           // Only repos that actually carry the release suffix may be matched
           // by a derived name — otherwise ANY description-less repo whose name
           // equals the release name would have its visibility flipped.
@@ -308,35 +341,52 @@ pub async fn __create_release(s: &Github, repo_id: &str, tag_name: &str, assets:
   }
 
   let response: CreateReleaseResponseGithub = resp.json().await?;
-  let mut upload_url = response.upload_url.clone();
 
-  if let Some((base, _)) = upload_url.split_once('{') {
-    upload_url = base.to_string();
+  Ok(CreateReleaseResponse { id: response.id, upload_url: asset_upload_template(&response.upload_url) })
+}
+
+/// Upload URL template of a release asset (`?name=<FILE_NAME>&label=<FILE_NAME>`):
+/// the `{?name,label}` suffix of GitHub's `upload_url` is stripped and replaced
+/// with the placeholder substitution used by `build_asset_url`.
+fn asset_upload_template(upload_url: &str) -> String {
+  let base = upload_url.split_once('{').map(|(base, _)| base).unwrap_or(upload_url);
+  format!("{}?name=<FILE_NAME>&label=<FILE_NAME>", base)
+}
+
+/// Fetch a release by its tag. Deliberately NOT cached — callers need the
+/// state right after an upload / before a re-upload.
+async fn fetch_release_by_tag(s: &Github, project_id: &str, tag_name: &str) -> Result<ReleaseGithub> {
+  let url = format!("{}/repos/{}/{}/releases/tags/{}", s.host, GITHUB_ORG, project_id, tag_name);
+  let resp = s
+    .get(&url)
+    .send()
+    .await
+    .context("Failed to send request to Github (fetch_release_by_tag)")?;
+
+  if !resp.status().is_success() {
+    let status = resp.status();
+    let body = resp.text().await.unwrap_or_else(|_| "No body".to_string());
+    bail!("fetch_release_by_tag, Github API error {}: {} url: {}", status, body, url);
   }
 
-  upload_url = format!("{}?name=<FILE_NAME>&label=<FILE_NAME>", upload_url);
+  resp.json().await.context("Failed to parse Github release-by-tag response")
+}
 
-  Ok(CreateReleaseResponse { id: response.id, upload_url })
+/// Upload URL template of a release that already exists (the engine publish
+/// re-upload path). Same shape `__create_release` returns.
+pub async fn __get_release_upload_url(s: &Github, project_id: &str, tag_name: &str) -> Result<String> {
+  let release = fetch_release_by_tag(s, project_id, tag_name).await?;
+  let upload_url = release
+    .upload_url
+    .ok_or_else(|| anyhow::anyhow!("Release '{}' of repo '{}' has no upload_url", tag_name, project_id))?;
+  Ok(asset_upload_template(&upload_url))
 }
 
 /// SHA-256 hashes of a tag's assets straight from the release metadata
 /// (`digest` field). Deliberately NOT cached — callers need a fresh answer
 /// right after an upload.
 pub async fn __get_release_assets_sha256(s: &Github, project_id: &str, tag_name: &str) -> Result<Vec<AssetSha256>> {
-  let url = format!("{}/repos/{}/{}/releases/tags/{}", s.host, GITHUB_ORG, project_id, tag_name);
-  let resp = s
-    .get(&url)
-    .send()
-    .await
-    .context("Failed to send request to Github (__get_release_assets_sha256)")?;
-
-  if !resp.status().is_success() {
-    let status = resp.status();
-    let body = resp.text().await.unwrap_or_else(|_| "No body".to_string());
-    bail!("__get_release_assets_sha256, Github API error {}: {} url: {}", status, body, url);
-  }
-
-  let release: ReleaseGithub = resp.json().await.context("Failed to parse Github release-by-tag response")?;
+  let release = fetch_release_by_tag(s, project_id, tag_name).await?;
 
   Ok(release
     .assets
@@ -376,19 +426,6 @@ pub async fn __delete_release_asset(s: &Github, project_id: &str, tag_name: &str
 /// Same as __get_release_assets_sha256 but keeps the raw asset records
 /// (ids included) for internal use (asset deletion).
 async fn __get_release_assets_sha256_detail(s: &Github, project_id: &str, tag_name: &str) -> Result<Vec<ReleaseAssetGithub>> {
-  let url = format!("{}/repos/{}/{}/releases/tags/{}", s.host, GITHUB_ORG, project_id, tag_name);
-  let resp = s
-    .get(&url)
-    .send()
-    .await
-    .context("Failed to send request to Github (__get_release_assets_sha256_detail)")?;
-
-  if !resp.status().is_success() {
-    let status = resp.status();
-    let body = resp.text().await.unwrap_or_else(|_| "No body".to_string());
-    bail!("__get_release_assets_sha256_detail, Github API error {}: {} url: {}", status, body, url);
-  }
-
-  let release: ReleaseGithub = resp.json().await.context("Failed to parse Github release-by-tag response")?;
+  let release = fetch_release_by_tag(s, project_id, tag_name).await?;
   Ok(release.assets)
 }

@@ -22,6 +22,15 @@ export interface PatchUploadError {
 export interface PatchUploadState {
   uploadPath: string;
   uploadName: string;
+  /// Engine pin (xray-16 tag) of the patch; empty = the backend detects it
+  /// from `bin/xrCore.dll` of the patch. Form field of this release, reset
+  /// together with `uploadName`.
+  engineVersion: string;
+  /// Result of `detect_engine_version` for `uploadPath` (prefills `engineVersion`).
+  engineDetection: EngineDetection | null;
+  /// `detect_engine_version` failed (raw error; ENGINE_BINARY_NOT_FOUND = no engine in the patch).
+  engineDetectError: string | null;
+  engineDetecting: boolean;
   patchTag: string | null;
   status: PatchUploadStatus;
   /// Set by handleUploadPatch right before `invoke("upload_patch")` and cleared
@@ -41,6 +50,8 @@ export interface PatchUploadState {
   totalSize: number;
   repos: RepoTagReport[];
   warnings: string[];
+  /// Engine pin warnings of the run (`patch-upload-stage` with an ENGINE_* code).
+  engineWarnings: EngineWarning[];
   result: PatchUploadResult | null;
   error: PatchUploadError | null;
   /// Error of a user action that does not end the running upload: a failed
@@ -60,6 +71,10 @@ export function createPatchUploadState(uploadPath = ""): PatchUploadState {
   return {
     uploadPath,
     uploadName: "",
+    engineVersion: "",
+    engineDetection: null,
+    engineDetectError: null,
+    engineDetecting: false,
     patchTag: null,
     status: "idle",
     pendingStart: false,
@@ -74,6 +89,7 @@ export function createPatchUploadState(uploadPath = ""): PatchUploadState {
     totalSize: 0,
     repos: [],
     warnings: [],
+    engineWarnings: [],
     result: null,
     error: null,
     actionError: null,
@@ -84,8 +100,17 @@ export function createPatchUploadState(uploadPath = ""): PatchUploadState {
 /// Drops the progress/result of the previous run, keeps the form fields.
 export function resetPatchUploadProgress(s: PatchUploadState) {
   const fresh = createPatchUploadState(s.uploadPath);
-  const { uploadPath, uploadName } = s;
-  Object.assign(s, fresh, { uploadPath, uploadName });
+  const { uploadPath, uploadName, engineVersion, engineDetection, engineDetectError } = s;
+  Object.assign(s, fresh, { uploadPath, uploadName, engineVersion, engineDetection, engineDetectError });
+}
+
+/// Clears the per-patch form fields once a patch is uploaded (the next patch
+/// starts from an empty name and engine pin).
+export function resetPatchUploadForm(s: PatchUploadState) {
+  s.uploadName = "";
+  s.engineVersion = "";
+  s.engineDetection = null;
+  s.engineDetectError = null;
 }
 
 export function isPatchUploadActive(s: PatchUploadState | undefined): boolean {

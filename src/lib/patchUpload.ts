@@ -6,11 +6,13 @@ import {
   patchCollectProgress,
   updatePatchUpload,
   resetPatchUploadProgress,
+  resetPatchUploadForm,
   isPatchUploadActive,
   PATCH_LOG_LIMIT,
   type PatchUploadState,
 } from '../store/patchUpload';
 import { parseBytes } from '../utils/dwn';
+import { ENGINE_WARNING_CODES, isEngineWarningCode } from './errorCodes';
 
 // Global listeners of the patch upload / collect events.
 // Event contract: plans/launcher/patch-upload-status-plan.md, stage 1.
@@ -51,6 +53,8 @@ export const PATCH_HINT_KEYS: Record<string, string> = {
   TAG_PUSH_FAILED: "app.releases.patch.hint.tagPushFailed",
   NO_GAME_SOURCE_DIR: "app.releases.patch.hint.noGameSourceDir",
   NO_GAME_REPOS: "app.releases.patch.hint.noGameRepos",
+  ENGINE_VERSION_INVALID: "app.backendErrors.ENGINE_VERSION_INVALID",
+  ...Object.fromEntries(ENGINE_WARNING_CODES.map((c) => [c, `app.engineWarnings.${c}`])),
 };
 
 export const PATCH_CODE_ALREADY_RUNNING = "PATCH_UPLOAD_ALREADY_RUNNING";
@@ -68,8 +72,16 @@ function isForeignDuplicate(s: PatchUploadState | undefined, code: string | null
 }
 
 function addWarning(s: PatchUploadState, message: string | null | undefined) {
-  if (!message || s.warnings.includes(message)) return;
+  // Engine pin warnings are listed (translated) in `engineWarnings`; the
+  // command result repeats their English text in `warnings`.
+  if (!message || s.warnings.includes(message) || s.engineWarnings.some((w) => w.message === message)) return;
   s.warnings = [...s.warnings, message];
+}
+
+function addEngineWarning(s: PatchUploadState, code: string, message: string | null) {
+  const w: EngineWarning = { code, message: message ?? "" };
+  if (s.engineWarnings.some((x) => x.code === w.code && x.message === w.message)) return;
+  s.engineWarnings = [...s.engineWarnings, w];
 }
 
 function handleStage(p: PatchUploadStagePayload) {
@@ -94,7 +106,9 @@ function handleStage(p: PatchUploadStagePayload) {
     // intermediate warning cannot be told apart from the final one, so the step
     // simply shows the latest event; the status component keeps the spinner on
     // the current step until the next stage starts.
-    if (p.state === "warning") addWarning(s, p.message);
+    // Engine pin warnings get their own translated list (Releases.svelte).
+    if (p.state === "warning" && isEngineWarningCode(p.code)) addEngineWarning(s, p.code!, p.message);
+    else if (p.state === "warning") addWarning(s, p.message);
 
     // The backend fails the stage with USER_CANCELLED right before
     // `finished.cancelled`: a cancelled step is shown as skipped, not failed.
@@ -161,7 +175,7 @@ function handleFinished(p: PatchUploadFinishedPayload) {
         }
         s.currentStage = null;
         // The form is ready for the next patch.
-        s.uploadName = "";
+        resetPatchUploadForm(s);
         break;
       case "cancelled":
         s.status = "cancelled";

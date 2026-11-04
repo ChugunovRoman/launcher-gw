@@ -66,6 +66,9 @@ pub struct ReleaseGit {
   pub name: String,
   pub version: String,
   pub assets: Vec<ReleaseAssetGit>,
+  /// Engine downloads of this release (the index `engine` section, plan §4.3).
+  /// None on the API fallback path — engine assets require the static index.
+  pub engine: Option<crate::service::index::EngineIndex>,
 }
 
 /// Asset attached to a release in a concrete repo (used for downloading

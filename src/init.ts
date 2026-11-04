@@ -10,6 +10,8 @@ import { initDownloadListeners } from "./lib/download";
 import { initProfilesListeners } from './lib/profiles';
 import { initPatchListeners } from './lib/patches';
 import { initPatchUploadListeners } from './lib/patchUpload';
+import { initEnginePublishListeners } from './lib/enginePublish';
+import { initEngineListeners } from './lib/engine';
 
 export async function init() {
   // Register listeners first (IPC subscriptions, millisecond-fast).
@@ -22,6 +24,8 @@ export async function init() {
     initDownloadListeners(),
     initPatchListeners(),
     initPatchUploadListeners(),
+    initEnginePublishListeners(),
+    initEngineListeners(),
   ]);
 
   register(Lang.En, () => import('./locales/en.json'));

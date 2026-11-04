@@ -1,0 +1,65 @@
+// Machine codes returned by backend commands (plans/launcher/
+// engine-distribution-fixes-plan.md §2, §5) and their localization keys.
+// The backend returns a bare code (or a text containing it); anything else
+// is shown as is.
+
+/// Error codes of commands -> `app.backendErrors.<CODE>`.
+export const BACKEND_ERROR_CODES = [
+  "ENGINE_OPERATION_ALREADY_RUNNING",
+  "GAME_IS_RUNNING",
+  "DOWNLOAD_ALREADY_RUNNING",
+  "PATCH_INSTALL_IS_RUNNING",
+  "PATCH_INSTALL_ALREADY_RUNNING",
+  "VERIFY_IS_RUNNING",
+  "ENGINE_NOT_AVAILABLE_FOR_PLATFORM",
+  "ENGINE_NOT_SUPPORTED",
+  "ENGINE_PUBLISH_ALREADY_RUNNING",
+  "ENGINE_BINARY_NOT_FOUND",
+  "ENGINE_VERSION_INVALID",
+  "USER_CANCELLED",
+] as const;
+
+/// Engine pin warnings of the patch upload / release pack
+/// (`patch-upload-stage` code, `PackResult.engineWarnings`) -> `app.engineWarnings.<CODE>`.
+export const ENGINE_WARNING_CODES = [
+  "ENGINE_NOT_PUBLISHED",
+  "ENGINE_NOT_RELEASE_BUILD",
+  "ENGINE_PIN_MISMATCH",
+  "ENGINE_PIN_MISSING",
+  "ENGINE_DETECT_FAILED",
+] as const;
+
+type Translate = (key: string, options?: any) => string;
+
+/// Text of an invoke rejection (string, Error or anything else).
+export function errorText(e: unknown): string {
+  return typeof e === "string" ? e : String((e as any)?.message ?? e);
+}
+
+/// The error carries `code` (exact reply or a text containing it).
+export function hasErrorCode(e: unknown, code: string): boolean {
+  return errorText(e).includes(code);
+}
+
+/// Known backend code of an error, or undefined.
+export function backendErrorCode(e: unknown): string | undefined {
+  const text = errorText(e).trim();
+  return BACKEND_ERROR_CODES.find((c) => text === c) ?? BACKEND_ERROR_CODES.find((c) => text.includes(c));
+}
+
+/// Localized text of a backend error: the translation of its code, else the raw text.
+export function translateBackendError(e: unknown, t: Translate): string {
+  const code = backendErrorCode(e);
+  return code ? t(`app.backendErrors.${code}`) : errorText(e);
+}
+
+/// Localized text of an engine pin warning: the translation of its code,
+/// else the backend's (English) message.
+export function translateEngineWarning(w: { code?: string | null; message?: string | null }, t: Translate): string {
+  const code = ENGINE_WARNING_CODES.find((c) => c === w.code);
+  return code ? t(`app.engineWarnings.${code}`) : (w.message ?? "");
+}
+
+export function isEngineWarningCode(code: string | null | undefined): boolean {
+  return !!code && (ENGINE_WARNING_CODES as readonly string[]).includes(code);
+}

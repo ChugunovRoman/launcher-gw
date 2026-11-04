@@ -185,6 +185,26 @@ pub async fn __get_updates_repos_by_name(s: &Gitlab, release_id: &str) -> Result
   Ok(versions)
 }
 
+/// `engine_1` projects of a game release group (plan §4.2) — same listing as
+/// `__get_updates_repos_by_name` with the `engine_` name prefix.
+pub async fn __get_engine_repos_by_name(s: &Gitlab, release_id: &str) -> Result<Vec<Project>> {
+  let repos = __get_group_projects_paginated(s, release_id).await?;
+
+  let versions = repos
+    .into_iter()
+    .filter(|repo: &ProjectGitlab| repo.marked_for_deletion_on.is_none() && repo.name.starts_with("engine_"))
+    .map(|repo| Project {
+      id: repo.id,
+      name: repo.name,
+      path: repo.path,
+      ssh_remote_url: repo.ssh_url_to_repo,
+      marked_for_deletion_on: repo.marked_for_deletion_on,
+    })
+    .collect();
+
+  Ok(versions)
+}
+
 pub async fn __set_release_visibility(s: &Gitlab, release_id: &str, visibility: bool) -> Result<()> {
   let releases = __get_releases(s, true).await?;
   let release_id = match releases.iter().find(|r| r.path == release_id) {
@@ -296,6 +316,54 @@ pub async fn __create_release(s: &Gitlab, repo_id: &str, tag_name: &str, assets:
     id: 0,
     upload_url: format!("{}/projects/<PROJECT_ID>/packages/generic/<NAME_SPACE>/<VERSION>/<FILE_NAME>", s.host),
   })
+}
+
+/// Add release links for the assets of `assets` the release `tag_name` does
+/// not list yet (`POST /projects/:id/releases/:tag/assets/links`). The release
+/// is read fresh (no cache): the call runs right after an upload.
+pub async fn __ensure_release_asset_links(s: &Gitlab, project_id: &str, tag_name: &str, assets: &[CreateReleaseAsset]) -> Result<()> {
+  let tag = urlencoding::encode(tag_name);
+  let url = format!("{}/projects/{}/releases/{}", s.host, project_id, tag);
+  let resp = s
+    .get(&url)
+    .send()
+    .await
+    .context("Failed to send request to Gitlab (__ensure_release_asset_links)")?;
+
+  if !resp.status().is_success() {
+    let status = resp.status();
+    let body = resp.text().await.unwrap_or_else(|_| "No body".to_string());
+    bail!("__ensure_release_asset_links, GitLab API error {}: {} url: {}", status, body, url);
+  }
+
+  let release: ReleaseGitlab = resp.json().await.context("Failed to parse GitLab release response")?;
+  let existing: std::collections::HashSet<String> = release.assets.links.into_iter().map(|l| l.name).collect();
+
+  let links_url = format!("{}/projects/{}/releases/{}/assets/links", s.host, project_id, tag);
+  for asset in assets.iter().filter(|a| !existing.contains(&a.file_name)) {
+    let body = CreateReleaseAssetGitlab {
+      name: asset.file_name.clone(),
+      url: asset.file_download_url.clone(),
+    };
+    let resp = s
+      .post(&links_url)
+      .json(&body)
+      .send()
+      .await
+      .context("Failed to send request to Gitlab (create release link)")?;
+
+    if !resp.status().is_success() {
+      let status = resp.status();
+      let body = resp.text().await.unwrap_or_else(|_| "No body".to_string());
+      bail!(
+        "__ensure_release_asset_links: link '{}' failed, GitLab API error {}: {} url: {}",
+        asset.file_name, status, body, links_url
+      );
+    }
+    log::info!("GitLab: release link '{}' added to '{}' of project {}", asset.file_name, tag_name, project_id);
+  }
+
+  Ok(())
 }
 
 /// SHA-256 hashes of a tag's assets from the Generic Packages API: the

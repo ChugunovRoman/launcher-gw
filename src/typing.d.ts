@@ -68,6 +68,12 @@ declare interface Version {
   exe_path?: string;
   installed_updates: InstalledPatch[];
   is_local: boolean;
+  // Engine choice (plans/launcher/engine-distribution-fixes-plan.md §1.3):
+  // what is installed lives on disk, see `get_engine_state`.
+  // Edition chosen by the player; null = default ("release").
+  engine_edition?: string | null;
+  // Target engine build (xray-16 tag) of the release / last installed patch.
+  engine_pin?: string | null;
   manifest?: ReleaseManifest;
   // only js fields
   inProgress: boolean;
@@ -239,6 +245,8 @@ declare interface ReleaseManifest {
   base_patch?: string;
   base_release_tag?: string;
   deleted_files: string[];
+  // Engine build (xray-16 tag) the release / patch pins; absent = no engine downloads.
+  engine?: { version: string } | null;
 }
 
 
@@ -469,11 +477,72 @@ declare interface PatchCheckResult {
   missing: string[];
 }
 declare interface PatchInstallProgress {
-  stage: "download" | "unpack" | "delete" | "done" | "error";
+  // `engine`: the patch pins a new engine build, `file` = that version; byte
+  // progress of the step comes as `engine-download-progress`.
+  stage: "download" | "unpack" | "delete" | "engine" | "done" | "error";
   version: string;
   file: string;
   file_progress: number;
   total_progress: number;
+  // Engine update failure on the final `engine` / `done` events (code or text).
+  error?: string | null;
+}
+// Result of `start_install_patch`.
+declare interface PatchInstallResult {
+  engine_version: string | null;
+  engine_updated: boolean;
+  // Engine update failed (code or text); the patch stays installed and the
+  // version card offers "Update engine".
+  engine_error: string | null;
+}
+
+// --- Engine editions / debug symbols (plans/launcher/engine-distribution-fixes-plan.md §2) ---
+declare type EngineOpKind = "edition" | "symbols-download" | "symbols-delete" | "update" | "delete-edition";
+declare interface EngineEditionOnDisk {
+  edition: string;
+  version: string | null;
+  symbols: boolean;
+  size_bytes: number;
+  current: boolean;
+  // `delete_engine_edition` accepts it (not current, not the flat Windows bin/).
+  deletable: boolean;
+}
+// `get_engine_state`.
+declare interface EngineState {
+  // The release pins an engine build (else no engine block).
+  supported: boolean;
+  edition: string;
+  target_version: string | null;
+  installed_version: string | null;
+  // No engine of the chosen edition on disk, or another build than the target.
+  needs_update: boolean;
+  symbols: boolean;
+  editions_on_disk: EngineEditionOnDisk[];
+  busy: EngineOpKind | null;
+}
+// `engine-download-progress`: byte progress of engine / symbols artifacts.
+declare interface EngineDownloadProgress {
+  version_name: string;
+  file: string;
+  // 0-based index of `file` among `file_count` artifacts of this run.
+  file_index: number;
+  file_count: number;
+  // download: bytes received / artifact size; extract: entries done / total.
+  bytes: number;
+  total_bytes: number;
+  stage: "download" | "extract";
+}
+// `detect_engine_version`.
+declare interface EngineDetection {
+  commit: string | null;
+  version: string | null;
+  // `engine_1` of the release has a release with tag `version`.
+  published: boolean;
+}
+// Engine pin warning (`PackResult.engineWarnings`; `patch-upload-stage` code + message).
+declare interface EngineWarning {
+  code: string;
+  message: string;
 }
 
 // Integrity check of an installed version (raw files only).
@@ -484,6 +553,11 @@ declare interface VerifyReport {
   size_mismatch: string[];
   hash_mismatch: string[];
   skipped_no_hash: number;
+  // Engine entries not matching `.gw_engine.json` of the current edition
+  // (repaired by `repair_engine`, never passed to `start_repair_version`).
+  engine_files: string[];
+  // The current edition's engine is missing or another build than the pin.
+  engine_needs_update: boolean;
 }
 declare interface VerifyInstalledProgress {
   version_name: string;
@@ -578,4 +652,36 @@ declare interface FePatchApplyResult {
   skippedSections: string[];
   warnings: string[];
   backupPath: string | null;
+}
+
+// --- Engine publish dev flow («Залить движок») ---
+// plans/launcher/engine-distribution-plan.md §4.5. Command/event payloads of
+// `list_engine_source_versions` / `publish_engine_assets` (snake_case serde).
+declare interface EngineSourceAsset {
+  name: string;
+  size: number;
+}
+declare interface EngineSourceVersion {
+  version: string;
+  assets: EngineSourceAsset[];
+}
+declare type EnginePublishPhase = "download" | "upload";
+declare interface EnginePublishProgress {
+  release_name: string;
+  phase: EnginePublishPhase;
+  name: string;
+  done: number;
+  total: number;
+  bytes_done: number;
+  bytes_total: number;
+}
+// `engine-publish-log`: one log line of the engine publish.
+declare interface EnginePublishLog {
+  release_name: string;
+  message: string;
+}
+// Result of `publish_engine_assets`: the automatic index re-publish after the upload.
+declare interface EnginePublishResult {
+  index_republished: boolean;
+  index_error: string | null;
 }

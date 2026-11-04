@@ -650,6 +650,8 @@ pub async fn run_download_workers(
 
 /// Build the post-process task for a verified file:
 /// zip → unpack into the install dir; raw → move to install/<target>.
+/// Engine artifacts never come through here: they are installed atomically by
+/// the engine stage (`install_engine_stage`).
 /// Returns `Err` when a raw file's `target` escapes the install dir (`..`,
 /// absolute path, drive letter) — the caller must NOT dispatch the task.
 fn post_process_task(file: &FileProgress, archive_path: &Path, install_path: &Path) -> Result<PostProcessTask, String> {
@@ -753,7 +755,7 @@ pub fn spawn_postprocess_manager(
           // Unpacking is CPU-intensive → spawn_blocking returning whether it
           // succeeded, so the config update happens in the async context.
           let unpack_ok: bool = tokio::task::spawn_blocking(move || {
-            let res = svc.extract_zip(&v_name_thread, &data.file_name, &data.archive_path, &data.destination_path);
+            let res = svc.extract_zip(&v_name_thread, &data.file_name, &data.archive_path, &data.destination_path, false);
             if let Err(e) = &res {
               log::error!("Unpack of '{}' failed: {}", &data.file_name, e);
             }
@@ -926,6 +928,31 @@ pub async fn finalize_download(
   }
 
   if fully_downloaded {
+    // The engine comes last: the flat Windows `bin/` it may only record is a
+    // part of the game files, and an engine failure keeps the progress (and
+    // its engine request) for a resume instead of half-registering the
+    // version.
+    if let Err(e) = install_engine_stage(app, app_config, version_name, cancel).await {
+      let code = crate::handlers::engine::engine_error_string(&e);
+      if code == ERR_USER_CANCELLED {
+        log::info!("Engine stage of '{}' cancelled; keeping progress", version_name);
+        return Err(code);
+      }
+      crate::utils::errors::log_full_error(&e);
+      let _ = app.emit(
+        "download-version",
+        DownloadProgress {
+          version_name: version_name.to_string(),
+          status: DownloadStatus::Error,
+          file: String::new(),
+          progress: 100.0,
+          downloaded_files_cnt,
+          total_file_count,
+        },
+      );
+      return Err(code);
+    }
+
     {
       let mut config_guard = app_config.lock().await;
       if let Some(ver) = config_guard.progress_download.get_mut(version_name) {
@@ -945,6 +972,84 @@ pub async fn finalize_download(
     );
     Err(ERR_USER_CANCELLED.to_string())
   }
+}
+
+/// Engine stage of a version download (fixes plan §1.1, §1.4): once every
+/// game file is in place, bring the engine dir of the chosen edition to the
+/// pinned build through `ensure_engine_version` — Windows + release records
+/// the flat `bin/` in `.gw_engine.json` (downloading only the symbols when
+/// asked), every other edition is downloaded and installed atomically.
+/// Progress goes out as `engine-download-progress`. Runs under the download's
+/// own `CancelMap` entry, so engine commands, patch installs and verify keep
+/// refusing this version meanwhile, and `cancel_download_version` stops it.
+/// No request in the progress (legacy release, repair) → nothing to do.
+async fn install_engine_stage(
+  app: &tauri::AppHandle,
+  app_config: &Arc<Mutex<AppConfig>>,
+  version_name: &str,
+  cancel: &crate::handlers::start_download_version::CancelHandle,
+) -> anyhow::Result<()> {
+  use tauri::Manager;
+
+  let (request, install) = {
+    let cfg = app_config.lock().await;
+    match cfg.progress_download.get(version_name) {
+      Some(v) => (v.engine.clone(), v.installed_path.clone()),
+      None => return Ok(()),
+    }
+  };
+  let Some(request) = request else { return Ok(()) };
+  if cancel.is_cancelled() {
+    anyhow::bail!(ERR_USER_CANCELLED);
+  }
+  let service = app
+    .try_state::<Arc<Mutex<crate::service::main::Service>>>()
+    .ok_or_else(|| anyhow::anyhow!("Service not initialized"))?
+    .inner()
+    .clone();
+  let edition = crate::utils::engine::edition_or_default(Some(&request.edition));
+  log::info!(
+    "Engine stage of '{}': {} {} (symbols: {})",
+    version_name,
+    edition,
+    &request.version,
+    request.symbols
+  );
+
+  // `ensure_engine_version` listens to the channel only while downloading: a
+  // cancel sent before it subscribed would be lost, so keep re-sending it
+  // while the flag is set.
+  let watcher = {
+    let cancel = cancel.clone();
+    tokio::spawn(async move {
+      loop {
+        if cancel.is_cancelled() {
+          let _ = cancel.tx.send(());
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+      }
+    })
+  };
+  let req = crate::handlers::engine::EngineRequest {
+    version_name,
+    install: Path::new(&install),
+    target_version: &request.version,
+    edition,
+    want_symbols: request.symbols,
+  };
+  let result = crate::handlers::engine::ensure_engine_version(app, &service, &req, &cancel.tx).await;
+  watcher.abort();
+  let outcome = result?;
+  log::info!(
+    "Engine stage of '{}': {} {} ready (changed: {}, files: {}, symbols: {})",
+    version_name,
+    edition,
+    &outcome.state.version,
+    outcome.changed,
+    outcome.state.files.len(),
+    outcome.state.symbols.len()
+  );
+  Ok(())
 }
 
 /// Build the shared worker context and run the pipeline. `version` must already

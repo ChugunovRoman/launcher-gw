@@ -32,6 +32,7 @@ pub async fn __get_launcher_latest_release(s: &Github, owner: &str, project_id: 
     name: release.name,
     version: release.tag_name,
     assets: assets,
+    engine: None,
   })
 }
 

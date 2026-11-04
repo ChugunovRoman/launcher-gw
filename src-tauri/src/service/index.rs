@@ -46,6 +46,49 @@ pub struct IndexLauncherAsset {
   pub sha256: Option<String>,
 }
 
+/// One engine artifact (per OS/distro/arch/edition) of a release.
+/// See plans/launcher/engine-distribution-plan.md.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct EngineAsset {
+  pub name: String,
+  pub size: u64,
+  pub url: String,
+  #[serde(default)]
+  pub sha256: Option<String>,
+  pub os: String,
+  /// Linux only: build variant (`ubuntu`/`fedora`/`alpine`/`generic`).
+  #[serde(default)]
+  pub distro: Option<String>,
+  pub arch: String,
+  pub edition: String,
+  /// True for `symbols-*.zip` (optional debug symbols).
+  #[serde(default)]
+  pub symbols: bool,
+}
+
+/// Engine downloads for a release, resolved from its `engine_1` repo.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct EngineIndex {
+  /// Engine version = the xray-16 release tag.
+  pub version: String,
+  #[serde(default)]
+  pub assets: Vec<EngineAsset>,
+}
+
+/// Canonical file name of an engine artifact, rebuilt from its parsed fields:
+/// `engine|symbols-<os>[-<distro>]-<arch>-<edition>.zip` with normalized
+/// tokens. Synonym names (`x64`, `-Release.zip`) map to the same canonical
+/// name — used to publish under one spelling and to deduplicate.
+pub fn canonical_engine_asset_name(id: &crate::utils::engine::EngineAssetId) -> String {
+  let kind = if id.symbols { "symbols" } else { "engine" };
+  match id.distro.as_deref() {
+    Some(distro) => format!("{}-{}-{}-{}-{}.zip", kind, id.os, distro, id.arch, id.edition),
+    None => format!("{}-{}-{}-{}.zip", kind, id.os, id.arch, id.edition),
+  }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct LauncherIndex {
@@ -81,6 +124,11 @@ pub struct IndexPatch {
   /// in old indexes (the field post-dates schema 1).
   #[serde(default)]
   pub breaks_saves: bool,
+  /// Engine downloads of the build this patch pins (plan §4.9), resolved
+  /// from the release's `engine_1` repo. None = the patch does not move the
+  /// engine (or an old index).
+  #[serde(default)]
+  pub engine: Option<EngineIndex>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -96,6 +144,9 @@ pub struct ReleaseIndexEntry {
   pub assets: Vec<IndexAsset>,
   #[serde(default)]
   pub patches: Vec<IndexPatch>,
+  /// Engine downloads for this release (None = legacy, no engine downloads).
+  #[serde(default)]
+  pub engine: Option<EngineIndex>,
   // Size fields from the release manifest (populated by the writer from CDN).
   // 0 = unknown (e.g. manifest fetch failed during index publish).
   #[serde(default)]

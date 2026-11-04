@@ -273,6 +273,10 @@ impl ApiProvider for Github {
   async fn create_release(&self, repo_id: &str, tag_name: &str, assets: Vec<CreateReleaseAsset>) -> Result<CreateReleaseResponse> {
     __create_release(self, repo_id, tag_name, assets).await
   }
+  async fn ensure_release_asset_links(&self, _project_id: &str, _tag_name: &str, _assets: &[CreateReleaseAsset]) -> Result<()> {
+    // Uploaded assets are attached to the GitHub release by the upload itself.
+    Ok(())
+  }
 
   async fn get_release_assets_sha256(&self, project_id: &str, tag_name: &str) -> Result<Vec<AssetSha256>> {
     __get_release_assets_sha256(self, project_id, tag_name).await
@@ -321,8 +325,20 @@ impl ApiProvider for Github {
   async fn get_updates_repos_by_name(&self, release_name: &str) -> Result<Vec<Project>> {
     __get_updates_repos_by_name(self, release_name).await
   }
+  async fn get_engine_repos_by_name(&self, release_name: &str) -> Result<Vec<Project>> {
+    __get_engine_repos_by_name(self, release_name).await
+  }
   async fn get_repo_releases(&self, project_id: &str) -> Result<Vec<RepoReleaseInfo>> {
     __get_repo_releases(self, project_id).await
+  }
+  async fn is_repo_public(&self, project_id: &str) -> Result<bool> {
+    __is_repo_public(self, project_id).await
+  }
+  async fn set_repo_public(&self, project_id: &str, public: bool) -> Result<()> {
+    __set_repo_public(self, project_id, public).await
+  }
+  async fn get_release_upload_url(&self, project_id: &str, tag_name: &str) -> Result<String> {
+    __get_release_upload_url(self, project_id, tag_name).await
   }
 
   fn clone_box(&self) -> Box<dyn ApiProvider + Send + Sync> {

@@ -1,6 +1,8 @@
 use crate::consts::{self, MANIFEST_NAME};
 use crate::handlers::dto::{CompressProgressPayload, ManifestFileKind, PatchMeta, ReleaseManifest, ReleaseManifestFile};
+use crate::service::main::Service;
 use crate::utils::CountingWriter::CountingWriter;
+use crate::utils::engine_detect::{self, EngineDetection, EngineWarning};
 use anyhow::Result;
 use globset::{GlobBuilder, GlobSetBuilder};
 use serde::Serialize;
@@ -28,17 +30,57 @@ pub struct PackResult {
   /// Same semantics as `ReleaseManifest::total_files_count` — the number of
   /// source files a player ends up with after unpacking.
   pub total_files_count: u32,
+  /// Engine pin written into the manifest (`engine.version`): the one passed
+  /// in, else the detected build; None = no pin.
+  pub engine_version: Option<String>,
+  /// Detection of `<sourceDir>/bin/xrCore.dll` (None when the source has no
+  /// engine or the detection failed — see `engine_warnings`).
+  pub engine_detection: Option<EngineDetection>,
+  /// Engine pin warnings (`code`: `ENGINE_NOT_PUBLISHED`,
+  /// `ENGINE_NOT_RELEASE_BUILD`, `ENGINE_PIN_MISMATCH`,
+  /// `ENGINE_DETECT_FAILED`; `message`: English text).
+  pub engine_warnings: Vec<EngineWarning>,
 }
 
 #[tauri::command]
 pub async fn create_split_archives(
   app: tauri::AppHandle,
+  service: tauri::State<'_, Arc<tokio::sync::Mutex<Service>>>,
   sourceDir: String,
   targetPath: String,
   chunkSize: u64,
   excludePatterns: Vec<String>,
   exePath: Option<String>,
+  // Engine build the release is pinned to (xray-16 tag, plan §4.3).
+  // Empty/None = detect it from `bin/xrCore.dll` (fixes plan §1.2); nothing
+  // detected = legacy release with the engine bundled flat into `bin/`.
+  engineVersion: Option<String>,
+  // Game release the pack is for: the detected build is checked against its
+  // `engine_1` repo. Optional (older frontends): no publication check then.
+  releaseName: Option<String>,
 ) -> Result<PackResult, String> {
+  let manual_pin = engine_detect::normalize_manual_pin(engineVersion.as_deref()).map_err(str::to_string)?;
+
+  // Engine pin (fixes plan §1.2): a source with an engine is checked against
+  // the xray-16 tags; the pin passed in wins, the detection only warns then.
+  let source = Path::new(&sourceDir);
+  let touches_engine = engine_detect::find_engine_core(source).is_some();
+  let outcome = engine_detect::detect_for_upload(service.inner(), &[source], touches_engine, releaseName.as_deref()).await;
+  let (engine_version, engine_warnings) = engine_detect::decide_engine_pin(manual_pin.as_deref(), &outcome);
+  let engine_detection = match outcome {
+    engine_detect::DetectOutcome::Detected(d) => Some(d),
+    _ => None,
+  };
+  for w in &engine_warnings {
+    log::warn!("create_split_archives: {} ({})", w.message, w.code);
+  }
+  log::info!(
+    "create_split_archives: engine pin {:?} (passed {:?}, detected {:?})",
+    engine_version,
+    manual_pin,
+    engine_detection.as_ref().and_then(|d| d.version.as_deref())
+  );
+
   let (manifest, skipped_files) = pack_split_archives_reported(
     &app,
     PackProgress::pack_view(),
@@ -47,6 +89,7 @@ pub async fn create_split_archives(
     chunkSize,
     excludePatterns,
     exePath,
+    engine_version.clone(),
     None,
     Vec::new(),
   )
@@ -55,6 +98,9 @@ pub async fn create_split_archives(
   Ok(PackResult {
     skipped_files,
     total_files_count: manifest.total_files_count,
+    engine_version,
+    engine_detection,
+    engine_warnings,
   })
 }
 
@@ -122,6 +168,7 @@ pub async fn pack_split_archives_reported(
   chunkSize: u64,
   excludePatterns: Vec<String>,
   exePath: Option<String>,
+  engine_version: Option<String>,
   patch_meta: Option<PatchMeta>,
   extra_raw_files: Vec<(PathBuf, String)>,
 ) -> Result<(ReleaseManifest, Vec<String>), String> {
@@ -138,6 +185,7 @@ pub async fn pack_split_archives_reported(
       chunkSize,
       excludePatterns,
       exePath,
+      engine_version,
       patch_meta,
       extra_raw_files,
     )
@@ -279,6 +327,7 @@ fn pack_split_archives_blocking(
   chunkSize: u64,
   excludePatterns: Vec<String>,
   exePath: Option<String>,
+  engine_version: Option<String>,
   patch_meta: Option<PatchMeta>,
   extra_raw_files: Vec<(PathBuf, String)>,
 ) -> Result<(ReleaseManifest, Vec<String>), String> {
@@ -415,6 +464,7 @@ fn pack_split_archives_blocking(
     compressed_size: 0,
     files: vec![],
     exe_path: None,
+    engine: None,
     patch_name: None,
     base_patch: None,
     base_release_tag: None,
@@ -422,6 +472,13 @@ fn pack_split_archives_blocking(
     updated_fields: vec![],
     breaks_saves: false,
   };
+
+  // Engine pin of a full release (plan §4.3). Patches pin through
+  // `PatchMeta::engine_version` below instead.
+  manifest.engine = engine_version
+    .map(|v| v.trim().to_string())
+    .filter(|v| !v.is_empty())
+    .map(|version| crate::handlers::dto::EnginePin { version });
 
   // Optional launcher exe (e.g. Stalker-CoC.exe) recorded in the manifest as a
   // path RELATIVE to sourceDir (packPath). The launcher uses it to start the
@@ -624,6 +681,11 @@ fn pack_split_archives_blocking(
     manifest.deleted_files = pm.deleted_files.clone();
     manifest.updated_fields = pm.updated_fields.clone();
     manifest.breaks_saves = pm.breaks_saves;
+    manifest.engine = pm
+      .engine_version
+      .clone()
+      .filter(|s| !s.is_empty())
+      .map(|v| crate::handlers::dto::EnginePin { version: v });
   }
 
   let manifest_path = Path::new(&targetPath).join(MANIFEST_NAME);
@@ -693,7 +755,8 @@ pub async fn extract_archive(
   let unpacker = service_unpack.inner().clone();
   tokio::task::spawn_blocking(move || {
     unpacker
-      .extract_zip(&versionName, &file_label, &archive, &output)
+      // Game/mod archives extract unchanged — no engine denylist here.
+      .extract_zip(&versionName, &file_label, &archive, &output, false)
       .map_err(|e| e.to_string())
   })
   .await
@@ -731,6 +794,7 @@ mod tests {
       total_files_count: 3,
       total_size: 3,
       compressed_size: 3,
+      engine: None,
       files: vec![
         ReleaseManifestFile {
           name: "data1.zip".to_owned(),

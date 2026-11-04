@@ -46,8 +46,15 @@ fn fetch_lock() -> &'static Mutex<()> {
 /// Gitlab clients.
 pub static SHARED_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder()
+        // api.github.com answers 403 to requests without a User-Agent
+        // (xray-16 release listing in engine_publish).
+        .user_agent(concat!("gw-launcher/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(crate::consts::HTTP_CONNECT_TIMEOUT_SECS))
         .timeout(Duration::from_secs(crate::consts::HTTP_REQUEST_TIMEOUT_SECS))
+        // Stall timeout, same as the Github / Gitlab clients: a long download
+        // overrides the total `timeout` per request (engine_publish), and
+        // without a read timeout a dead connection would then hang for hours.
+        .read_timeout(Duration::from_secs(crate::consts::HTTP_READ_TIMEOUT_SECS))
         .build()
         .unwrap_or_else(|e| {
             log::error!("http_cache: failed to build SHARED_CLIENT with timeouts ({}), falling back to the default client", e);

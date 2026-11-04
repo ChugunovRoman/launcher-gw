@@ -61,6 +61,7 @@
       "exited_immediately": "The game process exited right after launch. See the game log (appdata/logs) for details.",
       "ltx_prepare_failed": "Failed to prepare user.ltx for launch.",
       "config_locked": "The launcher configuration is unavailable. Try restarting the launcher.",
+      "engine_busy": "An engine operation of this version is running (download, update or symbols). Wait for it to finish or cancel it in the version card.",
       "unknown": "Unknown launch error."
     },
     "input": {
@@ -100,7 +101,8 @@
     "launch": {
       "start": "Launch",
       "download": "Download version",
-      "inGame": "In Game..."
+      "inGame": "In Game...",
+      "busy": "An operation is running on this version. Wait for it to finish."
     },
     "save": {
       "1": "Save",
@@ -301,6 +303,12 @@
       "file": "File: ",
       "chunkSize": "The size limit for one archive in MB",
       "exePath": "Game launcher exe path (optional)",
+      "releaseName": "Release (to check the engine publication, optional)",
+      "releaseNameHint": "Release name",
+      "engineVersion": "Engine version (xray-16)",
+      "engineVersionHint": "Empty — detected from bin/xrCore.dll",
+      "enginePinned": "Engine version in the manifest: {version}",
+      "engineNotPinned": "No engine version in the manifest (engine from bin/ only)",
       "source": {
         "placeholder": "Path to game folder",
         "btn": "Browse"
@@ -392,6 +400,8 @@
         "addTitle": "Patch",
         "dir": "Path to the patch folder",
         "name": "Patch name",
+        "engineVersion": "Engine version (xray-16)",
+        "engineVersionHint": "Empty — detected from bin/xrCore.dll of the patch",
         "add": "Add patch",
         "uploaded": "Patch uploaded",
         "tagReport": "Tags in game repositories:",
@@ -477,12 +487,14 @@
       "stageDownload": "Downloading",
       "stageUnpack": "Unpacking",
       "stageDelete": "Deleting files",
+      "stageEngine": "Updating the engine to {version}",
       "checkFailed": "Failed to check for updates",
       "saveBreakWarning": "This patch updates level files. Existing save games will stop working after you install it. If you have a run in progress, you can finish it first and install the patch afterwards, then start a new game.",
       "saveBreakContinue": "Install",
       "saveBreakBadge": "Breaks existing saves",
       "saveBreakDevWarning": "The patch contains level or spawn files. It will be marked as incompatible with existing saves.",
-      "installVersionGone": "The version is no longer available, the patch was not installed. Refresh the list and try again."
+      "installVersionGone": "The version is no longer available, the patch was not installed. Refresh the list and try again.",
+      "engineFailed": "The patch is installed, but the engine was not updated to {version}: {error} Press \"Update engine\" in the Engine section."
     },
     "runParams": {
       "apply": {
@@ -589,7 +601,100 @@
       "sizeMismatch": "Size mismatch",
       "hashMismatch": "Checksum mismatch",
       "repair": "Repair",
-      "repairing": "Repairing..."
+      "repairing": "Repairing...",
+      "engineTitle": "Engine",
+      "engineNeedsUpdate": "The engine of the selected edition is missing or does not match the required version.",
+      "repairEngine": "Repair engine"
+    },
+    "engine": {
+      "title": "Engine",
+      "edition": "Engine edition",
+      "editions": {
+        "release": "Release",
+        "debug": "Debug",
+        "mixed": "Mixed",
+        "mastergold": "Release Master Gold"
+      },
+      "installedVersion": "Installed",
+      "targetVersion": "Required",
+      "notInstalled": "not installed",
+      "needsUpdate": "The installed engine does not match the version required by the game. Press \"Update engine\".",
+      "update": "Update engine",
+      "downloadSymbols": "Download debug symbols",
+      "deleteSymbols": "Delete debug symbols",
+      "withSymbolsDownload": "Debug symbols",
+      "cancel": "Cancel",
+      "ops": {
+        "edition": "Switching the engine edition...",
+        "update": "Updating the engine...",
+        "symbolsDownload": "Downloading debug symbols...",
+        "symbolsDelete": "Deleting debug symbols...",
+        "deleteEdition": "Deleting the edition folder..."
+      },
+      "stageDownload": "Downloading",
+      "stageExtract": "Unpacking",
+      "onDisk": "Editions on disk",
+      "withSymbols": "with symbols",
+      "current": "current",
+      "deleteEdition": "Delete",
+      "deleteEditionConfirm": "Delete for sure?"
+    },
+    "enginePublish": {
+      "button": "Publish engine",
+      "title": "Publish engine",
+      "target": "Release: {name}",
+      "provider": "Provider: {provider} ({id})",
+      "loading": "Loading the xray-16 version list...",
+      "loadFailed": "Failed to load the version list",
+      "noVersions": "No xray-16 releases with engine artifacts found",
+      "versionsTitle": "Engine version (xray-16)",
+      "refresh": "Refresh list",
+      "assetsCount": "Files: {count}",
+      "confirm": "Publish",
+      "running": "Publishing the engine...",
+      "cancel": "Cancel",
+      "phase": {
+        "download": "Downloading",
+        "upload": "Uploading"
+      },
+      "filesCount": "Files: {done} / {total}",
+      "doneOk": "Engine published",
+      "indexRepublished": "The release index is re-published: players will get the engine.",
+      "indexRepublishFailed": "The release index was not re-published — re-publish it manually, otherwise players will not get the engine.",
+      "doneFailed": "Publish failed",
+      "close": "Close",
+      "hint": "Downloaded artifacts are cached in the temp folder — switch the provider and repeat to publish the engine to the second one."
+    },
+    "backendErrors": {
+      "ENGINE_OPERATION_ALREADY_RUNNING": "Another engine operation of this version is already running.",
+      "GAME_IS_RUNNING": "The game is running. Close it and try again.",
+      "DOWNLOAD_ALREADY_RUNNING": "A download of this version is already running.",
+      "PATCH_INSTALL_IS_RUNNING": "A patch is being installed for this version. Wait for it to finish.",
+      "PATCH_INSTALL_ALREADY_RUNNING": "A patch is already being installed for this version.",
+      "VERIFY_IS_RUNNING": "An integrity check of this version is running. Wait for it to finish.",
+      "ENGINE_NOT_AVAILABLE_FOR_PLATFORM": "The engine of this release is not published for your system (OS / edition).",
+      "ENGINE_NOT_SUPPORTED": "This release does not pin an engine build: engine editions are not available.",
+      "ENGINE_PUBLISH_ALREADY_RUNNING": "An engine publish is already running (in this or another launcher window).",
+      "ENGINE_BINARY_NOT_FOUND": "bin/xrCore.dll (bin/libxrCore.so) was not found in the selected folder.",
+      "ENGINE_VERSION_INVALID": "Invalid engine version: it must be an xray-16 tag name without / \\ : * ? \" < > |.",
+      "USER_CANCELLED": "Cancelled."
+    },
+    "engineWarnings": {
+      "ENGINE_NOT_PUBLISHED": "The engine build is not published in engine_1 of this release yet — publish it (\"Publish engine\") before players install the update.",
+      "ENGINE_NOT_RELEASE_BUILD": "The engine is not built from an xray-16 release (no tag with its commit).",
+      "ENGINE_PIN_MISMATCH": "The engine version set by hand differs from the detected engine build.",
+      "ENGINE_PIN_MISSING": "Engine binaries changed, but bin/xrCore.dll is missing: the engine version is not set.",
+      "ENGINE_DETECT_FAILED": "The engine build could not be detected (network or provider limit)."
+    },
+    "engineDetect": {
+      "button": "Detect",
+      "detected": "Detected engine: {version}",
+      "published": "published in engine_1",
+      "notPublished": "not published in engine_1",
+      "notReleaseBuild": "The engine is not built from an xray-16 release",
+      "commit": "commit {commit}",
+      "noEngine": "No bin/xrCore.dll in the folder — the engine version is not detected from it",
+      "failed": "Engine detection failed"
     },
     "factionSettings": {
       "title": "Faction Editor Settings Manager",
