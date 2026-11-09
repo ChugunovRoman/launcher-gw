@@ -613,6 +613,8 @@ async fn ensure_engine_version_inner(
     let (engine_zips, symbols_zips) = (engine_zips.to_vec(), symbols_zips.to_vec());
 
     let mut state = EngineDirState::new(req.target_version, req.edition, selection.distro.clone());
+    // Addons API of the build (K1): the launcher filters the addon catalog by it
+    state.api_version = engine.api_version.clone();
     let mut progress = extract_progress(app.clone(), req.version_name.to_string(), &paths);
     let dir_task = dir.clone();
     let state = tokio::task::spawn_blocking(move || -> Result<EngineDirState> {
@@ -637,6 +639,9 @@ async fn ensure_engine_version_inner(
     }
     None => EngineDirState::new(req.target_version, req.edition, selection.distro.clone()),
   };
+  if engine.api_version.is_some() {
+    state.api_version = engine.api_version.clone();
+  }
   if !symbols.is_empty() {
     let paths = download_engine_assets(app, &api_client, req.version_name, &symbols, scratch, cancel_tx).await?;
     let mut progress = extract_progress(app.clone(), req.version_name.to_string(), &paths);

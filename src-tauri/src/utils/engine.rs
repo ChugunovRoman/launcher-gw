@@ -304,6 +304,11 @@ pub struct EngineDirState {
   /// Non-empty ⇔ symbols are installed.
   #[serde(default)]
   pub symbols: Vec<String>,
+  /// Addons API version of the build (`EngineIndex::api_version` of the
+  /// index when the engine was installed; K1, 11-catalog-distribution.md §6).
+  /// None = unknown (a flat `bin/` written without the index, a local build).
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub api_version: Option<String>,
 }
 
 impl EngineDirState {
@@ -318,6 +323,7 @@ impl EngineDirState {
       distro,
       files: BTreeMap::new(),
       symbols: Vec::new(),
+      api_version: None,
     }
   }
 

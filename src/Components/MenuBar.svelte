@@ -1,9 +1,14 @@
 <script lang="ts">
-  import { Home, Settings, RunParams, Keybindings, Pack, Unpack, Releases, Versions, Tokens, FactionEditor } from "../Icons";
+  import { Home, Settings, RunParams, Keybindings, Pack, Unpack, Releases, Versions, Tokens, FactionEditor, Slots, Merge, Addons } from "../Icons";
   import { allowPackMod } from "../store/main";
   import { currentView } from "../store/menu";
+  import { addonUpdates } from "../store/addons";
+  import { selectedVersion } from "../store/upload";
 
   const { onSelect } = $props<{ onSelect: (view: string) => void }>();
+
+  // The updates of the addons of the version chosen for launching (11 §8.8)
+  let updates = $derived(($selectedVersion && $addonUpdates[$selectedVersion]?.count) || 0);
 </script>
 
 <div class="menubar">
@@ -40,6 +45,30 @@
       size={40}
       onclick={() => {
         onSelect("factionSettings");
+      }} />
+  </div>
+  <div class="baritem" class:active={$currentView === "addons" || $currentView === "addonAuthor"}>
+    <Addons
+      size={40}
+      onclick={() => {
+        onSelect("addons");
+      }} />
+    {#if updates > 0}
+      <span class="badge">{updates}</span>
+    {/if}
+  </div>
+  <div class="baritem" class:active={$currentView === "slots"}>
+    <Slots
+      size={40}
+      onclick={() => {
+        onSelect("slots");
+      }} />
+  </div>
+  <div class="baritem" class:active={$currentView === "merge"}>
+    <Merge
+      size={40}
+      onclick={() => {
+        onSelect("merge");
       }} />
   </div>
   {#if $allowPackMod}
@@ -112,6 +141,22 @@
     height: 8px;
     border-radius: 50%;
     background-color: white;
+  }
+
+  /* The number of addon updates on the item "Addons" */
+  .badge {
+    position: absolute;
+    top: 10px;
+    right: -8px;
+    min-width: 18px;
+    padding: 0 5px;
+    font-size: 0.75em;
+    line-height: 18px;
+    text-align: center;
+    color: white;
+    border-radius: 9px;
+    background-color: rgba(200, 150, 40, 0.95);
+    pointer-events: none;
   }
 
   .baritem__latest {

@@ -185,6 +185,71 @@ fn default_true() -> bool {
   true
 }
 
+/// `addon_sources` entry by entry (11-catalog-distribution.md §14 "K10", decision 61/2): an entry this build cannot
+/// read (a field of a wrong type, no `id` or `url`, not an object) is left out with an error in the log instead of
+/// emptying the whole list. [`salvage_addon_sources`] keeps such entries raw before the config is read.
+fn de_addon_sources<'de, D>(deserializer: D) -> Result<Vec<AddonSource>, D::Error>
+where
+  D: serde::Deserializer<'de>,
+{
+  let value = Value::deserialize(deserializer)?;
+  Ok(split_addon_sources(value).0)
+}
+
+/// The entries of `addon_sources` that read, and the raw ones that do not (logged with their content). Not a list —
+/// the whole value is one broken entry; `null` — none.
+pub fn split_addon_sources(value: Value) -> (Vec<AddonSource>, Vec<Value>) {
+  let items = match value {
+    Value::Null => return (Vec::new(), Vec::new()),
+    Value::Array(items) => items,
+    other => {
+      log::error!("config: addon_sources is not a list, kept aside: {}", other);
+      return (Vec::new(), vec![other]);
+    }
+  };
+  let mut good = Vec::new();
+  let mut broken = Vec::new();
+  for (n, item) in items.into_iter().enumerate() {
+    match serde_json::from_value::<AddonSource>(item.clone()) {
+      Ok(source) => good.push(source),
+      Err(e) => {
+        log::error!("config: addon_sources[{}] is not read ({}), kept aside: {}", n, e, item);
+        broken.push(item);
+      }
+    }
+  }
+  (good, broken)
+}
+
+/// Moves the entries of `addon_sources` this build cannot read to `addon_sources_broken` of the raw config (decision
+/// 61/2): they are kept as they were — a save does not lose them, the tab "Sources" shows them with their error, the
+/// player removes them there (or fixes the file). The same entry is kept once.
+pub fn salvage_addon_sources(map: &mut serde_json::Map<String, Value>) {
+  // `addon_sources_broken` edited by hand into a non-list: kept as its first entry (else `de_or_default` would drop
+  // it and the next save would lose it), also when `addon_sources` itself reads
+  if let Some(kept) = map.get_mut("addon_sources_broken") {
+    if kept.is_null() {
+      *kept = Value::Array(Vec::new());
+    } else if !kept.is_array() {
+      *kept = Value::Array(vec![kept.take()]);
+    }
+  }
+  let Some(value) = map.remove("addon_sources") else { return };
+  let (good, broken) = split_addon_sources(value);
+  map.insert("addon_sources".to_string(), serde_json::to_value(good).unwrap_or_else(|_| Value::Array(Vec::new())));
+  if broken.is_empty() {
+    return;
+  }
+  let kept = map.entry("addon_sources_broken".to_string()).or_insert_with(|| Value::Array(Vec::new()));
+  if let Value::Array(list) = kept {
+    for entry in broken {
+      if !list.contains(&entry) {
+        list.push(entry);
+      }
+    }
+  }
+}
+
 /// The launcher's default FPS cap. The engine's own default is 501 (uncapped).
 fn default_rs_fps_limit() -> u32 {
   120
@@ -350,6 +415,28 @@ impl RunParams {
   }
 }
 
+/// A third-party addon catalog the player added (plans/addons_api_support/
+/// 11-catalog-distribution.md §7.2, stage K10): `index.json` at `url`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddonSource {
+  /// `source.id` of its index (`[a-z0-9-]{1,64}`); the markers of the
+  /// addons installed from it name it.
+  pub id: String,
+  /// The address of its `index.json` (HTTPS).
+  pub url: String,
+  /// Off: its addons are not shown and not updated (reversible, §7.3).
+  #[serde(default = "default_true")]
+  pub enabled: bool,
+  /// The place among the third-party sources (the official one is first).
+  #[serde(default)]
+  pub order: u32,
+  #[serde(default)]
+  pub added_at: String,
+  /// `source.name` of the index the last time it was read (language -> text).
+  #[serde(default)]
+  pub name_cache: std::collections::BTreeMap<String, String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
   /// Legacy field kept only to read old configs; forced to -1 on load.
@@ -450,6 +537,28 @@ pub struct AppConfig {
   #[serde(default)]
   pub faction_settings_version: Option<String>,
 
+  /// Addon catalog (plans/addons_api_support/11-catalog-distribution.md §8.9):
+  /// offer pre-release versions of addons ("Показывать бета-версии").
+  #[serde(default)]
+  pub addons_show_beta: bool,
+  /// LRU limit of the cache of downloaded addon archives, MB (§8.1).
+  /// None = the default (`addon_install::DEFAULT_CACHE_LIMIT_MB`).
+  #[serde(default)]
+  pub addons_cache_limit_mb: Option<u64>,
+  /// `gw_merge` of the prediction of the merge of conflicting addon files
+  /// (stage K7); None = beside the engine (`<engine bin>\gw_merge.exe`).
+  #[serde(default)]
+  pub addons_gw_merge_path: Option<String>,
+  /// Third-party addon catalogs (11 §7.2, stage K10), global for every
+  /// install. The official one is built in and never stored here.
+  /// Read entry by entry: an entry that does not read is left out, not the list ([`de_addon_sources`]).
+  #[serde(default, deserialize_with = "de_addon_sources")]
+  pub addon_sources: Vec<AddonSource>,
+  /// The entries of `addon_sources` this build could not read, raw (decision 61/2, [`salvage_addon_sources`]): kept
+  /// so a save does not lose them; the tab "Sources" shows them with their error and removes them.
+  #[serde(default, deserialize_with = "de_or_default", skip_serializing_if = "Vec::is_empty")]
+  pub addon_sources_broken: Vec<Value>,
+
   // SKIPED PROPS
   #[serde(skip)]
   pub path: String,
@@ -500,6 +609,11 @@ impl Default for AppConfig {
       choosed_version_path: None,
       faction_bundle_author: None,
       faction_settings_version: None,
+      addons_show_beta: false,
+      addons_cache_limit_mb: None,
+      addons_gw_merge_path: None,
+      addon_sources: Vec::new(),
+      addon_sources_broken: Vec::new(),
     }
   }
 }
@@ -663,6 +777,11 @@ impl AppConfig {
       }
     }
 
+    // An entry of addon_sources this build cannot read is kept aside raw, the others stay (decision 61/2)
+    if let Value::Object(map) = &mut json_value {
+      salvage_addon_sources(map);
+    }
+
     let mut config = match serde_json::from_value::<AppConfig>(json_value.clone()) {
       Ok(cfg) => cfg,
       Err(e) => {
@@ -768,7 +887,11 @@ impl AppConfig {
     let config_path = config_dir.join(CONFIG_NAME);
     if config_path.exists() {
       let content = fs::read_to_string(&config_path).context("Failed to read config.json during reload")?;
-      *self = serde_json::from_str(&content).context("Failed to parse config.json during reload")?;
+      let mut value: Value = serde_json::from_str(&content).context("Failed to parse config.json during reload")?;
+      if let Value::Object(map) = &mut value {
+        salvage_addon_sources(map);
+      }
+      *self = serde_json::from_value(value).context("Failed to parse config.json during reload")?;
     }
     Ok(())
   }
@@ -841,6 +964,79 @@ fn fill_empty_vid_modes(modes: &[String], vid_mode_latest: &mut String, vid_mode
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  fn source_json(id: &str) -> Value {
+    serde_json::json!({ "id": id, "url": format!("https://example.org/{}/index.json", id) })
+  }
+
+  fn source_ids(cfg: &AppConfig) -> Vec<&str> {
+    cfg.addon_sources.iter().map(|s| s.id.as_str()).collect()
+  }
+
+  #[test]
+  fn a_broken_addon_source_does_not_empty_the_list() {
+    // Decision 61/2: de_or_default on the whole Vec used to drop every source because of one bad entry
+    // A config as written (every field has a default; AppConfig::default() asks the OS for the resolutions)
+    let mut value = serde_json::json!({ "lang": "ru" });
+    let empty: AppConfig = serde_json::from_value(value.clone()).unwrap();
+    assert!(serde_json::to_value(&empty).unwrap().get("addon_sources_broken").is_none(), "not written while empty");
+    let wrong_type = serde_json::json!({ "id": 5, "url": "https://x/index.json" });
+    let no_id = serde_json::json!({ "url": "https://x/index.json", "enabled": true });
+    value["addon_sources"] = serde_json::json!([source_json("a"), wrong_type, "garbage", no_id, source_json("b")]);
+
+    // Read as is (reload of a file written by another build): the readable ones stay
+    let direct: AppConfig = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(source_ids(&direct), ["a", "b"]);
+
+    // As load_or_create reads it: the broken entries kept aside raw
+    salvage_addon_sources(value.as_object_mut().unwrap());
+    let cfg: AppConfig = serde_json::from_value(value).unwrap();
+    assert_eq!(source_ids(&cfg), ["a", "b"]);
+    assert_eq!(cfg.addon_sources_broken, [wrong_type.clone(), serde_json::json!("garbage"), no_id.clone()]);
+
+    // Saved and read again: still there, once; an older build that wrote one back into addon_sources — kept once
+    let mut saved = serde_json::to_value(&cfg).unwrap();
+    assert_eq!(saved["addon_sources_broken"].as_array().unwrap().len(), 3);
+    saved["addon_sources"].as_array_mut().unwrap().push(wrong_type.clone());
+    salvage_addon_sources(saved.as_object_mut().unwrap());
+    let again: AppConfig = serde_json::from_value(saved).unwrap();
+    assert_eq!(source_ids(&again), ["a", "b"]);
+    assert_eq!(again.addon_sources_broken.len(), 3);
+  }
+
+  #[test]
+  fn addon_sources_of_old_and_hand_edited_configs() {
+    let mut value = serde_json::json!({ "lang": "ru" });
+    let map = value.as_object_mut().unwrap();
+    // A config written before K10: no sources at all
+    map.remove("addon_sources");
+    salvage_addon_sources(map);
+    let cfg: AppConfig = serde_json::from_value(value.clone()).unwrap();
+    assert!(cfg.addon_sources.is_empty() && cfg.addon_sources_broken.is_empty());
+
+    // Not a list: the whole value kept aside; null: nothing
+    value["addon_sources"] = source_json("a");
+    salvage_addon_sources(value.as_object_mut().unwrap());
+    let cfg: AppConfig = serde_json::from_value(value.clone()).unwrap();
+    assert!(cfg.addon_sources.is_empty());
+    assert_eq!(cfg.addon_sources_broken, [source_json("a")]);
+    // addon_sources_broken edited by hand into a non-list: kept as its first entry
+    value["addon_sources_broken"] = serde_json::json!("hand-edited");
+    value["addon_sources"] = serde_json::json!([1]);
+    salvage_addon_sources(value.as_object_mut().unwrap());
+    assert_eq!(value["addon_sources_broken"], serde_json::json!(["hand-edited", 1]));
+    // ... also while every entry of addon_sources reads; null — none
+    value["addon_sources_broken"] = serde_json::json!({ "hand": "edited" });
+    value["addon_sources"] = serde_json::json!([]);
+    salvage_addon_sources(value.as_object_mut().unwrap());
+    let cfg: AppConfig = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(cfg.addon_sources_broken, [serde_json::json!({ "hand": "edited" })]);
+    value["addon_sources_broken"] = Value::Null;
+    salvage_addon_sources(value.as_object_mut().unwrap());
+    assert_eq!(value["addon_sources_broken"], serde_json::json!([]));
+    let (good, broken) = split_addon_sources(Value::Null);
+    assert!(good.is_empty() && broken.is_empty());
+  }
 
   #[test]
   fn alife_pairs_match_engine_defaults_and_format() {

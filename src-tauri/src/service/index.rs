@@ -75,6 +75,12 @@ pub struct EngineIndex {
   pub version: String,
   #[serde(default)]
   pub assets: Vec<EngineAsset>,
+  /// Addons API (Plugin API) version of this build, `MAJOR.MINOR.PATCH` of
+  /// `GWP_API_VERSION_*` in `gwp_api.h` at the tag, read by the index
+  /// publisher (plans/addons_api_support/11-catalog-distribution.md §6, K1/E1).
+  /// None = unknown (an older index, a tag without the header).
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub api_version: Option<String>,
 }
 
 /// Canonical file name of an engine artifact, rebuilt from its parsed fields:
@@ -129,6 +135,13 @@ pub struct IndexPatch {
   /// engine (or an old index).
   #[serde(default)]
   pub engine: Option<EngineIndex>,
+  /// Official addons shipped by this patch (K1/E6, 11 §8.6), from its manifest.
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub first_party_addons: Vec<String>,
+  /// SHA-256 of the official plugin libraries this patch ships (11 §8.6),
+  /// from its manifest. None = not known (an older index or manifest).
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub first_party_plugins: Option<Vec<crate::handlers::dto::FirstPartyPlugin>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -155,6 +168,16 @@ pub struct ReleaseIndexEntry {
   pub total_size: u64,
   #[serde(default)]
   pub compressed_size: u64,
+  /// Official addons shipped with the release (`addons/<id>/addon.ltx` of the
+  /// packed game, K1/E6, 11 §8.6, §7.4): `trust = first_party` and the ids a
+  /// third-party catalog may not use. Empty = an older index.
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub first_party_addons: Vec<String>,
+  /// SHA-256 of the official plugin libraries of the release (`plugin_sha256`
+  /// of the `first_party` addons, 11 §8.6), from its manifest. None = not
+  /// known (an older index or manifest).
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub first_party_plugins: Option<Vec<crate::handlers::dto::FirstPartyPlugin>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -810,7 +810,7 @@ async fn run_upload_patch(
   };
 
   reporter.log("Packing patch archives ...".to_string());
-  let (mut manifest, skipped_files) = pack_split_archives_reported(
+  let (mut manifest, skipped_files, addon_warnings) = pack_split_archives_reported(
     app,
     PackProgress {
       event: crate::consts::EVT_PATCH_PACK_PROGRESS,
@@ -828,6 +828,8 @@ async fn run_upload_patch(
     None,
     Some(patch_meta),
     Vec::new(),
+    // A patch never ships the addons the launcher installed (decision 59/3)
+    false,
   )
   .await
   .map_err(|e| reporter.fail(Stage::Packing, e, None))?;
@@ -842,6 +844,10 @@ async fn run_upload_patch(
       ),
       Some(crate::consts::WARN_PACK_SKIPPED_FILES),
     );
+  }
+  // Linked folders of development left out, unreadable markers (packed): the log of the upload only
+  for w in &addon_warnings {
+    reporter.log(format!("Pack: {} '{}': {}", w.code, w.folder, w.detail));
   }
 
   // The patch manifest itself is uploaded as a release asset (NOT committed

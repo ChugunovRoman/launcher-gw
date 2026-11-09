@@ -248,6 +248,8 @@ async fn collect_release_index(api: &(dyn ApiProvider + Send + Sync)) -> Result<
   let releases_raw = api.get_releases(false).await.context("index: get_releases")?;
 
   let mut release_entries: Vec<ReleaseIndexEntry> = Vec::new();
+  // Addons API version of every engine build seen in this run (K1/E1).
+  let mut api_by_engine: HashMap<String, Option<String>> = HashMap::new();
 
   for release in &releases_raw {
     // Use release.name (original description with spaces) for API lookups,
@@ -423,6 +425,18 @@ async fn collect_release_index(api: &(dyn ApiProvider + Send + Sync)) -> Result<
           .get(&normalize_release_name(&release.name))
           .and_then(|old| old.patches.iter().find(|p| p.tag == rr.tag_name))
           .and_then(|p| p.engine.as_ref());
+        let old_patch = old_entries_by_name
+          .get(&normalize_release_name(&release.name))
+          .and_then(|old| old.patches.iter().find(|p| p.tag == rr.tag_name));
+        let first_party_addons = match patch_manifest.as_ref() {
+          Some(m) => m.first_party_addons.clone(),
+          None => old_patch.map(|p| p.first_party_addons.clone()).unwrap_or_default(),
+        };
+        // Hashes of the official plugin libraries (11 §8.6): same carry-over
+        let first_party_plugins = match patch_manifest.as_ref() {
+          Some(m) => m.first_party_plugins.clone(),
+          None => old_patch.and_then(|p| p.first_party_plugins.clone()),
+        };
         let engine = match patch_manifest.as_ref().and_then(|m| m.engine.as_ref()) {
           Some(pin) if !pin.version.is_empty() => match engine_by_version.get(&pin.version) {
             Some(cached) => cached.clone(),
@@ -443,6 +457,7 @@ async fn collect_release_index(api: &(dyn ApiProvider + Send + Sync)) -> Result<
           _ if patch_manifest.is_none() => carry_over_engine(old_patch_engine, None),
           _ => None,
         };
+        let engine = with_api_version(engine, old_patch_engine, &mut api_by_engine).await;
 
         patches.push(IndexPatch {
           tag: rr.tag_name,
@@ -453,6 +468,8 @@ async fn collect_release_index(api: &(dyn ApiProvider + Send + Sync)) -> Result<
           updated_fields,
           breaks_saves,
           engine,
+          first_party_addons,
+          first_party_plugins,
         });
       }
     }
@@ -521,6 +538,20 @@ async fn collect_release_index(api: &(dyn ApiProvider + Send + Sync)) -> Result<
       // The manifest pins no engine (legacy release).
       Some(_) => None,
     };
+    let engine = with_api_version(engine, old_engine, &mut api_by_engine).await;
+    // Official addons of the release (E6): from the manifest; an unreadable
+    // manifest keeps what was published.
+    let old_release = old_entries_by_name.get(&normalize_release_name(&release.name));
+    let first_party_addons = match manifest_info.as_ref() {
+      Some(m) => m.first_party_addons.clone(),
+      None => old_release.map(|old| old.first_party_addons.clone()).unwrap_or_default(),
+    };
+    // Hashes of the official plugin libraries (11 §8.6): the launcher writes
+    // them as `plugin_sha256`; same carry-over as the ids
+    let first_party_plugins = match manifest_info.as_ref() {
+      Some(m) => m.first_party_plugins.clone(),
+      None => old_release.and_then(|old| old.first_party_plugins.clone()),
+    };
 
     release_entries.push(ReleaseIndexEntry {
       name: release.name.clone(),
@@ -534,6 +565,8 @@ async fn collect_release_index(api: &(dyn ApiProvider + Send + Sync)) -> Result<
       total_files_count: manifest_info.as_ref().map(|m| m.total_files_count).unwrap_or(0),
       total_size: manifest_info.as_ref().map(|m| m.total_size).unwrap_or(0),
       compressed_size: manifest_info.as_ref().map(|m| m.compressed_size).unwrap_or(0),
+      first_party_addons,
+      first_party_plugins,
     });
   }
 
@@ -699,7 +732,63 @@ pub(crate) async fn resolve_engine_index(
   Ok(Some(EngineIndex {
     version: engine_version.to_string(),
     assets: build_engine_assets(&release.assets, uploaded.as_ref()),
+    api_version: None,
   }))
+}
+
+/// `gwp_api.h` of the xray-16 source at an engine tag (raw, no API quota).
+fn gwp_api_header_url(engine_version: &str) -> String {
+  format!(
+    "https://raw.githubusercontent.com/{}/{}/src/xrAddonHost/include/gwp/gwp_api.h",
+    XRAY16_GITHUB_REPO,
+    urlencoding::encode(engine_version)
+  )
+}
+
+/// The Addons API version of an engine build: `GWP_API_VERSION_*` of its
+/// `gwp_api.h` at the tag (K1/E1, plans/addons_api_support/11-catalog-distribution.md
+/// §6), once per build and run. None — no header at that tag (an engine before
+/// the addon host) or not reachable.
+async fn engine_api_version(engine_version: &str, cache: &mut HashMap<String, Option<String>>) -> Option<String> {
+  if let Some(known) = cache.get(engine_version) {
+    return known.clone();
+  }
+  let url = gwp_api_header_url(engine_version);
+  let found = match crate::utils::http_cache::fetch(
+    &crate::utils::http_cache::SHARED_CLIENT,
+    &url,
+    std::time::Duration::from_secs(CACHE_TTL_RAW_FILE_SECS),
+  )
+  .await
+  {
+    Ok(body) => crate::service::addon_catalog::parse_gwp_api_header(&String::from_utf8_lossy(&body.bytes)),
+    Err(e) => {
+      log::warn!("index: no Addons API version for engine '{}' ({}): {:#}", engine_version, url, e);
+      None
+    }
+  };
+  if found.is_none() {
+    log::warn!("index: engine '{}' has no GWP_API_VERSION in {}", engine_version, url);
+  }
+  cache.insert(engine_version.to_string(), found.clone());
+  found
+}
+
+/// `engine` with its `api_version` (K1): read from the header, else what was
+/// published for the same build.
+async fn with_api_version(
+  engine: Option<EngineIndex>,
+  old: Option<&EngineIndex>,
+  cache: &mut HashMap<String, Option<String>>,
+) -> Option<EngineIndex> {
+  let mut engine = engine?;
+  if engine.api_version.is_none() {
+    engine.api_version = match engine_api_version(&engine.version, cache).await {
+      Some(api) => Some(api),
+      None => old.filter(|o| o.version == engine.version).and_then(|o| o.api_version.clone()),
+    };
+  }
+  Some(engine)
 }
 
 /// Engine assets of one `engine_1` release for the index (pure step of
@@ -970,7 +1059,7 @@ mod engine_section_tests {
   }
 
   fn engine(version: &str) -> EngineIndex {
-    EngineIndex { version: version.to_string(), assets: Vec::new() }
+    EngineIndex { version: version.to_string(), assets: Vec::new(), api_version: None }
   }
 
   #[test]

@@ -1,0 +1,32 @@
+{
+  "files": [
+    {
+      "path": "addon.ltx",
+      "size": 82
+    },
+    {
+      "path": "gamedata/scripts/big_pack_main.script",
+      "size": 44
+    },
+    {
+      "path": "gamedata/textures/big_0.dds",
+      "size": 3000
+    },
+    {
+      "path": "gamedata/textures/big_1.dds",
+      "size": 3000
+    },
+    {
+      "path": "gamedata/textures/big_2.dds",
+      "size": 3000
+    },
+    {
+      "path": "gamedata/textures/big_3.dds",
+      "size": 3000
+    }
+  ],
+  "id": "big_pack",
+  "schema": 1,
+  "tag": "v1.0.0",
+  "version": "1.0.0"
+}

@@ -1,5 +1,5 @@
 use crate::consts::{self, MANIFEST_NAME};
-use crate::handlers::dto::{CompressProgressPayload, ManifestFileKind, PatchMeta, ReleaseManifest, ReleaseManifestFile};
+use crate::handlers::dto::{CompressProgressPayload, FirstPartyPlugin, ManifestFileKind, PatchMeta, ReleaseManifest, ReleaseManifestFile};
 use crate::service::main::Service;
 use crate::utils::CountingWriter::CountingWriter;
 use crate::utils::engine_detect::{self, EngineDetection, EngineWarning};
@@ -40,7 +40,87 @@ pub struct PackResult {
   /// `ENGINE_NOT_RELEASE_BUILD`, `ENGINE_PIN_MISMATCH`,
   /// `ENGINE_DETECT_FAILED`; `message`: English text).
   pub engine_warnings: Vec<EngineWarning>,
+  /// Notes about the addon folders of the source ([`PackAddonWarning`]):
+  /// a folder of development `appdata\addons.ltx` links by `path` (not
+  /// packed), a folder with an unreadable marker (packed).
+  pub addon_warnings: Vec<PackAddonWarning>,
+  /// Notes about what a game release must carry ([`PackReleaseWarning`]):
+  /// the engine of `bin/` without `gw_merge` beside it.
+  pub release_warnings: Vec<PackReleaseWarning>,
 }
+
+/// A note of the pack of a full release about a file the game needs (shown by
+/// the Pack view; the pack itself is done).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackReleaseWarning {
+  /// [`PACK_WARN_GW_MERGE_MISSING`] | [`PACK_WARN_GW_MERGE_EXCLUDED`].
+  pub code: String,
+  /// The file relative to the source, '/'-separated (`bin/gw_merge.exe`).
+  pub path: String,
+}
+
+/// `bin/` holds an engine (`xrCore.dll` / `libxrCore.so`), but no `gw_merge`
+/// beside it: the launcher of the players finds no `gw_merge` and shows no
+/// conflicts of files, no merge forecast and no patch editor (decision 63/4,
+/// there is no fallback). Put it there with `tools/release/put_gw_merge.py`.
+pub const PACK_WARN_GW_MERGE_MISSING: &str = "gwMergeMissing";
+/// `bin/gw_merge` is there, but the exclusion masks of the pack drop it.
+pub const PACK_WARN_GW_MERGE_EXCLUDED: &str = "gwMergeExcluded";
+
+/// The engine cores of `bin/` and the `gw_merge` the launcher looks for beside
+/// each (`addon_conflicts::find_merge_tool`: the folder of the engine exe).
+const ENGINE_MERGE_TOOLS: [(&str, &str); 2] = [("xrCore.dll", "gw_merge.exe"), ("libxrCore.so", "gw_merge")];
+
+/// Whether the flat engine of `<src>/bin` ships with its `gw_merge` (decision
+/// 63/4). Only a full release is checked: a patch keeps the `gw_merge` of its
+/// base. An engine of an edition (`bin/<os>_<arch>_<edition>`) comes from the
+/// engine zips of the engine CI, which carry `gw_merge` themselves.
+fn gw_merge_warnings(src_dir: &Path, exclude: &[String]) -> Vec<PackReleaseWarning> {
+  let mut builder = GlobSetBuilder::new();
+  for pattern in exclude {
+    // The same masks as `collect_pack_files` (a bad one has already failed the pack there)
+    if let Ok(glob) = GlobBuilder::new(pattern).case_insensitive(true).build() {
+      builder.add(glob);
+    }
+  }
+  let masks = builder.build().ok();
+  let bin = Path::new(consts::BIN_DIR);
+  let mut out = Vec::new();
+  for (core, tool) in ENGINE_MERGE_TOOLS {
+    if !src_dir.join(bin).join(core).is_file() {
+      continue;
+    }
+    let rel = bin.join(tool);
+    let path = format!("{}/{}", consts::BIN_DIR, tool);
+    if !src_dir.join(&rel).is_file() {
+      out.push(PackReleaseWarning { code: PACK_WARN_GW_MERGE_MISSING.to_string(), path });
+    } else if masks.as_ref().is_some_and(|m| m.is_match(&rel) || m.is_match(bin)) {
+      out.push(PackReleaseWarning { code: PACK_WARN_GW_MERGE_EXCLUDED.to_string(), path });
+    }
+  }
+  out
+}
+
+/// A note of the pack about an addon folder of the source (decision 59/3,
+/// 11 §8.2), shown by the Pack view.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackAddonWarning {
+  /// [`PACK_WARN_LINKED_SKIPPED`] | [`PACK_WARN_MARKER_UNREADABLE`].
+  pub code: String,
+  /// The folder relative to the source, '/'-separated.
+  pub folder: String,
+  /// English details (the `path` line, the error).
+  pub detail: String,
+}
+
+/// A folder of development inside the source that `appdata\addons.ltx` links
+/// by `path`: never packed, whatever the masks say.
+pub const PACK_WARN_LINKED_SKIPPED: &str = "linkedSkipped";
+/// `.gw_addon.json` of an addon folder is there but cannot be read: the folder
+/// is packed as a folder of the developer (not official, no marker `game`).
+pub const PACK_WARN_MARKER_UNREADABLE: &str = "markerUnreadable";
 
 #[tauri::command]
 pub async fn create_split_archives(
@@ -58,6 +138,10 @@ pub async fn create_split_archives(
   // Game release the pack is for: the detected build is checked against its
   // `engine_1` repo. Optional (older frontends): no publication check then.
   releaseName: Option<String>,
+  // Pack also the addon folders a catalog, a zip or a copied folder put into
+  // `addons\` (a marker `.gw_addon.json` with `source` other than `game`).
+  // Default false: the developer's own installs never ship (decision 59/3).
+  includeCatalogAddons: Option<bool>,
 ) -> Result<PackResult, String> {
   let manual_pin = engine_detect::normalize_manual_pin(engineVersion.as_deref()).map_err(str::to_string)?;
 
@@ -81,7 +165,12 @@ pub async fn create_split_archives(
     engine_detection.as_ref().and_then(|d| d.version.as_deref())
   );
 
-  let (manifest, skipped_files) = pack_split_archives_reported(
+  let release_warnings = gw_merge_warnings(source, &excludePatterns);
+  for w in &release_warnings {
+    log::warn!("create_split_archives: {} ({})", w.path, w.code);
+  }
+
+  let (manifest, skipped_files, addon_warnings) = pack_split_archives_reported(
     &app,
     PackProgress::pack_view(),
     sourceDir,
@@ -92,6 +181,7 @@ pub async fn create_split_archives(
     engine_version.clone(),
     None,
     Vec::new(),
+    includeCatalogAddons.unwrap_or(false),
   )
   .await?;
 
@@ -101,6 +191,8 @@ pub async fn create_split_archives(
     engine_version,
     engine_detection,
     engine_warnings,
+    addon_warnings,
+    release_warnings,
   })
 }
 
@@ -157,6 +249,9 @@ const HASH_PROGRESS_THROTTLE_MS: u128 = 200;
 /// throttled hashing progress (`status = 2`, `processed_size` / `total_size`
 /// = hashed / archive bytes); see [`PackProgress`].
 ///
+/// Returns the manifest, the files skipped as unreadable and the notes about
+/// the addon folders ([`PackAddonWarning`]).
+///
 /// `extra_raw_files` — (src, target) pairs copied as-is into the pack dir and
 /// recorded with `kind = Raw` (dev/test hook for future `.db` archives; not
 /// exposed in the Pack UI).
@@ -171,7 +266,8 @@ pub async fn pack_split_archives_reported(
   engine_version: Option<String>,
   patch_meta: Option<PatchMeta>,
   extra_raw_files: Vec<(PathBuf, String)>,
-) -> Result<(ReleaseManifest, Vec<String>), String> {
+  include_catalog_addons: bool,
+) -> Result<(ReleaseManifest, Vec<String>, Vec<PackAddonWarning>), String> {
   // Zip+zstd packing of tens of GB is pure sync CPU/IO — run it on the
   // blocking pool so it does not stall the async runtime (and every IPC
   // command with it) for minutes.
@@ -188,6 +284,7 @@ pub async fn pack_split_archives_reported(
       engine_version,
       patch_meta,
       extra_raw_files,
+      include_catalog_addons,
     )
   })
   .await
@@ -330,7 +427,8 @@ fn pack_split_archives_blocking(
   engine_version: Option<String>,
   patch_meta: Option<PatchMeta>,
   extra_raw_files: Vec<(PathBuf, String)>,
-) -> Result<(ReleaseManifest, Vec<String>), String> {
+  include_catalog_addons: bool,
+) -> Result<(ReleaseManifest, Vec<String>, Vec<PackAddonWarning>), String> {
   let src_dir = Path::new(&sourceDir);
   let out_dir = Path::new(&targetPath);
   let max_size = chunkSize * 1024 * 1024;
@@ -345,64 +443,19 @@ fn pack_split_archives_blocking(
     return Err(consts::PACK_ERR_INVALID_CHUNK_SIZE.to_owned());
   }
 
-  let mut builder = GlobSetBuilder::new();
-  for pattern in excludePatterns {
-    builder.add(
-      GlobBuilder::new(&pattern)
-        .case_insensitive(true)
-        .build()
-        .map_err(|e| e.to_string())?,
-    );
-  }
-  let setter = builder.build().map_err(|e| e.to_string())?;
-
   // 1. Сначала считаем общий размер всех файлов
-  let mut total_size = 0;
-  let mut all_files = Vec::new();
-
   progress.emit(
     app,
     CompressProgressPayload {
       status: 0,
       current_file: "".to_owned(),
-      total_size,
+      total_size: 0,
       processed_size: 0,
       percentage: 0.,
     },
   );
-
   log::debug!("Start compress. Searching files in: {}", &sourceDir);
-  // Use filter_entry to prune entire excluded subtrees (e.g. "installer",
-  // "Compressor") instead of visiting every file and skipping with `continue`.
-  let walker = WalkDir::new(src_dir).follow_links(true).into_iter().filter_entry(|e| {
-    match e.path().strip_prefix(src_dir) {
-      Ok(rel) => !setter.is_match(rel),
-      Err(_) => true,
-    }
-  });
-  for entry in walker {
-    // A swallowed walk error (no permissions, too long a path, a symlink loop —
-    // follow_links is on) silently drops files from both the archives and the
-    // manifest, and the client trusts the manifest. An incomplete release is
-    // worse than a refused one, so log and abort (items 75 and 84).
-    let entry = match entry {
-      Ok(entry) => entry,
-      Err(e) => {
-        let path = e.path().map(|p| p.display().to_string()).unwrap_or_else(|| sourceDir.clone());
-        log::warn!("Directory walk failed at '{}': {}", &path, e);
-        return Err(format!("{}: '{}': {}", consts::PACK_ERR_WALK_FAILED, &path, e));
-      }
-    };
-
-    let full_path = entry.path();
-    let relative_path = full_path.strip_prefix(src_dir).map_err(|e| e.to_string())?;
-
-    if entry.file_type().is_file() {
-      let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
-      total_size += size;
-      all_files.push((full_path.to_path_buf(), relative_path.to_path_buf(), size));
-    }
-  }
+  let (all_files, mut total_size, official) = collect_pack_files(src_dir, &excludePatterns, include_catalog_addons)?;
   log::debug!(
     "Search files completed ! all_files: {} total_size: {}",
     &all_files.len(),
@@ -471,6 +524,9 @@ fn pack_split_archives_blocking(
     deleted_files: vec![],
     updated_fields: vec![],
     breaks_saves: false,
+    // Official addons shipped by this pack (K1/E6, 11-catalog-distribution.md §8.6)
+    first_party_addons: official.ids.clone(),
+    first_party_plugins: Some(official.plugins.clone()),
   };
 
   // Engine pin of a full release (plan §4.3). Patches pin through
@@ -547,7 +603,7 @@ fn pack_split_archives_blocking(
   let hash_progress: Option<&dyn Fn(u64, u64)> = if hash_progress_enabled { Some(&on_hash_progress) } else { None };
 
   let all_files_count = all_files.len();
-  for (full_path, entry_name, size) in all_files {
+  for (source, entry_name, size) in all_files {
     // The per-file chunk limit is already validated above, before the cleanup.
 
     let current_archive_size = *crate::utils::locks::lock(&current_archive_size_ref);
@@ -591,20 +647,22 @@ fn pack_split_archives_blocking(
 
     // Open the file BEFORE creating the zip entry. If start_file runs first
     // and File::open fails, a zero-length entry is left in the archive (R2 fix).
-    let f = match std::fs::File::open(&full_path) {
-      Ok(f) => f,
-      Err(e) => {
-        log::warn!("Cannot open '{}', skipping: {}", full_path.display(), e);
-        total_size = total_size.saturating_sub(size);
-        skipped_files.push(str_file_name.clone());
-        continue;
-      }
+    let mut reader: Box<dyn std::io::Read> = match &source {
+      PackSource::Disk(full_path) => match std::fs::File::open(full_path) {
+        Ok(f) => Box::new(std::io::BufReader::new(f)),
+        Err(e) => {
+          log::warn!("Cannot open '{}', skipping: {}", full_path.display(), e);
+          total_size = total_size.saturating_sub(size);
+          skipped_files.push(str_file_name.clone());
+          continue;
+        }
+      },
+      PackSource::Memory(bytes) => Box::new(std::io::Cursor::new(bytes.as_slice())),
     };
 
     let str_file_name = entry_name.to_string_lossy().replace('\\', "/");
     zip.start_file(&str_file_name, options).map_err(|e| e.to_string())?;
 
-    let mut reader = std::io::BufReader::new(f);
     std::io::copy(&mut reader, &mut zip).map_err(|e| e.to_string())?;
 
     processed_size += size;
@@ -715,7 +773,7 @@ fn pack_split_archives_blocking(
     );
   }
 
-  Ok((manifest, skipped_files))
+  Ok((manifest, skipped_files, official.warnings))
 }
 
 /// Unpack a single `.zip` archive into `outputDir`.
@@ -763,6 +821,405 @@ pub async fn extract_archive(
   .map_err(|e| e.to_string())?
 }
 
+/// The files of a pack (`src_dir` without what the exclude masks match) as
+/// `(source, path in the archive, size)` with their total size, and its
+/// official addons (11 §8.2, §8.6): their markers `source = game` are among
+/// the files (a marker file of the source folder is replaced).
+///
+/// The addons root is `$game_addons$` of `<src_dir>\fsgame.ltx`, as the engine
+/// resolves it ([`pack_addon_layout`]; `addons\` without the alias).
+///
+/// `include_catalog`: false (default, decision 59/3) — a folder of the addons
+/// root whose marker says a catalog, a zip or a copied folder put it there
+/// ([`catalog_installed`]) is not packed at all: the developer's own installs
+/// never ship with the game. The exclude masks apply either way.
+///
+/// A folder of development inside `src_dir` that `appdata\addons.ltx` links
+/// by `path` is never packed, whatever the masks and `include_catalog` say
+/// (noted in [`OfficialAddons::warnings`]).
+#[allow(clippy::type_complexity)]
+fn collect_pack_files(src_dir: &Path, exclude: &[String], include_catalog: bool) -> Result<(Vec<(PackSource, PathBuf, u64)>, u64, OfficialAddons), String> {
+  let mut builder = GlobSetBuilder::new();
+  for pattern in exclude {
+    builder.add(
+      GlobBuilder::new(pattern)
+        .case_insensitive(true)
+        .build()
+        .map_err(|e| e.to_string())?,
+    );
+  }
+  let setter = builder.build().map_err(|e| e.to_string())?;
+  let mut warnings: Vec<PackAddonWarning> = Vec::new();
+  let layout = pack_addon_layout(src_dir, &mut warnings);
+
+  let mut total_size = 0;
+  let mut all_files = Vec::new();
+
+  // Use filter_entry to prune entire excluded subtrees (e.g. "installer",
+  // "Compressor") instead of visiting every file and skipping with `continue`.
+  let walker = WalkDir::new(src_dir).follow_links(true).into_iter().filter_entry(|e| {
+    match e.path().strip_prefix(src_dir) {
+      Ok(rel) => {
+        !setter.is_match(rel)
+          && !layout.is_linked(rel)
+          && (include_catalog || !catalog_installed(e.path(), rel, layout.root.as_deref()))
+      }
+      Err(_) => true,
+    }
+  });
+  for entry in walker {
+    // A swallowed walk error (no permissions, too long a path, a symlink loop —
+    // follow_links is on) silently drops files from both the archives and the
+    // manifest, and the client trusts the manifest. An incomplete release is
+    // worse than a refused one, so log and abort (items 75 and 84).
+    let entry = match entry {
+      Ok(entry) => entry,
+      Err(e) => {
+        let path = e.path().map(|p| p.display().to_string()).unwrap_or_else(|| src_dir.display().to_string());
+        log::warn!("Directory walk failed at '{}': {}", &path, e);
+        return Err(format!("{}: '{}': {}", consts::PACK_ERR_WALK_FAILED, &path, e));
+      }
+    };
+
+    let full_path = entry.path();
+    let relative_path = full_path.strip_prefix(src_dir).map_err(|e| e.to_string())?;
+
+    if entry.file_type().is_file() {
+      let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+      total_size += size;
+      all_files.push((PackSource::Disk(full_path.to_path_buf()), relative_path.to_path_buf(), size));
+    }
+  }
+
+  // Official addons of the pack (11 §8.2, §8.6), from the files the masks let
+  // through: their ids, the hashes of their plugin libraries, and a marker
+  // `.gw_addon.json` with `source = game` put into the archive (instead of a
+  // marker file of the source folder, if any).
+  let mut official = official_addons(src_dir, layout.root.as_deref(), &all_files)?;
+  warnings.append(&mut official.warnings);
+  official.warnings = warnings;
+  all_files.retain(|(_, rel, _)| !official.markers.iter().any(|(m, _)| m == rel));
+  total_size = all_files.iter().map(|(_, _, size)| *size).sum();
+  for (rel, bytes) in &official.markers {
+    let size = bytes.len() as u64;
+    total_size += size;
+    all_files.push((PackSource::Memory(bytes.clone()), rel.clone(), size));
+  }
+  Ok((all_files, total_size, official))
+}
+
+/// The parts of a relative path as strings.
+fn path_parts(rel: &Path) -> Vec<String> {
+  rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect()
+}
+
+/// The parts of `parts` compare as the paths of the game do (no letter case).
+fn parts_key(parts: &[String]) -> String {
+  parts.join("/").to_lowercase()
+}
+
+/// `head` starts `parts` (no letter case).
+fn starts_with_parts(parts: &[String], head: &[String]) -> bool {
+  parts.len() >= head.len() && parts.iter().zip(head).all(|(a, b)| a.to_lowercase() == b.to_lowercase())
+}
+
+/// The components of `path` with `.` and `..` resolved without the disk.
+fn normalized_parts(path: &Path) -> Vec<String> {
+  use std::path::Component;
+  let mut out: Vec<String> = Vec::new();
+  for c in path.components() {
+    match c {
+      Component::CurDir => {}
+      Component::ParentDir => {
+        // Never above the root / the drive
+        if out.last().is_some_and(|last| last != "/" && !last.ends_with(':') && !last.starts_with("\\\\")) {
+          out.pop();
+        }
+      }
+      Component::RootDir => out.push("/".to_string()),
+      Component::Prefix(p) => out.push(p.as_os_str().to_string_lossy().into_owned()),
+      Component::Normal(n) => out.push(n.to_string_lossy().into_owned()),
+    }
+  }
+  out
+}
+
+/// `target` relative to `base` (both resolved without the disk, no letter
+/// case); `None` — not inside `base`; empty — `base` itself.
+fn relative_inside(base: &Path, target: &Path) -> Option<Vec<String>> {
+  let base = normalized_parts(base);
+  let target = normalized_parts(target);
+  starts_with_parts(&target, &base).then(|| target[base.len()..].to_vec())
+}
+
+/// Where the addons of a pack source are, as the engine resolves them.
+#[derive(Debug, Default)]
+struct PackAddonLayout {
+  /// `$game_addons$` relative to the source; `None` — outside it (the pack has
+  /// no addon folders then).
+  root: Option<Vec<String>>,
+  /// [`parts_key`] of the folders of development inside the source that
+  /// `appdata\addons.ltx` links by `path`.
+  linked: HashSet<String>,
+}
+
+impl PackAddonLayout {
+  fn is_linked(&self, rel: &Path) -> bool {
+    !self.linked.is_empty() && self.linked.contains(&parts_key(&path_parts(rel)))
+  }
+}
+
+/// The addons root of `src_dir` and the folders of development it links
+/// (11 §8.7): `<src_dir>\fsgame.ltx` gives `$game_addons$` and
+/// `$app_data_root$` (as the engine; without them `addons\` and `appdata\`),
+/// `appdata\addons.ltx` the `path` of each `[addon.<id>]`
+/// (`$alias$rest`, relative to the source, absolute). A linked folder inside
+/// the source is left out of the pack, except:
+/// - the source itself, the addons root and a folder above it (a broken
+///   `path` must not empty the pack);
+/// - a folder right inside the addons root: an addon folder like any other
+///   (the launcher writes `path` only for a folder outside the root).
+///
+/// No list, or an unreadable one — nothing is linked.
+fn pack_addon_layout(src_dir: &Path, warnings: &mut Vec<PackAddonWarning>) -> PackAddonLayout {
+  use crate::service::addon_slots::{self, GameLayout};
+  let layout = GameLayout {
+    game_root: src_dir.to_path_buf(),
+    fsgame: src_dir.join("fsgame.ltx"),
+    user_ltx: None,
+    cmd_params: String::new(),
+    lang: String::new(),
+  };
+  let paths = addon_slots::addon_paths(&layout);
+  let root = relative_inside(src_dir, &paths.addons_dir);
+  match &root {
+    None => log::info!("pack: the addons root {:?} is outside {:?}: no addon folders in the pack", paths.addons_dir, src_dir),
+    Some(r) if !(r.len() == 1 && r[0].eq_ignore_ascii_case("addons")) => {
+      log::info!("pack: the addons root of {:?} is '{}' ($game_addons$ of fsgame.ltx)", src_dir, r.join("/"))
+    }
+    Some(_) => {}
+  }
+  let mut out = PackAddonLayout { root, linked: HashSet::new() };
+  let text = match fs::read(&paths.addons_ltx) {
+    Ok(text) => text,
+    Err(e) if e.kind() == std::io::ErrorKind::NotFound => return out,
+    Err(e) => {
+      log::warn!("pack: cannot read {:?}: {} — the folders it links are not known", paths.addons_ltx, e);
+      return out;
+    }
+  };
+  let list = crate::service::addons_ltx::read_list(&text);
+  for entry in &list.entries {
+    let Some(value) = entry.get(crate::service::addon_install::KEY_PATH) else { continue };
+    let Some(target) = addon_slots::resolve_list_path(&layout, value) else { continue };
+    let Some(rel) = relative_inside(src_dir, &target) else { continue };
+    let folder = rel.join("/");
+    if rel.is_empty() || out.root.as_ref().is_some_and(|root| starts_with_parts(root, &rel)) {
+      log::warn!("pack: [addon.{}] path = {} links the source or the addons root: ignored", entry.id, value);
+      continue;
+    }
+    if out.root.as_ref().is_some_and(|root| rel.len() == root.len() + 1 && starts_with_parts(&rel, root)) {
+      log::info!("pack: [addon.{}] path = {} is a folder of the addons root: packed as an addon folder", entry.id, value);
+      continue;
+    }
+    if !target.is_dir() {
+      log::info!("pack: [addon.{}] path = {}: no such folder", entry.id, value);
+      continue;
+    }
+    if out.linked.insert(parts_key(&rel)) {
+      log::info!("pack: '{}' is a folder of development ([addon.{}] path = {}): not packed", folder, entry.id, value);
+      warnings.push(PackAddonWarning {
+        code: PACK_WARN_LINKED_SKIPPED.to_string(),
+        folder,
+        detail: format!("[addon.{}] path = {}", entry.id, value),
+      });
+    }
+  }
+  out
+}
+
+/// A folder right inside the addons root (`root`) with a readable marker
+/// `.gw_addon.json` whose `source` is not `game`: an addon the launcher
+/// installed from a catalog (`index`), a zip (`zip`) or a copied folder
+/// (`local`). A folder without a marker or with an unreadable one is not (it is
+/// packed as before: a folder of the developer, not official —
+/// `official_addons` notes the unreadable marker).
+fn catalog_installed(full: &Path, rel: &Path, root: Option<&[String]>) -> bool {
+  let Some(root) = root else { return false };
+  let parts = path_parts(rel);
+  if parts.len() != root.len() + 1 || !starts_with_parts(&parts, root) || !full.is_dir() {
+    return false;
+  }
+  let Ok(bytes) = fs::read(full.join(crate::service::addon_install::MARKER_FILE)) else { return false };
+  match serde_json::from_slice::<crate::service::addon_install::Marker>(&bytes) {
+    Ok(m) if m.source != crate::service::addon_install::SOURCE_GAME => {
+      log::info!("pack: {:?} was installed by the launcher (source = {}): not packed", full, m.source);
+      true
+    }
+    _ => false,
+  }
+}
+
+/// A file of the pack: on disk, or made by the packer (the markers of the
+/// official addons).
+enum PackSource {
+  Disk(PathBuf),
+  Memory(Vec<u8>),
+}
+
+/// The official addons of a pack (11 §8.2, §8.6, K1/E6).
+#[derive(Debug, Default)]
+struct OfficialAddons {
+  /// `first_party_addons`: ids of `<addons root>/<folder>/addon.ltx`, sorted.
+  ids: Vec<String>,
+  /// `<addons root>/<folder>/.gw_addon.json` (`source = game`) to put into the
+  /// archive, one per folder with an `addon.ltx` in the pack.
+  markers: Vec<(PathBuf, Vec<u8>)>,
+  /// The plugin libraries of the official folders, every platform present.
+  plugins: Vec<FirstPartyPlugin>,
+  /// Notes about the addon folders of the source (linked folders of
+  /// development, unreadable markers) for the Pack view.
+  warnings: Vec<PackAddonWarning>,
+}
+
+/// `(os, ext)` of the engine's `kPluginOs` / `kLibraryExt`, and its archs.
+const PLUGIN_PLATFORMS: [(&str, &str); 3] = [("windows", "dll"), ("linux", "so"), ("macos", "dylib")];
+const PLUGIN_ARCHS: [&str; 3] = ["x64", "x86", "arm64"];
+
+/// The official addons among the files a pack takes (`files` — after the
+/// exclude masks, so an excluded folder, `addon.ltx` or library is not
+/// counted): the folders right inside the addons root `root` (relative to
+/// `src_dir`; `None` — outside the source: none), not starting with '.' (as
+/// the engine, E3), whose source folder has no marker of the catalog
+/// (`.gw_addon.json` with `source` other than `game` — an addon a catalog
+/// installed into the developer's game is not shipped as official) and no
+/// unreadable marker (packed, but noted in `warnings`):
+/// - `ids`: `[addon] id` of each `addon.ltx` in the pack (a manifest that does
+///   not parse is left out with a warning);
+/// - `markers`: a marker `source = game` for each of them (the launcher takes
+///   an addon as `first_party` only with it, 11 §8.6);
+/// - `plugins`: SHA-256 of every library `<folder>/bin/<os>/<arch>/*.<ext>`
+///   in the pack — a patch ships a changed DLL without its `addon.ltx`, so the
+///   path, not the manifest, says which library it is. The launcher writes them
+///   as `plugin_sha256` (never the hash of the file on the player's disk).
+fn official_addons(src_dir: &Path, root: Option<&[String]>, files: &[(PackSource, PathBuf, u64)]) -> Result<OfficialAddons, String> {
+  use crate::service::addon_install::{self as inst, Marker};
+  let mut out = OfficialAddons::default();
+  let Some(root) = root else { return Ok(out) };
+  let root_dir: PathBuf = root.iter().fold(src_dir.to_path_buf(), |dir, part| dir.join(part));
+  // folder -> official (the marker check is done once per folder)
+  let mut folders: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
+  let installed_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+  for (source, rel, _) in files {
+    let PackSource::Disk(full) = source else { continue };
+    let parts = path_parts(rel);
+    if !starts_with_parts(&parts, root) {
+      continue;
+    }
+    // `<folder>/...` inside the addons root
+    let rest = &parts[root.len()..];
+    if rest.len() < 2 || rest[0].starts_with('.') {
+      continue;
+    }
+    let folder = rest[0].clone();
+    let dir = root_dir.join(&folder);
+    let warnings = &mut out.warnings;
+    let official = *folders.entry(folder.clone()).or_insert_with(|| {
+      let unreadable = |e: String| {
+        let folder = parts[..root.len() + 1].join("/");
+        log::warn!("pack: {:?}: unreadable {}: {} — packed, not shipped as official", dir, inst::MARKER_FILE, e);
+        PackAddonWarning { code: PACK_WARN_MARKER_UNREADABLE.to_string(), folder, detail: e }
+      };
+      match fs::read(dir.join(inst::MARKER_FILE)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+        Err(e) => {
+          warnings.push(unreadable(e.to_string()));
+          false
+        }
+        Ok(bytes) => match serde_json::from_slice::<Marker>(&bytes) {
+          Ok(m) if m.source == inst::SOURCE_GAME => true,
+          Ok(m) => {
+            log::warn!("pack: {:?} was installed from a catalog (source = {}) — not shipped as official", dir, m.source);
+            false
+          }
+          Err(e) => {
+            warnings.push(unreadable(e.to_string()));
+            false
+          }
+        },
+      }
+    });
+    if !official {
+      continue;
+    }
+    if rest.len() == 2 && rest[1].eq_ignore_ascii_case("addon.ltx") {
+      let manifest = match crate::service::addon_slots::read_manifest_info(&dir) {
+        Ok(m) => m,
+        Err(e) => {
+          log::warn!("pack: {:?}: {} — not listed in first_party_addons", dir, e);
+          continue;
+        }
+      };
+      if out.ids.contains(&manifest.id) {
+        continue;
+      }
+      let marker = Marker {
+        schema: inst::MARKER_SCHEMA,
+        id: manifest.id.clone(),
+        source: inst::SOURCE_GAME.to_string(),
+        catalog: String::new(),
+        catalog_url: String::new(),
+        repo: String::new(),
+        version: manifest.version.clone(),
+        installed_at: installed_at.clone(),
+        pinned: false,
+        assets: Vec::new(),
+        files: Vec::new(),
+        // The release is unpacked into any game folder: its marker names no place
+        location: String::new(),
+      };
+      let json = serde_json::to_vec_pretty(&marker).map_err(|e| e.to_string())?;
+      out.markers.push((rel.with_file_name(inst::MARKER_FILE), json));
+      out.ids.push(manifest.id);
+      continue;
+    }
+    // <folder>/bin/<os>/<arch>/<file>.<ext> — no letter case (ASCII): the engine on Windows loads
+    // `Bin\Windows\X64\` too (its file system ignores the case), so the library is hashed as well
+    if rest.len() != 5 || !rest[1].eq_ignore_ascii_case("bin") {
+      continue;
+    }
+    let Some(arch) = PLUGIN_ARCHS.iter().find(|a| rest[3].eq_ignore_ascii_case(a)) else { continue };
+    let Some((os, _)) = PLUGIN_PLATFORMS.iter().find(|(os, ext)| {
+      rest[2].eq_ignore_ascii_case(os)
+        && Path::new(&rest[4]).extension().is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case(ext))
+    }) else {
+      continue;
+    };
+    if rest[1] != "bin" || rest[2] != *os || rest[3] != *arch {
+      // Only a file system without letter case (Windows) finds it under this name
+      log::warn!("pack: {:?}: the engine looks for bin/{}/{}/ — the case of the folders differs", full, os, arch);
+    }
+    let sha256 = crate::utils::hash::sha256_file(full, None, None)
+      .map_err(|e| format!("{:?}: cannot hash the plugin library: {:#}", full, e))?
+      .to_ascii_lowercase();
+    let id = crate::service::addon_slots::read_manifest_info(&dir).map(|m| m.id).unwrap_or_else(|_| folder.clone());
+    out.plugins.push(FirstPartyPlugin {
+      id,
+      os: os.to_string(),
+      arch: arch.to_string(),
+      // The contract of the manifest (11 §8.6, `plugin_key` of the launcher):
+      // `addons/<folder>/bin/<os>/<arch>/<file>` relative to the addons root,
+      // whatever folder `$game_addons$` names (`bin/<os>/<arch>` as the engine
+      // spells them; the launcher compares the path without letter case)
+      path: format!("addons/{}/bin/{}/{}/{}", rest[0], os, arch, rest[4]),
+      sha256,
+    });
+  }
+  out.ids.sort();
+  out.plugins.sort_by(|a, b| a.path.cmp(&b.path));
+  Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -772,6 +1229,253 @@ mod tests {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("create temp pack dir");
     dir
+  }
+
+  #[test]
+  fn packed_official_addons_are_listed() {
+    // K1/E6, 11 §8.2/§8.6: addons/<folder>/addon.ltx one level deep, dot folders, broken manifests, folders a
+    // catalog installed and what the masks exclude left out; a marker `source = game` for each; library hashes
+    let dir = temp_pack_dir("first_party");
+    for (folder, text) in [
+      ("gw_npc", "[addon]\nid = gw_npc\nversion = 0.1.0\ntype = library\n[plugin]\nname = gw_npc\n"),
+      ("gw_eoc", "[addon]\nid = gw_eoc\nversion = 0.2.0\ntype = library\n"),
+      (".staging", "[addon]\nid = hidden\nversion = 0.1.0\ntype = library\n"),
+      ("broken", "[addon\n"),
+      ("from_catalog", "[addon]\nid = from_catalog\nversion = 1.0.0\ntype = ui\n"),
+      ("gw_sample", "[addon]\nid = gw_sample\nversion = 0.1.0\ntype = library\n"),
+    ] {
+      fs::create_dir_all(dir.join("addons").join(folder)).unwrap();
+      fs::write(dir.join("addons").join(folder).join("addon.ltx"), text).unwrap();
+    }
+    fs::create_dir_all(dir.join("addons").join("build")).unwrap();
+    let lib = |root: &Path, folder: &str, os: &str, arch: &str, file: &str, body: &[u8]| {
+      let d = root.join("addons").join(folder).join("bin").join(os).join(arch);
+      fs::create_dir_all(&d).unwrap();
+      fs::write(d.join(file), body).unwrap();
+    };
+    lib(&dir, "gw_npc", "windows", "x64", "gw_npc.dll", b"win dll");
+    lib(&dir, "gw_npc", "linux", "x64", "gw_npc.so", b"linux so");
+    lib(&dir, "gw_npc", "windows", "x64", "gw_npc.pdb", b"symbols"); // not a library
+    lib(&dir, "gw_npc", "linux", "x64", "gw_npc.dll", b"wrong os"); // .dll is no library of linux
+    lib(&dir, "gw_npc", "windows", "riscv", "gw_npc.dll", b"unknown arch");
+    lib(&dir, "from_catalog", "windows", "x64", "from_catalog.dll", b"catalog dll");
+    lib(&dir, "gw_sample", "windows", "x64", "gw_sample.dll", b"sample dll");
+    // An addon a catalog installed into the developer's game is not official
+    fs::write(
+      dir.join("addons").join("from_catalog").join(".gw_addon.json"),
+      r#"{"schema":1,"id":"from_catalog","source":"index","version":"1.0.0"}"#,
+    )
+    .unwrap();
+    // An old marker of an official folder is replaced by the packer's
+    fs::write(
+      dir.join("addons").join("gw_eoc").join(".gw_addon.json"),
+      r#"{"schema":1,"id":"gw_eoc","source":"game","version":"0.0.1"}"#,
+    )
+    .unwrap();
+
+    let (files, total, official) = collect_pack_files(&dir, &["addons/gw_sample".to_string()], true).unwrap();
+    assert_eq!(official.ids, ["gw_eoc", "gw_npc"]);
+    let sha = |b: &[u8]| crate::utils::hash::hex_lower(&<sha2::Sha256 as sha2::Digest>::digest(b));
+    let plugins: Vec<(&str, &str, &str, &str, String)> = official
+      .plugins
+      .iter()
+      .map(|p| (p.id.as_str(), p.os.as_str(), p.arch.as_str(), p.path.as_str(), p.sha256.clone()))
+      .collect();
+    assert_eq!(
+      plugins,
+      [
+        ("gw_npc", "linux", "x64", "addons/gw_npc/bin/linux/x64/gw_npc.so", sha(b"linux so")),
+        ("gw_npc", "windows", "x64", "addons/gw_npc/bin/windows/x64/gw_npc.dll", sha(b"win dll")),
+      ]
+    );
+    // The markers are in the pack (the old one of gw_eoc is not), the masked folder is not
+    let names: Vec<String> = files.iter().map(|(_, rel, _)| rel.to_string_lossy().replace('\\', "/")).collect();
+    assert_eq!(names.iter().filter(|n| n.ends_with(".gw_addon.json")).count(), 3, "{:?}", names);
+    assert!(!names.iter().any(|n| n.starts_with("addons/gw_sample")), "excluded by the mask");
+    assert_eq!(total, files.iter().map(|(_, _, s)| *s).sum::<u64>());
+    let marker_of = |id: &str| {
+      let (source, _, _) = files
+        .iter()
+        .find(|(_, rel, _)| *rel == Path::new("addons").join(id).join(".gw_addon.json"))
+        .unwrap();
+      let PackSource::Memory(bytes) = source else { panic!("the marker of {} is a file of the folder", id) };
+      serde_json::from_slice::<crate::service::addon_install::Marker>(bytes).unwrap()
+    };
+    let eoc = marker_of("gw_eoc");
+    assert_eq!((eoc.id.as_str(), eoc.source.as_str(), eoc.version.as_str()), ("gw_eoc", "game", "0.2.0"));
+    assert_eq!(marker_of("gw_npc").source, "game");
+    // The catalog's marker stays as it is (a file of the folder)
+    let catalog_marker = Path::new("addons").join("from_catalog").join(".gw_addon.json");
+    assert!(files.iter().any(|(s, rel, _)| matches!(s, PackSource::Disk(_)) && *rel == catalog_marker));
+
+    // A patch: a changed library without its addon.ltx — the path says which library it is
+    let patch = temp_pack_dir("first_party_patch");
+    lib(&patch, "gw_eoc", "windows", "x64", "gw_eoc.dll", b"patched");
+    let (files, _, official) = collect_pack_files(&patch, &[], false).unwrap();
+    assert!(official.ids.is_empty() && official.markers.is_empty());
+    assert_eq!(files.len(), 1);
+    assert_eq!(official.plugins.len(), 1);
+    assert_eq!(
+      (official.plugins[0].id.as_str(), official.plugins[0].path.as_str(), official.plugins[0].sha256.clone()),
+      ("gw_eoc", "addons/gw_eoc/bin/windows/x64/gw_eoc.dll", sha(b"patched"))
+    );
+
+    // A8: another letter case of bin\<os>\<arch>\ — the engine on Windows loads it, so it is hashed too (under the
+    // spelling of the engine; the launcher compares the path without case)
+    let cased = temp_pack_dir("first_party_case");
+    let cased_dir = cased.join("addons").join("gw_eoc").join("Bin").join("Windows").join("X64");
+    fs::create_dir_all(&cased_dir).unwrap();
+    fs::write(cased_dir.join("gw_eoc.DLL"), b"cased").unwrap();
+    let (_, _, official) = collect_pack_files(&cased, &[], false).unwrap();
+    assert_eq!(official.plugins.len(), 1);
+    assert_eq!(
+      (official.plugins[0].os.as_str(), official.plugins[0].arch.as_str(), official.plugins[0].path.as_str()),
+      ("windows", "x64", "addons/gw_eoc/bin/windows/x64/gw_eoc.DLL")
+    );
+    let hashes = crate::service::addon_install::first_party_plugin_hashes([Some(&official.plugins[..])]);
+    assert_eq!(hashes.get("gw_eoc/bin/windows/x64/gw_eoc.dll"), Some(&sha(b"cased")));
+
+    let (_, _, nothing) = collect_pack_files(&dir.join("addons").join("build"), &[], false).unwrap();
+    assert!(nothing.ids.is_empty() && nothing.plugins.is_empty());
+
+    // By default the folders of a catalog (or a zip, a copied folder) are not packed at all; the masks still apply
+    let (files, _, official) = collect_pack_files(&dir, &["addons/gw_sample".to_string()], false).unwrap();
+    let names: Vec<String> = files.iter().map(|(_, rel, _)| rel.to_string_lossy().replace('\\', "/")).collect();
+    assert!(!names.iter().any(|n| n.starts_with("addons/from_catalog")), "{:?}", names);
+    assert!(!names.iter().any(|n| n.starts_with("addons/gw_sample")));
+    assert!(names.iter().any(|n| n == "addons/gw_npc/addon.ltx") && names.iter().any(|n| n == "addons/broken/addon.ltx"));
+    assert_eq!(official.ids, ["gw_eoc", "gw_npc"]);
+    for (source, packed) in [("zip", false), ("local", false), ("index", false), ("game", true)] {
+      fs::write(
+        dir.join("addons").join("from_catalog").join(".gw_addon.json"),
+        format!(r#"{{"schema":1,"id":"from_catalog","source":"{}","version":"1.0.0"}}"#, source),
+      )
+      .unwrap();
+      let (files, _, _) = collect_pack_files(&dir, &[], false).unwrap();
+      let has = files.iter().any(|(_, rel, _)| rel.starts_with(Path::new("addons").join("from_catalog")));
+      assert_eq!(has, packed, "source = {}", source);
+    }
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&patch);
+  }
+
+  /// The '/'-separated paths of the files of a pack.
+  fn pack_names(files: &[(PackSource, PathBuf, u64)]) -> Vec<String> {
+    files.iter().map(|(_, rel, _)| rel.to_string_lossy().replace('\\', "/")).collect()
+  }
+
+  fn put(root: &Path, rel: &str, text: &str) {
+    let path = root.join(rel);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+  }
+
+  #[test]
+  fn folders_linked_by_path_are_never_packed() {
+    // 11 §8.7: a folder of development inside the game, linked by `path` of appdata\addons.ltx (relative, absolute,
+    // through an alias of fsgame.ltx), is left out whatever the masks and include_catalog say
+    let dir = temp_pack_dir("linked");
+    put(&dir, "fsgame.ltx", "$app_data_root$ = true| false| $fs_root$| appdata\\\n$game_data$ = true| true| $fs_root$| gamedata\\\n");
+    put(&dir, "gamedata/configs/system.ltx", "x");
+    put(&dir, "dev/rel_addon/addon.ltx", "[addon]\nid = rel_addon\nversion = 0.1.0\ntype = ui\n");
+    put(&dir, "dev/abs_addon/addon.ltx", "[addon]\nid = abs_addon\nversion = 0.1.0\ntype = ui\n");
+    put(&dir, "gamedata/wip/alias_addon/addon.ltx", "[addon]\nid = alias_addon\nversion = 0.1.0\ntype = ui\n");
+    put(&dir, "dev/kept/file.txt", "packed: not linked");
+    put(&dir, "addons/gw_npc/addon.ltx", "[addon]\nid = gw_npc\nversion = 0.1.0\ntype = library\n");
+    let abs = dir.join("dev").join("abs_addon").to_string_lossy().into_owned();
+    put(
+      &dir,
+      "appdata/addons.ltx",
+      &format!(
+        "[addons]\nformat = 1\n\n[addon.gw_npc]\nenabled = true\n\n[addon.rel_addon]\npath = dev\\rel_addon\n\n\
+         [addon.abs_addon]\npath = {}\n\n[addon.alias_addon]\npath = $game_data$wip\\.\\alias_addon\n\n\
+         [addon.root]\npath = .\n\n[addon.addons_root]\npath = addons\n\n[addon.in_root]\npath = addons\\gw_npc\n\n\
+         [addon.outside]\npath = ..\\elsewhere\n\n[addon.missing]\npath = dev\\missing\n",
+        abs
+      ),
+    );
+
+    for include_catalog in [false, true] {
+      let (files, _, official) = collect_pack_files(&dir, &[], include_catalog).unwrap();
+      let names = pack_names(&files);
+      for gone in ["dev/rel_addon", "dev/abs_addon", "gamedata/wip/alias_addon"] {
+        assert!(!names.iter().any(|n| n.starts_with(gone)), "{} packed: {:?}", gone, names);
+      }
+      // A link to the game folder, the addons root or a folder of the root excludes nothing
+      for kept in ["dev/kept/file.txt", "gamedata/configs/system.ltx", "addons/gw_npc/addon.ltx", "appdata/addons.ltx"] {
+        assert!(names.iter().any(|n| n == kept), "{} not packed: {:?}", kept, names);
+      }
+      assert_eq!(official.ids, ["gw_npc"]);
+      let mut linked: Vec<(&str, &str)> = official.warnings.iter().map(|w| (w.code.as_str(), w.folder.as_str())).collect();
+      linked.sort();
+      assert_eq!(
+        linked,
+        [
+          (PACK_WARN_LINKED_SKIPPED, "dev/abs_addon"),
+          (PACK_WARN_LINKED_SKIPPED, "dev/rel_addon"),
+          (PACK_WARN_LINKED_SKIPPED, "gamedata/wip/alias_addon"),
+        ]
+      );
+    }
+
+    // No list — nothing is linked
+    fs::remove_file(dir.join("appdata").join("addons.ltx")).unwrap();
+    let (files, _, official) = collect_pack_files(&dir, &[], false).unwrap();
+    assert!(pack_names(&files).iter().any(|n| n == "dev/rel_addon/addon.ltx"));
+    assert!(official.warnings.is_empty());
+    let _ = fs::remove_dir_all(&dir);
+  }
+
+  #[test]
+  fn the_addons_root_is_the_alias_of_fsgame() {
+    // $game_addons$ of fsgame.ltx is the addons root: its folders are official or the launcher's; a plain addons\
+    // folder is then only files
+    let dir = temp_pack_dir("addons_alias");
+    put(&dir, "fsgame.ltx", "$game_addons$ = false| false| $fs_root$| mods\\\n");
+    put(&dir, "mods/gw_npc/addon.ltx", "[addon]\nid = gw_npc\nversion = 0.1.0\ntype = library\n[plugin]\nname = gw_npc\n");
+    put(&dir, "mods/gw_npc/bin/windows/x64/gw_npc.dll", "win dll");
+    put(&dir, "mods/from_catalog/addon.ltx", "[addon]\nid = from_catalog\nversion = 1.0.0\ntype = ui\n");
+    put(&dir, "mods/from_catalog/.gw_addon.json", r#"{"schema":1,"id":"from_catalog","source":"index","version":"1.0.0"}"#);
+    put(&dir, "addons/other/addon.ltx", "[addon]\nid = other\nversion = 1.0.0\ntype = ui\n");
+    put(&dir, "addons/other/.gw_addon.json", r#"{"schema":1,"id":"other","source":"index","version":"1.0.0"}"#);
+
+    let (files, _, official) = collect_pack_files(&dir, &[], false).unwrap();
+    let names = pack_names(&files);
+    assert_eq!(official.ids, ["gw_npc"]);
+    assert!(names.iter().any(|n| n == "mods/gw_npc/.gw_addon.json"), "{:?}", names);
+    assert!(!names.iter().any(|n| n.starts_with("mods/from_catalog")), "{:?}", names);
+    // Not the addons root: packed as is, its marker not looked at
+    assert!(names.iter().any(|n| n == "addons/other/.gw_addon.json") && names.iter().any(|n| n == "addons/other/addon.ltx"));
+    // The manifest keeps `addons/<folder>/...` whatever the root is called
+    assert_eq!(official.plugins.len(), 1);
+    assert_eq!(official.plugins[0].path, "addons/gw_npc/bin/windows/x64/gw_npc.dll");
+
+    // The addons root outside the source: no addon folders in the pack
+    put(&dir, "fsgame.ltx", "$game_addons$ = false| false| $fs_root$| ..\\shared_addons\\\n");
+    let (files, _, official) = collect_pack_files(&dir, &[], false).unwrap();
+    assert!(official.ids.is_empty() && official.plugins.is_empty());
+    assert!(pack_names(&files).iter().any(|n| n == "mods/from_catalog/.gw_addon.json"));
+    let _ = fs::remove_dir_all(&dir);
+  }
+
+  #[test]
+  fn a_folder_with_an_unreadable_marker_is_packed_with_a_warning() {
+    let dir = temp_pack_dir("unreadable_marker");
+    put(&dir, "addons/broken_marker/addon.ltx", "[addon]\nid = broken_marker\nversion = 1.0.0\ntype = ui\n");
+    put(&dir, "addons/broken_marker/.gw_addon.json", "{ not json");
+    for include_catalog in [false, true] {
+      let (files, _, official) = collect_pack_files(&dir, &[], include_catalog).unwrap();
+      let names = pack_names(&files);
+      assert!(names.iter().any(|n| n == "addons/broken_marker/addon.ltx"), "{:?}", names);
+      // Its own marker goes as it is, no marker `game`: not official
+      let marker = Path::new("addons").join("broken_marker").join(".gw_addon.json");
+      assert!(files.iter().any(|(s, rel, _)| matches!(s, PackSource::Disk(_)) && *rel == marker));
+      assert!(official.ids.is_empty());
+      assert_eq!(official.warnings.len(), 1, "{:?}", official.warnings);
+      assert_eq!(official.warnings[0].code, PACK_WARN_MARKER_UNREADABLE);
+      assert_eq!(official.warnings[0].folder, "addons/broken_marker");
+    }
+    let _ = fs::remove_dir_all(&dir);
   }
 
   #[test]
@@ -818,6 +1522,8 @@ mod tests {
       deleted_files: vec![],
       updated_fields: vec![],
       breaks_saves: false,
+      first_party_addons: vec![],
+      first_party_plugins: None,
     };
     fs::write(dir.join(MANIFEST_NAME), serde_json::to_string(&prev).unwrap()).unwrap();
     fs::write(dir.join("data1.zip"), b"old").unwrap();
@@ -887,6 +1593,34 @@ mod tests {
     assert!(manifest.files[0].sha256.is_some());
     assert_eq!(compressed, 7);
     assert!(dir.join("data1.zip").exists());
+
+    let _ = fs::remove_dir_all(&dir);
+  }
+
+  #[test]
+  fn a_release_engine_ships_with_gw_merge() {
+    // Decision 63/4: the flat engine of bin/ without gw_merge beside it is reported, a masked one too; no engine — no
+    // note (a content-only source), an edition dir is not looked at (the engine zips carry their own gw_merge)
+    let dir = temp_pack_dir("gw_merge");
+    let codes = |exclude: &[&str]| -> Vec<(String, String)> {
+      let exclude: Vec<String> = exclude.iter().map(|s| s.to_string()).collect();
+      gw_merge_warnings(&dir, &exclude).into_iter().map(|w| (w.code, w.path)).collect()
+    };
+    assert!(codes(&[]).is_empty());
+    fs::create_dir_all(dir.join("bin").join("windows_amd64_debug")).unwrap();
+    fs::write(dir.join("bin").join("windows_amd64_debug").join("xrCore.dll"), b"core").unwrap();
+    assert!(codes(&[]).is_empty());
+
+    fs::write(dir.join("bin").join("xrCore.dll"), b"core").unwrap();
+    assert_eq!(codes(&[]), vec![(PACK_WARN_GW_MERGE_MISSING.to_string(), "bin/gw_merge.exe".to_string())]);
+    fs::write(dir.join("bin").join("gw_merge.exe"), b"tool").unwrap();
+    assert!(codes(&["*.pdb", "gamedata/**"]).is_empty());
+    assert_eq!(codes(&["bin/GW_MERGE.*"]), vec![(PACK_WARN_GW_MERGE_EXCLUDED.to_string(), "bin/gw_merge.exe".to_string())]);
+    assert_eq!(codes(&["bin"]), vec![(PACK_WARN_GW_MERGE_EXCLUDED.to_string(), "bin/gw_merge.exe".to_string())]);
+
+    // The Linux engine: bin/gw_merge without an extension
+    fs::write(dir.join("bin").join("libxrCore.so"), b"core").unwrap();
+    assert_eq!(codes(&[]), vec![(PACK_WARN_GW_MERGE_MISSING.to_string(), "bin/gw_merge".to_string())]);
 
     let _ = fs::remove_dir_all(&dir);
   }

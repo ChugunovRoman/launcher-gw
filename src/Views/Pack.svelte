@@ -38,6 +38,8 @@
   let engineDetecting = $state(false);
   let engineDetection = $state<EngineDetection | null>(null);
   let engineDetectError = $state("");
+  // Addon folders the launcher installed (marker source index/zip/local) are not packed unless asked (decision 59/3).
+  let includeCatalogAddons = $state(false);
   // Engine pin outcome of the last successful pack.
   let packEngineVersion = $state<string | null>(null);
   let packEngineWarnings = $state<EngineWarning[]>([]);
@@ -83,7 +85,17 @@
     engineVersion: string | null;
     engineDetection: EngineDetection | null;
     engineWarnings: EngineWarning[];
+    /** Addon folders: linkedSkipped (a folder of development linked by `path`, not packed), markerUnreadable (packed). */
+    addonWarnings?: PackAddonWarning[];
+    /** What the release must carry: gwMergeMissing / gwMergeExcluded (bin/ has an engine without its gw_merge). */
+    releaseWarnings?: PackReleaseWarning[];
   };
+  type PackAddonWarning = { code: string; folder: string; detail: string };
+  let packAddonWarnings = $state<PackAddonWarning[]>([]);
+  const PACK_ADDON_WARNING_CODES = ["linkedSkipped", "markerUnreadable"];
+  type PackReleaseWarning = { code: string; path: string };
+  let packReleaseWarnings = $state<PackReleaseWarning[]>([]);
+  const PACK_RELEASE_WARNING_CODES = ["gwMergeMissing", "gwMergeExcluded"];
 
   async function startPack() {
     if (packPath === "" || targetPath === "" || $isInProcess) return;
@@ -101,6 +113,8 @@
     $skippedFiles = [];
     packEngineVersion = null;
     packEngineWarnings = [];
+    packAddonWarnings = [];
+    packReleaseWarnings = [];
 
     try {
       await invoke<AppConfig>("set_pack_paths", { source: packPath, target: targetPath });
@@ -113,9 +127,12 @@
         engineVersion: engineVersion.trim() || null,
         releaseName: packReleaseName.trim() || null,
         excludePatterns: DEFAULT_EXCLUDE_PATTERNS,
+        includeCatalogAddons,
       });
       packEngineVersion = result?.engineVersion ?? null;
       packEngineWarnings = result?.engineWarnings ?? [];
+      packAddonWarnings = (result?.addonWarnings ?? []).filter((w) => PACK_ADDON_WARNING_CODES.includes(w.code));
+      packReleaseWarnings = (result?.releaseWarnings ?? []).filter((w) => PACK_RELEASE_WARNING_CODES.includes(w.code));
 
       $progress = 100;
       // `success` survives the effect below (which immediately clears
@@ -280,6 +297,14 @@
     </div>
   </div>
 
+  <div class="input-group">
+    <label class="checkbox-row" title={$_("app.pack.includeCatalogAddonsHint")}>
+      <input type="checkbox" bind:checked={includeCatalogAddons} disabled={$isInProcess} />
+      {$_("app.pack.includeCatalogAddons")}
+    </label>
+    <div class="engine-detect-line">{$_("app.pack.includeCatalogAddonsHint")}</div>
+  </div>
+
   {#if $isInProcess}
     <div class="meta">
       <span>{$_(`app.pack.${getStatusStr($status)}`)}</span>
@@ -299,6 +324,12 @@
     {#if $skippedFiles.length}
       <div class="pack-warning">{$_("app.pack.skippedFiles", { values: { count: $skippedFiles.length } })}</div>
     {/if}
+    {#each packAddonWarnings as w}
+      <div class="pack-warning" title={w.detail}>{$_(`app.pack.addonWarnings.${w.code}`, { values: { folder: w.folder } })}</div>
+    {/each}
+    {#each packReleaseWarnings as w}
+      <div class="pack-warning">{$_(`app.pack.releaseWarnings.${w.code}`, { values: { path: w.path } })}</div>
+    {/each}
     <div class="pack-summary">
       {#if packEngineVersion}
         {$_("app.pack.enginePinned", { values: { version: packEngineVersion } })}
@@ -417,6 +448,12 @@
   }
 
   /* Engine pin: detection result of bin/xrCore.dll */
+  .checkbox-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+  }
   .engine-detect-line {
     -webkit-app-region: no-drag;
     margin-top: 0.4rem;

@@ -19,8 +19,10 @@ use tokio::sync::Mutex;
 
 use crate::consts::BASE_DIR;
 
-/// Max total disk usage for http_cache (10 MB).
-const MAX_CACHE_SIZE_BYTES: u64 = 10 * 1024 * 1024;
+/// Max total disk usage for http_cache (48 MB): the `index.json` of an addon
+/// catalog may be up to 20 MB (plans/addons_api_support/11-catalog-distribution.md
+/// §7.2, §7.4) and must not evict itself or the release index.
+const MAX_CACHE_SIZE_BYTES: u64 = 48 * 1024 * 1024;
 
 static CACHE_DIR: OnceLock<PathBuf> = OnceLock::new();
 
@@ -152,7 +154,7 @@ pub async fn fetch(
     url: &str,
     ttl: Duration,
 ) -> Result<CachedBody> {
-    fetch_inner(client, url, Some(ttl)).await
+    fetch_inner(client, url, Some(ttl), None).await
 }
 
 /// Like [`fetch`], but ALWAYS goes to the network (no TTL fast path).
@@ -163,15 +165,71 @@ pub async fn fetch(
 /// `304 Not Modified` — the body comes from disk and almost no traffic is
 /// spent. On a network error the stale cache is served exactly as in `fetch`.
 pub async fn fetch_force(client: &reqwest::Client, url: &str) -> Result<CachedBody> {
-    fetch_inner(client, url, None).await
+    fetch_inner(client, url, None, None).await
+}
+
+/// [`fetch`] (`ttl`) or [`fetch_force`] (`None`) of a file whose size has a
+/// limit (`index.json` / `stats.json` of an addon catalog, 11 §7.2): a body
+/// over `max_bytes` is refused while it is read — before it is all in memory
+/// (`Content-Length` is checked first) — and is not cached (a cached copy
+/// younger than `MAX_STALE_AGE` is served instead, as `StaleFallback`).
+pub async fn fetch_capped(
+    client: &reqwest::Client,
+    url: &str,
+    ttl: Option<Duration>,
+    max_bytes: u64,
+) -> Result<CachedBody> {
+    fetch_inner(client, url, ttl, Some(max_bytes)).await
+}
+
+/// An `https://` address must not end on plain HTTP through a redirect (the
+/// clients follow any): the body would be open to a man in the middle.
+pub fn check_no_downgrade(url: &str, resp: &reqwest::Response) -> Result<()> {
+    if url.starts_with("https://") && resp.url().scheme() != "https" {
+        bail!("GET {}: redirected to {}, not https", url, resp.url());
+    }
+    Ok(())
+}
+
+/// Reads a response body of at most `max_bytes` (`None` — no limit): the
+/// `Content-Length` first, then while the chunks come.
+pub async fn read_body_capped(resp: reqwest::Response, url: &str, max_bytes: Option<u64>) -> Result<Vec<u8>> {
+    let Some(max) = max_bytes else {
+        return Ok(resp.bytes().await.with_context(|| format!("GET {}: failed to read the body", url))?.to_vec());
+    };
+    collect_capped(resp.content_length(), resp.bytes_stream(), url, max).await
+}
+
+/// [`read_body_capped`] of a stream of chunks.
+async fn collect_capped<S, B, E>(content_length: Option<u64>, mut stream: S, url: &str, max: u64) -> Result<Vec<u8>>
+where
+    S: futures_util::Stream<Item = std::result::Result<B, E>> + Unpin,
+    B: AsRef<[u8]>,
+    E: std::error::Error + Send + Sync + 'static,
+{
+    use futures_util::StreamExt;
+    if let Some(len) = content_length.filter(|l| *l > max) {
+        bail!("GET {}: {} bytes, the limit is {}", url, len, max);
+    }
+    let mut out: Vec<u8> = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.with_context(|| format!("GET {}: failed to read the body", url))?;
+        let chunk = chunk.as_ref();
+        if out.len() as u64 + chunk.len() as u64 > max {
+            bail!("GET {}: more than {} bytes, refused", url, max);
+        }
+        out.extend_from_slice(chunk);
+    }
+    Ok(out)
 }
 
 /// Shared implementation. `ttl == None` means "never serve from the TTL fast
-/// path — always revalidate".
+/// path — always revalidate"; `max_bytes` — [`fetch_capped`].
 async fn fetch_inner(
     client: &reqwest::Client,
     url: &str,
     ttl: Option<Duration>,
+    max_bytes: Option<u64>,
 ) -> Result<CachedBody> {
     let dir = cache_dir()?.to_path_buf();
     let key = hash_url(url);
@@ -230,7 +288,9 @@ async fn fetch_inner(
         req = req.header(reqwest::header::IF_NONE_MATCH, et.as_str());
     }
 
-    let resp = req.send().await;
+    // A redirect from https to plain http counts as a failed request (the
+    // stale copy, fetched over https, may still be served)
+    let resp = req.send().await.map_err(anyhow::Error::from).and_then(|r| check_no_downgrade(url, &r).map(|()| r));
 
     match resp {
         Ok(r) if r.status() == reqwest::StatusCode::NOT_MODIFIED => {
@@ -251,11 +311,20 @@ async fn fetch_inner(
                         "http_cache: 304 for {} but body missing ({}), re-fetching",
                         url, e
                     );
-                    refetch_and_store(client, url, &meta_path, &body_path).await
+                    refetch_and_store(client, url, &meta_path, &body_path, max_bytes).await
                 }
             }
         }
-        Ok(r) if r.status().is_success() => store_response(r, url, &meta_path, &body_path, &dir).await,
+        Ok(r) if r.status().is_success() => match store_response(r, url, &meta_path, &body_path, &dir, max_bytes).await {
+            Ok(body) => Ok(body),
+            // The body broke off mid-stream (or was over `max_bytes`): the
+            // cached copy is served as for any other failed request; without
+            // one the caller gets the reason itself
+            Err(e) => {
+                log::warn!("http_cache: no usable body for {}: {:#}", url, e);
+                serve_stale_or_err(&body_path, &meta_path, 0, url).map_err(|_| e)
+            }
+        },
         Ok(r) => {
             // Non-2xx, non-304 — try stale fallback
             let status = r.status();
@@ -264,7 +333,7 @@ async fn fetch_inner(
         }
         Err(e) => {
             // Network/timeout error — serve stale if we have it
-            log::warn!("http_cache: network error for {}: {}", url, e);
+            log::warn!("http_cache: network error for {}: {:#}", url, e);
             serve_stale_or_err(&body_path, &meta_path, 0, url)
         }
     }
@@ -278,15 +347,17 @@ async fn refetch_and_store(
     url: &str,
     meta_path: &PathBuf,
     body_path: &PathBuf,
+    max_bytes: Option<u64>,
 ) -> Result<CachedBody> {
     let r = client.get(url).send().await
         .context("http_cache: re-fetch failed after missing body")?;
+    check_no_downgrade(url, &r)?;
     if !r.status().is_success() {
         let status = r.status();
         let body = r.text().await.unwrap_or_else(|_| "No body".to_string());
         bail!("http_cache: re-fetch for {} returned {}: {}", url, status, body);
     }
-    store_response(r, url, meta_path, body_path, &cache_dir()?.to_path_buf()).await
+    store_response(r, url, meta_path, body_path, &cache_dir()?.to_path_buf(), max_bytes).await
 }
 
 /// Handle a successful (2xx) response: read body, atomically write body+meta,
@@ -297,6 +368,7 @@ async fn store_response(
     meta_path: &PathBuf,
     body_path: &PathBuf,
     dir: &PathBuf,
+    max_bytes: Option<u64>,
 ) -> Result<CachedBody> {
     let new_etag = r
         .headers()
@@ -304,11 +376,9 @@ async fn store_response(
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string());
 
-    let bytes = r
-        .bytes()
+    let bytes = read_body_capped(r, url, max_bytes)
         .await
-        .context("http_cache: failed to read response body")?
-        .to_vec();
+        .context("http_cache: failed to read response body")?;
 
     // Write body via temp file then rename (atomic on same FS)
     let tmp_body = body_path.with_extension("body.tmp");
@@ -543,6 +613,16 @@ pub async fn store(url: &str, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// When the cached copy of `url` was last fetched or revalidated (ISO-8601
+/// UTC); `None` — not cached. Shown as "the catalog was not updated since"
+/// when a stale copy is served.
+pub fn fetched_at(url: &str) -> Option<String> {
+    let dir = cache_dir().ok()?;
+    read_meta(&dir.join(format!("{}.meta.json", hash_url(url))))
+        .ok()
+        .map(|m| m.fetched_at)
+}
+
 /// Read the stored ETag for a URL from disk.
 pub fn read_etag(url: &str) -> Option<String> {
     let dir = cache_dir().ok()?;
@@ -614,6 +694,51 @@ fn invalidate_in_dir(dir: &std::path::Path, needle: &str) -> usize {
     dropped
 }
 
+/// A local HTTP/1.1 server for the tests of capped reads and downloads: `routes` — path → (body, send
+/// `Content-Length`). Every connection gets its answer and is closed (a body without a length ends with the
+/// connection). Lives as long as the test process.
+#[cfg(test)]
+pub(crate) mod test_server {
+    use std::collections::HashMap;
+    use std::io::{Read, Write};
+
+    pub(crate) fn serve(routes: HashMap<String, (Vec<u8>, bool)>) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut request = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => request.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let text = String::from_utf8_lossy(&request);
+                let path = text.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let answer = match routes.get(&path) {
+                    Some((body, with_length)) => {
+                        let mut head = String::from("HTTP/1.1 200 OK\r\nConnection: close\r\n");
+                        if *with_length {
+                            head.push_str(&format!("Content-Length: {}\r\n", body.len()));
+                        }
+                        head.push_str("\r\n");
+                        let mut out = head.into_bytes();
+                        out.extend_from_slice(body);
+                        out
+                    }
+                    None => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+                };
+                let _ = stream.write_all(&answer);
+                let _ = stream.flush();
+            }
+        });
+        format!("http://{}", addr)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -646,6 +771,71 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&dir);
+    }
+    #[tokio::test]
+    async fn capped_reads_refuse_a_big_body_before_it_is_read() {
+        use std::collections::HashMap;
+        let mut routes = HashMap::new();
+        routes.insert("/small".to_string(), (vec![b'a'; 100], true));
+        routes.insert("/big".to_string(), (vec![b'b'; 5000], true));
+        routes.insert("/big_no_length".to_string(), (vec![b'c'; 5000], false));
+        let base = test_server::serve(routes);
+        let get = |path: &str| {
+            let url = format!("{}{}", base, path);
+            async move {
+                let resp = SHARED_CLIENT.get(&url).send().await.unwrap();
+                read_body_capped(resp, &url, Some(1000)).await
+            }
+        };
+        assert_eq!(get("/small").await.unwrap().len(), 100);
+        let by_length = get("/big").await.unwrap_err().to_string();
+        assert!(by_length.contains("5000 bytes, the limit is 1000"), "{}", by_length);
+        let by_chunks = get("/big_no_length").await.unwrap_err().to_string();
+        assert!(by_chunks.contains("more than 1000 bytes"), "{}", by_chunks);
+        // No limit: the whole body
+        let url = format!("{}/big", base);
+        let resp = SHARED_CLIENT.get(&url).send().await.unwrap();
+        assert_eq!(read_body_capped(resp, &url, None).await.unwrap().len(), 5000);
+    }
+
+    #[tokio::test]
+    async fn collect_capped_counts_the_chunks() {
+        let chunks = |n: usize| futures_util::stream::iter((0..n).map(|_| Ok::<_, std::io::Error>(vec![0u8; 10])));
+        assert_eq!(collect_capped(None, chunks(10), "u", 100).await.unwrap().len(), 100);
+        assert!(collect_capped(None, chunks(11), "u", 100).await.is_err());
+        assert!(collect_capped(Some(101), chunks(0), "u", 100).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_body_over_the_cap_falls_back_to_the_cached_copy() {
+        use std::collections::HashMap;
+        let dir = std::env::temp_dir().join(format!("gw_http_cache_test_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let _ = CACHE_DIR.set(dir.clone());
+        let mut routes = HashMap::new();
+        routes.insert("/index.json".to_string(), (vec![b'i'; 2000], false));
+        routes.insert("/big.json".to_string(), (vec![b'b'; 2000], false));
+        let base = test_server::serve(routes);
+        let url = format!("{}/index.json", base);
+        // First fetch: under the cap, cached
+        let first = fetch_capped(&SHARED_CLIENT, &url, None, 5000).await.unwrap();
+        assert_eq!((first.source, first.bytes.len()), (CacheSource::Updated, 2000));
+        // The same body over a smaller cap: the cached copy, marked stale
+        let second = fetch_capped(&SHARED_CLIENT, &url, None, 1000).await.unwrap();
+        assert_eq!((second.source, second.bytes.len()), (CacheSource::StaleFallback, 2000));
+        // No cached copy: the reason itself
+        let err = fetch_capped(&SHARED_CLIENT, &format!("{}/big.json", base), None, 1000).await.unwrap_err();
+        assert!(format!("{:#}", err).contains("more than 1000 bytes"), "{:#}", err);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn https_must_not_end_on_http() {
+        // A response without a request URL is `http://no.url.provided.local/`
+        let resp = reqwest::Response::from(tauri::http::Response::builder().body(Vec::<u8>::new()).unwrap());
+        assert_eq!(resp.url().scheme(), "http");
+        assert!(check_no_downgrade("https://example.org/index.json", &resp).is_err());
+        assert!(check_no_downgrade("http://127.0.0.1/index.json", &resp).is_ok());
     }
 }
 

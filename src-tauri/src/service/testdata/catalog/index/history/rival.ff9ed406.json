@@ -1,0 +1,30 @@
+[
+  {
+    "api": "0.1.0",
+    "assets": [
+      {
+        "kind": "content",
+        "name": "rival-1.0.0.zip",
+        "sha256": "b486053360da166f5017ac136c0feefa332a9c07b454632e0ce669d2cbe67d90",
+        "size": 434
+      }
+    ],
+    "breaks_saves": false,
+    "caps": [],
+    "conflicts": "my_addon",
+    "date": "2026-10-07",
+    "depends": "",
+    "game": "",
+    "load_after": "",
+    "merge_files": 0,
+    "notes": "Changes of v1.0.0",
+    "patches": "",
+    "plugin_api": "",
+    "pre": false,
+    "save_compat": 0,
+    "size": 153,
+    "tag": "v1.0.0",
+    "v": "1.0.0",
+    "yanked": false
+  }
+]

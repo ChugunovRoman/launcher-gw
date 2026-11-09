@@ -146,6 +146,35 @@ pub struct ReleaseManifest {
   /// `updated_fields`: a republish rebuilds the index from the manifests.
   #[serde(default)]
   pub breaks_saves: bool,
+  /// Ids of the official addons in the packed folder (`addons/<id>/addon.ltx`,
+  /// K1/E6 of plans/addons_api_support/11-catalog-distribution.md): the index
+  /// publisher copies them into the release / patch entry.
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub first_party_addons: Vec<String>,
+  /// SHA-256 of the plugin libraries of the official addons in the packed
+  /// folder (`addons/<folder>/bin/<os>/<arch>/<[plugin] name>.<ext>`, every
+  /// platform present), 11 §8.6: the launcher writes them as `plugin_sha256`
+  /// of the `first_party` addons. `None` = an older manifest (not known);
+  /// `Some([])` = the pack has no official plugin library.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub first_party_plugins: Option<Vec<FirstPartyPlugin>>,
+}
+
+/// One plugin library of an official addon, as packed (11 §8.6).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FirstPartyPlugin {
+  /// `[addon] id`.
+  pub id: String,
+  /// `windows` | `linux` | `macos` (the engine's `kPluginOs`).
+  pub os: String,
+  /// `x64` | `x86` | `arm64` (the folder name under `bin/<os>/`).
+  pub arch: String,
+  /// The library in the game folder, '/' separators:
+  /// `addons/<folder>/bin/<os>/<arch>/<file>`. The launcher matches by it (a
+  /// patch ships a changed library without its `addon.ltx`).
+  pub path: String,
+  /// 64 lower-case hex digits.
+  pub sha256: String,
 }
 
 /// Patch metadata passed to the packer when building a patch upload.

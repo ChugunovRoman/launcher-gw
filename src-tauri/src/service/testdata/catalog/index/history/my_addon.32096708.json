@@ -1,0 +1,86 @@
+[
+  {
+    "api": "0.2.0",
+    "assets": [
+      {
+        "kind": "content",
+        "name": "my_addon-2.0.0.zip",
+        "sha256": "b4b86443dcd12a95a6f0f8a584fa65dda7735a2f3a2d4eacdf4382f8a0cfca23",
+        "size": 440
+      }
+    ],
+    "breaks_saves": false,
+    "caps": [],
+    "conflicts": "",
+    "date": "2026-10-05",
+    "depends": "my_lib",
+    "game": "",
+    "load_after": "",
+    "merge_files": 0,
+    "notes": "Changes of v2.0.0",
+    "patches": "",
+    "plugin_api": "",
+    "pre": false,
+    "save_compat": 0,
+    "size": 159,
+    "tag": "v2.0.0",
+    "v": "2.0.0",
+    "yanked": false
+  },
+  {
+    "api": "0.1.0",
+    "assets": [
+      {
+        "kind": "content",
+        "name": "my_addon-1.1.0.zip",
+        "sha256": "1acfcc570b78386c15f26b4fa76d15e763f3ab3a387f7061e194ee9448924122",
+        "size": 444
+      }
+    ],
+    "breaks_saves": false,
+    "caps": [],
+    "conflicts": "",
+    "date": "2026-10-04",
+    "depends": "my_lib >=1.1",
+    "game": "",
+    "load_after": "",
+    "merge_files": 0,
+    "notes": "Changes of v1.1.0",
+    "patches": "",
+    "plugin_api": "",
+    "pre": false,
+    "save_compat": 0,
+    "size": 165,
+    "tag": "v1.1.0",
+    "v": "1.1.0",
+    "yanked": false
+  },
+  {
+    "api": "0.1.0",
+    "assets": [
+      {
+        "kind": "content",
+        "name": "my_addon-1.0.0.zip",
+        "sha256": "f0995b0c8e4e82235df2cd441b6131428db7f69dd3b7649ce3f8cbfd758e3905",
+        "size": 445
+      }
+    ],
+    "breaks_saves": false,
+    "caps": [],
+    "conflicts": "",
+    "date": "2026-10-03",
+    "depends": "my_lib >=1.0",
+    "game": "",
+    "load_after": "",
+    "merge_files": 0,
+    "notes": "Changes of v1.0.0",
+    "patches": "",
+    "plugin_api": "",
+    "pre": false,
+    "save_compat": 0,
+    "size": 165,
+    "tag": "v1.0.0",
+    "v": "1.0.0",
+    "yanked": false
+  }
+]

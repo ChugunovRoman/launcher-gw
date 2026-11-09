@@ -1,5 +1,8 @@
 pub mod register;
 
+pub mod addon_author;
+pub mod addon_sources;
+pub mod addons;
 pub mod compress;
 pub mod configs;
 pub mod continue_download_version;
@@ -8,6 +11,8 @@ pub mod engine;
 pub mod engine_publish;
 pub mod faction_settings;
 pub mod logger;
+pub mod merge;
+pub mod merge_patch;
 pub mod patch_install;
 pub mod patches;
 pub mod permissions;
@@ -15,6 +20,7 @@ pub mod process;
 pub mod profiles;
 pub mod release;
 pub mod service;
+pub mod slots;
 pub mod start_download_version;
 pub mod system;
 pub mod updater;

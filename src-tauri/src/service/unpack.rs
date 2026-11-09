@@ -60,7 +60,24 @@ impl ServiceUnpacker {
   ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let callback = self.callback.clone();
     let mut progress = |done: usize, total: usize| (callback)(release_name, file_name, done, total);
-    extract_archive(file_name, file_path, extract_to, skip_mod_files, &mut progress, None)
+    extract_archive(file_name, file_path, extract_to, skip_mod_files, &mut progress, None, None)
+  }
+
+  /// [`Self::extract_zip`] of an archive the user picked (an addon from a `.zip`): the bytes actually unpacked are
+  /// counted while they are written and the extraction stops with an error over `max_bytes` — the sizes the archive
+  /// declares are no limit (a zip bomb may lie about them). What was written stays (the caller unpacks into a
+  /// staging folder and removes it).
+  pub fn extract_zip_capped(
+    &self,
+    release_name: &str,
+    file_name: &str,
+    file_path: &Path,
+    extract_to: &Path,
+    max_bytes: u64,
+  ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let callback = self.callback.clone();
+    let mut progress = |done: usize, total: usize| (callback)(release_name, file_name, done, total);
+    extract_archive(file_name, file_path, extract_to, false, &mut progress, None, Some(max_bytes))
   }
 }
 
@@ -68,6 +85,7 @@ impl ServiceUnpacker {
 /// (throttled, see below). `written`, when given, receives the relative
 /// '/'-separated path of every file written (engine state bookkeeping).
 /// On failure the files already written are logged (no rollback here).
+/// `max_bytes`: the cap of the bytes actually unpacked (counted while written).
 fn extract_archive(
   file_name: &str,
   file_path: &Path,
@@ -75,9 +93,10 @@ fn extract_archive(
   skip_mod_files: bool,
   progress: &mut dyn FnMut(usize, usize),
   written: Option<&mut Vec<String>>,
+  max_bytes: Option<u64>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
   let mut extracted = ExtractedFiles::default();
-  let result = extract_archive_inner(file_name, file_path, extract_to, skip_mod_files, progress, written, &mut extracted);
+  let result = extract_archive_inner(file_name, file_path, extract_to, skip_mod_files, progress, written, &mut extracted, max_bytes);
 
   if let Err(ref e) = result {
     log::error!("Failed to extract {:?} into {:?}: {}", file_path, extract_to, e);
@@ -95,6 +114,7 @@ fn extract_archive_inner(
   progress: &mut dyn FnMut(usize, usize),
   mut written: Option<&mut Vec<String>>,
   extracted: &mut ExtractedFiles,
+  max_bytes: Option<u64>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
   let file = fs::File::open(file_path)?;
   let mut archive = ZipArchive::new(file)?;
@@ -105,6 +125,8 @@ fn extract_archive_inner(
 
   let total_files = archive.len();
   let mut skipped: Vec<String> = Vec::new();
+  // The bytes unpacked so far (`max_bytes`)
+  let mut unpacked: u64 = 0;
 
   // Empty archive — signal completion so the UI does not stay stuck at "unpacking".
   if total_files == 0 {
@@ -208,9 +230,20 @@ fn extract_archive_inner(
       // Name the file in the error: a bare `?` here reported only "disk full"
       // or "access denied" with no way to tell which entry died.
       let entry_name = file.name().to_string();
-      std::io::copy(&mut file, &mut outfile).map_err(|e| {
-        format!("Failed to write {:?} (archive entry '{}'): {}", outpath, entry_name, e)
-      })?;
+      let copied = match max_bytes {
+        // One byte over the rest is enough to tell the cap is passed
+        Some(cap) => {
+          let rest = cap.saturating_sub(unpacked);
+          std::io::copy(&mut std::io::Read::take(&mut file, rest.saturating_add(1)), &mut outfile)
+        }
+        None => std::io::copy(&mut file, &mut outfile),
+      }
+      .map_err(|e| format!("Failed to write {:?} (archive entry '{}'): {}", outpath, entry_name, e))?;
+      unpacked = unpacked.saturating_add(copied);
+      if let Some(cap) = max_bytes.filter(|cap| unpacked > *cap) {
+        extracted.push(outpath.to_string_lossy().into_owned());
+        return Err(format!("the archive unpacks to more than {} bytes (stopped at '{}')", cap, entry_name).into());
+      }
 
       extracted.push(outpath.to_string_lossy().into_owned());
       if let Some(list) = written.as_deref_mut() {
@@ -306,7 +339,7 @@ fn extract_engine_zips(zips: &[PathBuf], dest: &Path, progress: EngineExtractPro
   for zip in zips {
     let label = zip.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let mut on_progress = |done: usize, total: usize| progress(&label, done, total);
-    extract_archive(&label, zip, dest, true, &mut on_progress, Some(&mut written))
+    extract_archive(&label, zip, dest, true, &mut on_progress, Some(&mut written), None)
       .map_err(|e| anyhow::anyhow!("extract '{}': {}", label, e))?;
   }
   written.sort();
@@ -449,45 +482,46 @@ fn is_denied_engine_entry(entry_name: &str) -> bool {
   file_name.starts_with("license") || file_name.starts_with("readme")
 }
 
-/// Windows reserved device names that must not appear as file/directory names.
-#[cfg(windows)]
+/// Windows reserved device names that must not appear as file/directory names (`COM0`/`LPT0` and the superscript
+/// digits 1-3 are devices too; `CONIN$`/`CONOUT$` open the console).
 const RESERVED_NAMES: &[&str] = &[
-  "CON", "PRN", "AUX", "NUL",
-  "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
-  "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+  "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$",
+  "COM0", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "COM\u{B9}", "COM\u{B2}", "COM\u{B3}",
+  "LPT0", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "LPT\u{B9}", "LPT\u{B2}", "LPT\u{B3}",
 ];
 
-/// Check that every component of a relative path is safe to create on disk:
-/// no forbidden characters (`< > : " | ? *`), no trailing dots/spaces, and no
-/// Windows reserved device names.
+/// Every component of a relative path can be created on Windows as written, on any platform (an addon package is
+/// installed on Windows): no forbidden character (`< > : " | ? *` — `:` would also write an alternate data stream), no
+/// control character, no trailing dot or space (Windows strips them), no reserved device name (with or without an
+/// extension, blanks before the dot ignored: `CON .txt` is `CON`).
+pub(crate) fn is_portable_path(path: &std::path::Path) -> bool {
+  path.components().all(|component| match component {
+    std::path::Component::Normal(n) => is_portable_name(&n.to_string_lossy()),
+    _ => true,
+  })
+}
+
+/// One component of a path by the rule of [`is_portable_path`]; also the rule of author mode
+/// (`addon_author::check_name`) and of the validator (`gwcat/package.py` `_check_name`): a package the installer refuses
+/// must not pass them (`package_paths.json` of the shared test vectors).
+pub(crate) fn is_portable_name(name: &str) -> bool {
+  if name.contains(|c: char| matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*') || c.is_control()) {
+    return false;
+  }
+  if name.ends_with('.') || name.ends_with(' ') {
+    return false;
+  }
+  let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
+  !RESERVED_NAMES.contains(&stem.to_uppercase().as_str())
+}
+
+/// Check that every component of a relative path is safe to create on disk ([`is_portable_path`]).
 ///
 /// All of these are Windows-only restrictions, so on other platforms every
 /// `enclosed_name()` is accepted (path traversal is already blocked by `zip`).
 #[cfg(windows)]
 fn is_safe_path(path: &std::path::Path) -> bool {
-  for component in path.components() {
-    let name = match component {
-      std::path::Component::Normal(n) => n.to_string_lossy(),
-      _ => continue,
-    };
-
-    // Forbidden characters on Windows
-    if name.contains(|c: char| matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*')) {
-      return false;
-    }
-
-    // Trailing dots or spaces are silently stripped by Windows, causing confusion
-    if name.ends_with('.') || name.ends_with(' ') {
-      return false;
-    }
-
-    // Reserved device names (case-insensitive, with or without extension)
-    let stem = name.split('.').next().unwrap_or(&name);
-    if RESERVED_NAMES.contains(&stem.to_uppercase().as_str()) {
-      return false;
-    }
-  }
-  true
+  is_portable_path(path)
 }
 
 #[cfg(not(windows))]
@@ -532,6 +566,41 @@ mod tests {
 
   fn no_progress() -> impl FnMut(&str, usize, usize) {
     |_: &str, _: usize, _: usize| {}
+  }
+
+  #[test]
+  fn a_capped_extraction_counts_the_bytes_written() {
+    let root = temp_root("capped");
+    let zip = make_zip(&root.join("addon.zip"), &[("addon.ltx", &[b'a'; 60]), ("gamedata/x.ltx", &[b'b'; 40])]);
+    let unpacker = ServiceUnpacker::new(|_: &str, _: &str, _: usize, _: usize| {});
+    unpacker.extract_zip_capped("t", "addon.zip", &zip, &root.join("ok"), 100).unwrap();
+    assert_eq!(fs::read(root.join("ok").join("gamedata").join("x.ltx")).unwrap().len(), 40);
+    let err = unpacker.extract_zip_capped("t", "addon.zip", &zip, &root.join("over"), 99).unwrap_err();
+    assert!(err.to_string().contains("more than 99 bytes"), "{}", err);
+
+    // An archive that declares less than it holds (a stored entry of 1000 bytes said to be 10): the declared size
+    // is the cap, and the extraction never writes the rest
+    let liar = root.join("liar.zip");
+    {
+      use std::io::Write;
+      let mut z = zip::ZipWriter::new(fs::File::create(&liar).unwrap());
+      let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+      z.start_file("big.bin", stored).unwrap();
+      z.write_all(&[b'c'; 1000]).unwrap();
+      z.finish().unwrap();
+    }
+    let mut bytes = fs::read(&liar).unwrap();
+    let patch = |bytes: &mut Vec<u8>, sig: &[u8], offset: usize| {
+      let at = bytes.windows(4).position(|w| w == sig).unwrap() + offset;
+      bytes[at..at + 4].copy_from_slice(&10u32.to_le_bytes());
+    };
+    patch(&mut bytes, b"PK\x03\x04", 22);
+    patch(&mut bytes, b"PK\x01\x02", 24);
+    fs::write(&liar, &bytes).unwrap();
+    let out = root.join("liar");
+    assert!(unpacker.extract_zip_capped("t", "liar.zip", &liar, &out, 10).is_err());
+    assert!(fs::metadata(out.join("big.bin")).map(|m| m.len() <= 11).unwrap_or(true));
+    let _ = fs::remove_dir_all(&root);
   }
 
   #[test]
@@ -661,6 +730,20 @@ mod tests {
   }
 
   #[cfg(windows)]
+  #[test]
+  fn the_portable_names_of_a_package() {
+    // E6: what the unpack would skip or write into a device must already fail the check of the package
+    for bad in [
+      "gamedata/file.ltx:ads", "gamedata/CON", "gamedata/con.txt", "gamedata/trail.", "gamedata/CON .txt", "gamedata/COM0.txt",
+      "gamedata/COM\u{B9}.txt", "gamedata/conin$", "gamedata/CONOUT$.log", "gamedata/ctl\u{1}.txt", "gamedata/lpt0",
+    ] {
+      assert!(!is_portable_path(&PathBuf::from(bad)), "{:?}", bad);
+    }
+    for good in ["gamedata/configs/alife.ltx", "gamedata/console.ltx", "gamedata/com10.txt", "gamedata/.hidden", "addon.ltx"] {
+      assert!(is_portable_path(&PathBuf::from(good)), "{:?}", good);
+    }
+  }
+
   #[test]
   fn is_safe_path_accepts_normal_entries() {
     assert!(is_safe_path(&PathBuf::from("gamedata/configs/alife.ltx")));

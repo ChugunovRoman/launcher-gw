@@ -1,0 +1,316 @@
+{
+  "format": 1,
+  "written": 1790000000,
+  "when": "start",
+  "plugin_api": "1.0.0",
+  "addons": [
+    {
+      "id": "test_merge_a",
+      "version": "1.0.0",
+      "type": "content",
+      "state": "active",
+      "plugin": "",
+      "plugin_state": "",
+      "reason": "",
+      "dir": "C:\\Games\\GW\\addons\\tests\\test_merge_a",
+      "load_after": [],
+      "patches": [],
+      "layers": [
+        "addon:test_merge_a"
+      ]
+    },
+    {
+      "id": "test_merge_d",
+      "version": "1.0.0",
+      "type": "content",
+      "state": "active",
+      "plugin": "",
+      "plugin_state": "",
+      "reason": "",
+      "dir": "C:\\Games\\GW\\addons\\tests\\test_merge_d",
+      "load_after": [],
+      "patches": [],
+      "layers": [
+        "addon:test_merge_d"
+      ]
+    },
+    {
+      "id": "test_merge_old",
+      "version": "0.1.0",
+      "type": "content",
+      "state": "active",
+      "plugin": "",
+      "plugin_state": "",
+      "reason": "",
+      "dir": "C:\\Games\\GW\\addons\\tests\\test_merge_old",
+      "load_after": [],
+      "patches": [],
+      "layers": [
+        "addon:test_merge_old"
+      ]
+    }
+  ],
+  "slots": [],
+  "stack": [
+    {
+      "layer": "base",
+      "owner": "",
+      "yielded": []
+    },
+    {
+      "layer": "addons_merged",
+      "owner": "",
+      "yielded": []
+    }
+  ],
+  "rules": [
+    {
+      "kind": "pair",
+      "winner": "test_merge_a",
+      "loser": "test_merge_d",
+      "applied": true,
+      "note": ""
+    },
+    {
+      "kind": "atom",
+      "winner": "core",
+      "file": "configs\\test_merge\\probe.ltx",
+      "atom": "[probe] k=1",
+      "applied": false,
+      "note": "no addon changes this atom (or the file has no such atom)"
+    }
+  ],
+  "file_conflicts": [
+    {
+      "file": "scripts\\ranks.script",
+      "winner": "merged",
+      "winner_layer": "addons_merged",
+      "addons": [
+        "test_merge_a",
+        "test_merge_d",
+        "test_merge_old"
+      ],
+      "layers": [
+        "addon:test_merge_a",
+        "addon:test_merge_d",
+        "addon:test_merge_old"
+      ],
+      "resolved_by": "merge",
+      "note": ""
+    },
+    {
+      "file": "textures\\ui\\x.dds",
+      "winner": "test_merge_d",
+      "winner_layer": "addon:test_merge_d",
+      "addons": [
+        "test_merge_a",
+        "test_merge_d"
+      ],
+      "layers": [
+        "addon:test_merge_a",
+        "addon:test_merge_d"
+      ],
+      "resolved_by": "order",
+      "note": ""
+    }
+  ],
+  "patch_conflicts": [
+    {
+      "kind": "ltx_key",
+      "file": "configs\\items\\weapons\\w_ak74.ltx",
+      "atom": "[wpn_ak74] hit_power",
+      "addons": [
+        "test_merge_a",
+        "test_merge_d"
+      ],
+      "winner": "test_merge_d"
+    }
+  ],
+  "merges": [
+    {
+      "file": "scripts\\ranks.script",
+      "kind": "lua",
+      "status": "merged",
+      "note": "",
+      "addons": [
+        "test_merge_a",
+        "test_merge_d",
+        "test_merge_old"
+      ],
+      "layers": [
+        "addon:test_merge_a",
+        "addon:test_merge_d",
+        "addon:test_merge_old"
+      ],
+      "changed": [
+        "test_merge_a",
+        "test_merge_d",
+        "test_merge_old"
+      ],
+      "cached": false,
+      "served": true,
+      "ancestors": {
+        "test_merge_a": "base",
+        "test_merge_d": "current_base_guessed",
+        "test_merge_old": "delta:v0.0.1"
+      },
+      "atoms_merged": 7,
+      "adjacent": 1,
+      "adjacent_atoms": [
+        "ranks.init"
+      ],
+      "reordered": [],
+      "conflicts": [
+        {
+          "atom": "ranks.get_rank_name",
+          "addons": [
+            "test_merge_a",
+            "test_merge_d"
+          ],
+          "winner": "test_merge_d",
+          "resolved_by": "order",
+          "lost": [
+            "test_merge_a"
+          ],
+          "base_line": 41,
+          "patch_stale": false
+        },
+        {
+          "atom": "ranks.parse_ranks",
+          "addons": [
+            "test_merge_a",
+            "test_merge_old"
+          ],
+          "winner": "test_merge_a",
+          "resolved_by": "player",
+          "lost": [
+            "test_merge_old"
+          ],
+          "base_line": 12,
+          "patch_stale": false
+        }
+      ],
+      "patches": [
+        {
+          "id": "test_merge_patch",
+          "for": [
+            "test_merge_a",
+            "test_merge_d"
+          ],
+          "status": "stale",
+          "note": "",
+          "stale_targets": [
+            "test_merge_d"
+          ],
+          "resolved": 0
+        }
+      ],
+      "rules_applied": [
+        "ranks.parse_ranks"
+      ],
+      "rebase_conflicts": [
+        {
+          "atom": "ranks.get_rank_comm",
+          "addon": "test_merge_old",
+          "reason": "both_changed",
+          "winner": "test_merge_old",
+          "resolved_by": "rebase"
+        },
+        {
+          "atom": "@gap after ranks.init",
+          "addon": "test_merge_old",
+          "reason": "both_changed",
+          "winner": "core",
+          "resolved_by": "player"
+        }
+      ],
+      "unresolved": 2,
+      "error": "",
+      "future_key": {
+        "x": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "file": "configs\\ai_tweaks\\xr_help_wounded.ltx",
+      "kind": "ltx",
+      "status": "fallback",
+      "note": "merge_error",
+      "addons": [
+        "test_merge_a",
+        "test_merge_d"
+      ],
+      "layers": [
+        "addon:test_merge_a",
+        "addon:test_merge_d"
+      ],
+      "changed": [
+        "test_merge_a",
+        "test_merge_d"
+      ],
+      "cached": false,
+      "served": false,
+      "ancestors": {
+        "test_merge_a": "base",
+        "test_merge_d": "stale_delta"
+      },
+      "atoms_merged": 0,
+      "adjacent": 0,
+      "adjacent_atoms": [],
+      "reordered": [],
+      "conflicts": [],
+      "patches": [],
+      "rules_applied": [],
+      "rebase_conflicts": [],
+      "unresolved": 1,
+      "error": "duplicate section [help_wounded] (line 40)"
+    },
+    {
+      "file": "configs\\text\\rus\\ui_st_loadscreen.xml",
+      "kind": "xml",
+      "status": "skipped",
+      "note": "file_rule",
+      "addons": [
+        "test_merge_a",
+        "test_merge_d"
+      ],
+      "layers": [
+        "addon:test_merge_a",
+        "addon:test_merge_d"
+      ],
+      "changed": [],
+      "cached": false,
+      "served": false,
+      "ancestors": {
+        "test_merge_a": "base",
+        "test_merge_d": "base"
+      },
+      "atoms_merged": 0,
+      "adjacent": 0,
+      "adjacent_atoms": [],
+      "reordered": [],
+      "conflicts": [],
+      "patches": [],
+      "rules_applied": [],
+      "rebase_conflicts": [],
+      "unresolved": 0,
+      "error": ""
+    }
+  ],
+  "merge_summary": {
+    "files": 3,
+    "merged": 1,
+    "fallback": 1,
+    "unresolved": 3,
+    "patch_stale": 1,
+    "rebased": 1,
+    "stale_delta": 0,
+    "guessed": 0,
+    "guessed_addons": 1,
+    "algo": "gw-merge/7",
+    "game": "v0.0.2",
+    "strict": true
+  }
+}

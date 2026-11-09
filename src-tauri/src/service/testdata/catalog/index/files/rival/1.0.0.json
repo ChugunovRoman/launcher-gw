@@ -1,0 +1,16 @@
+{
+  "files": [
+    {
+      "path": "addon.ltx",
+      "size": 112
+    },
+    {
+      "path": "gamedata/scripts/rival_main.script",
+      "size": 41
+    }
+  ],
+  "id": "rival",
+  "schema": 1,
+  "tag": "v1.0.0",
+  "version": "1.0.0"
+}

@@ -1,0 +1,16 @@
+{
+  "files": [
+    {
+      "path": "addon.ltx",
+      "size": 121
+    },
+    {
+      "path": "gamedata/scripts/my_addon_main.script",
+      "size": 44
+    }
+  ],
+  "id": "my_addon",
+  "schema": 1,
+  "tag": "v1.1.0",
+  "version": "1.1.0"
+}

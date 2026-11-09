@@ -83,6 +83,10 @@ fn manifest_from_index_entry(entry: &ReleaseIndexEntry) -> Option<ReleaseManifes
     compressed_size: entry.compressed_size,
     files,
     exe_path: entry.exe_path.clone(),
+    // The official addons and their plugin hashes (11 §8.6): the launcher
+    // writes `plugin_sha256` from the manifest of the installed release
+    first_party_addons: entry.first_party_addons.clone(),
+    first_party_plugins: entry.first_party_plugins.clone(),
     ..ReleaseManifest::default()
   })
 }

@@ -22,12 +22,19 @@
   import VersionsView from "./Views/Versions.svelte";
   import TokensView from "./Views/Tokens.svelte";
   import FactionSettingsView from "./Views/FactionSettings.svelte";
+  import SlotsView from "./Views/Slots.svelte";
+  import MergeView from "./Views/Merge.svelte";
+  import AddonsView from "./Views/Addons.svelte";
+  import AddonAuthorView from "./Views/AddonAuthor.svelte";
   import { onMount } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
 
   import { configReady, startupState, configLoadError } from "./store/main";
   import { _ } from "svelte-i18n";
   import { currentView, previousView } from "./store/menu";
+  import { selectedVersion } from "./store/upload";
+  import { setAddonUpdates } from "./store/addons";
+  import { checkAddonUpdates } from "./lib/addons";
 
   let bgUrl = "/static/bg.jpg";
   let flyOffset: number = 500;
@@ -38,6 +45,10 @@
     "keybindings",
     "versions",
     "factionSettings",
+    "addons",
+    "addonAuthor",
+    "slots",
+    "merge",
     "pack",
     "unpack",
     "releases",
@@ -52,6 +63,10 @@
     keybindings: KeybindingsView,
     versions: VersionsView,
     factionSettings: FactionSettingsView,
+    addons: AddonsView,
+    addonAuthor: AddonAuthorView,
+    slots: SlotsView,
+    merge: MergeView,
     pack: PackView,
     unpack: UnpackView,
     releases: ReleasesView,
@@ -72,6 +87,18 @@
     if ($startupState.providers.status === "ok" && bgLoadFailed) {
       loadBackground();
     }
+  });
+
+  // The updates of the installed addons (11 §8.8): once per version chosen for launching, in the background, after
+  // the start state is known; an error (no catalog, offline, no game) only leaves the badge off.
+  const addonUpdatesChecked = new Set<string>();
+  $effect(() => {
+    const version = $selectedVersion;
+    if (!$configReady || !version || addonUpdatesChecked.has(version)) return;
+    addonUpdatesChecked.add(version);
+    checkAddonUpdates(version)
+      .then((info) => setAddonUpdates(version, info.count, info.ids))
+      .catch((e) => console.info("addons: update check", e));
   });
 
   // Обработчик выбора view

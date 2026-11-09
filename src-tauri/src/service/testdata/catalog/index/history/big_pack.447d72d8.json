@@ -1,0 +1,42 @@
+[
+  {
+    "api": "",
+    "assets": [
+      {
+        "kind": "content",
+        "name": "big_pack-1.0.0.part1.zip",
+        "sha256": "8d0fcadc94b8555ff59bc78818f1ac99299d072728cf6a28c0b6b2a977d34763",
+        "size": 593
+      },
+      {
+        "kind": "content",
+        "name": "big_pack-1.0.0.part2.zip",
+        "sha256": "587013e460dfd1c44f182025f47238f9135d70d4267f12e7e02094fb9d0db893",
+        "size": 363
+      },
+      {
+        "kind": "content",
+        "name": "big_pack-1.0.0.part3.zip",
+        "sha256": "54970391d7ff3e76bc3bcba7b19cecb38deafd1c3e2fc5b73cc126d4054f8522",
+        "size": 193
+      }
+    ],
+    "breaks_saves": false,
+    "caps": [],
+    "conflicts": "",
+    "date": "2026-10-06",
+    "depends": "",
+    "game": "",
+    "load_after": "",
+    "merge_files": 0,
+    "notes": "Changes of v1.0.0",
+    "patches": "",
+    "plugin_api": "",
+    "pre": false,
+    "save_compat": 0,
+    "size": 12126,
+    "tag": "v1.0.0",
+    "v": "1.0.0",
+    "yanked": false
+  }
+]

@@ -22,9 +22,15 @@ import Installed2 from "./Installed2.svelte";
 import CinC from "./CinC.svelte";
 import ToDownload from "./ToDownload.svelte";
 import FactionEditor from "./FactionEditor.svelte";
+import Slots from "./Slots.svelte";
+import Merge from "./Merge.svelte";
+import Addons from "./Addons.svelte";
 
 export {
   FactionEditor,
+  Slots,
+  Merge,
+  Addons,
   Discord,
   Boosty,
   Patreon,

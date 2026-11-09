@@ -1,0 +1,58 @@
+[
+  {
+    "api": "0.1.0",
+    "assets": [
+      {
+        "kind": "content",
+        "name": "my_lib-1.1.0.zip",
+        "sha256": "cf51ee889183be2d93ff3c34085aebce6281256ae33e2bf669373ab2632116a6",
+        "size": 426
+      }
+    ],
+    "breaks_saves": false,
+    "caps": [],
+    "conflicts": "",
+    "date": "2026-10-02",
+    "depends": "",
+    "game": "",
+    "load_after": "",
+    "merge_files": 0,
+    "notes": "Changes of v1.1.0",
+    "patches": "",
+    "plugin_api": "",
+    "pre": false,
+    "save_compat": 0,
+    "size": 136,
+    "tag": "v1.1.0",
+    "v": "1.1.0",
+    "yanked": false
+  },
+  {
+    "api": "0.1.0",
+    "assets": [
+      {
+        "kind": "content",
+        "name": "my_lib-1.0.0.zip",
+        "sha256": "9085d07b25dee67ecda9ec97dde8897c89ad0b9c70fe9cbbd9fbf8bc8d401f1a",
+        "size": 428
+      }
+    ],
+    "breaks_saves": false,
+    "caps": [],
+    "conflicts": "",
+    "date": "2026-10-01",
+    "depends": "",
+    "game": "",
+    "load_after": "",
+    "merge_files": 0,
+    "notes": "Changes of v1.0.0",
+    "patches": "",
+    "plugin_api": "",
+    "pre": false,
+    "save_compat": 0,
+    "size": 136,
+    "tag": "v1.0.0",
+    "v": "1.0.0",
+    "yanked": false
+  }
+]

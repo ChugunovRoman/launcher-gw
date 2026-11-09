@@ -59,6 +59,10 @@ pub enum LaunchError {
   /// An engine download/update/swap of this version is running
   /// (`engine:<name>` lock, handlers::engine).
   EngineBusy(String),
+  /// An operation of addons (install, update, remove, order, ...) is running:
+  /// an addon folder may be half swapped and appdata/addons.ltx half written
+  /// (handlers::addons, 11 §8.3).
+  AddonsBusy(String),
 }
 
 impl LaunchError {
@@ -72,6 +76,7 @@ impl LaunchError {
       LaunchError::LtxPrepareFailed(_) => "ltx_prepare_failed",
       LaunchError::ConfigLocked(_) => "config_locked",
       LaunchError::EngineBusy(_) => "engine_busy",
+      LaunchError::AddonsBusy(_) => "addons_busy",
     }
   }
 
@@ -84,7 +89,8 @@ impl LaunchError {
       | LaunchError::ExitedImmediately(d)
       | LaunchError::LtxPrepareFailed(d)
       | LaunchError::ConfigLocked(d)
-      | LaunchError::EngineBusy(d) => d.clone(),
+      | LaunchError::EngineBusy(d)
+      | LaunchError::AddonsBusy(d) => d.clone(),
     }
   }
 }
@@ -247,6 +253,13 @@ async fn run_game_claimed(
     }
   }
 
+  // Nor during an operation of addons. The tracker slot is claimed already, so
+  // an operation that starts after this check refuses (`handlers::addons::begin`
+  // takes the lock first, then checks the tracker).
+  if crate::handlers::addons::operation_running() {
+    return Err(log_launch_error(LaunchError::AddonsBusy("An operation of addons is running".to_string())));
+  }
+
   let target_path = version.installed_path.clone();
 
   let installed_path = PathBuf::from(&target_path);
@@ -274,6 +287,16 @@ async fn run_game_claimed(
   // broken install) instead of a cryptic spawn failure.
   if !exe.is_file() {
     return Err(log_launch_error(LaunchError::ExeNotFound(exe.to_string_lossy().into_owned())));
+  }
+
+  // E5: plugin_sha256 of the official addons in appdata/addons.ltx follow the
+  // manifests of the installed release and patches (a patch may have replaced
+  // a DLL), else the engine refuses the plugin. Best effort, never blocks the
+  // launch.
+  {
+    let (version, cmd_params) = (version.clone(), run_params_snapshot.cmd_params.clone());
+    let lang = state.lock().await.lang.clone();
+    crate::handlers::addons::refresh_plugin_hashes_before_launch(version, cmd_params, lang, provider_id_for_launch.clone()).await;
   }
 
   // Do NOT pass -fsltx: the engine resolves fsgame.ltx relative to the current
@@ -518,6 +541,19 @@ mod tests {
   fn touch(path: &Path) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, b"x").unwrap();
+  }
+
+  #[test]
+  fn a_running_operation_of_addons_refuses_the_launch() {
+    // The frontend localizes `app.launchError.<code>`
+    let e = super::LaunchError::AddonsBusy("An operation of addons is running".to_string());
+    assert_eq!(serde_json::to_value(&e).unwrap(), serde_json::json!({"code": "addons_busy", "detail": "An operation of addons is running"}));
+    // `run_game` asks the lock of the addon operations
+    assert!(!crate::handlers::addons::operation_running());
+    let guard = crate::handlers::addons::OPERATION.try_lock().unwrap();
+    assert!(crate::handlers::addons::operation_running());
+    drop(guard);
+    assert!(!crate::handlers::addons::operation_running());
   }
 
   #[test]
