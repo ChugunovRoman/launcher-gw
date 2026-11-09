@@ -1,9 +1,9 @@
 //! The shared test vectors (`testdata/vectors/*.json`): the launcher side.
 //!
 //! The canonical files are `catalog/validator/testvectors/` of the GW workspace (they ship with the validator to the
-//! index repo); `testdata/vectors/` is their copy, kept identical by `tools/testvectors/sync.py`
+//! index repo); `testdata/vectors/` is their copy, kept identical by `GlobalWar/utils/testvectors/sync.py`
 //! ([`copy_matches_the_canonical_files`] checks it when the workspace is there). The same vectors run against the
-//! engine (`tools/testvectors/engine_stand.py`: the engine functions copied out of `xray-16` and built with `cl`) and
+//! engine (`GlobalWar/utils/testvectors/engine_stand.py`: the engine functions copied out of `xray-16` and built with `cl`) and
 //! the validator (`catalog/validator/tests/test_vectors.py`). A failing vector means the launcher drifted from the
 //! engine: fix the code, not the vector (unless the rule itself changed — then every side).
 
@@ -65,7 +65,7 @@ fn copy_matches_the_canonical_files() {
   for name in FILES {
     let a = std::fs::read(canonical.join(name)).unwrap();
     let b = std::fs::read(copy_dir().join(name)).unwrap();
-    assert!(a == b, "testdata/vectors/{} differs from catalog/validator/testvectors: run tools/testvectors/sync.py", name);
+    assert!(a == b, "testdata/vectors/{} differs from catalog/validator/testvectors: run GlobalWar/utils/testvectors/sync.py", name);
   }
 }
 

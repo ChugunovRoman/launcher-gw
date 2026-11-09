@@ -63,7 +63,7 @@ pub struct PackReleaseWarning {
 /// `bin/` holds an engine (`xrCore.dll` / `libxrCore.so`), but no `gw_merge`
 /// beside it: the launcher of the players finds no `gw_merge` and shows no
 /// conflicts of files, no merge forecast and no patch editor (decision 63/4,
-/// there is no fallback). Put it there with `tools/release/put_gw_merge.py`.
+/// there is no fallback). Put it there with `GlobalWar/utils/release/put_gw_merge.py`.
 pub const PACK_WARN_GW_MERGE_MISSING: &str = "gwMergeMissing";
 /// `bin/gw_merge` is there, but the exclusion masks of the pack drop it.
 pub const PACK_WARN_GW_MERGE_EXCLUDED: &str = "gwMergeExcluded";

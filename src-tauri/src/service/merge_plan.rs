@@ -44,7 +44,7 @@ pub const PLAN_FORMAT: u64 = 1;
 /// The oldest revision of the results of `gw_merge` (`kResultRevision`: `revision` of its plan and of `gw_merge
 /// version`) the launcher takes: an older tool merges otherwise than the engine of today (revision 3: the gaps of
 /// LTX / XML, the adjacent edits) — its plan is refused as [`REASON_TOO_OLD`]. The same minimum as
-/// `tools/addons_snapshot/gwmerge.py` `MIN_REVISION`.
+/// `GlobalWar/utils/addons_snapshot/gwmerge.py` `MIN_REVISION`.
 pub const MIN_REVISION: u64 = 3;
 /// `<$logs$>\addons_base_files.txt`: the files of the base the engine writes when it builds the stack
 /// (addon_content.cpp `WriteContentBaseFiles`).

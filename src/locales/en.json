@@ -320,7 +320,7 @@
         "markerUnreadable": "Cannot read the .gw_addon.json marker in {folder} — the folder is packed as a developer folder (not official)"
       },
       "releaseWarnings": {
-        "gwMergeMissing": "The engine in bin/ has no {path} next to it: players will have no file conflicts, merge forecast or patch editor in the launcher. Put it there (tools/release/put_gw_merge.py) and pack again",
+        "gwMergeMissing": "The engine in bin/ has no {path} next to it: players will have no file conflicts, merge forecast or patch editor in the launcher. Put it there (GlobalWar/utils/release/put_gw_merge.py) and pack again",
         "gwMergeExcluded": "{path} is excluded by the pack masks: players will have no file conflicts, merge forecast or patch editor in the launcher"
       },
       "source": {
