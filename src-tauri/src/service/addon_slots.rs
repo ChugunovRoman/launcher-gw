@@ -939,9 +939,12 @@ fn declare_addon_slot(addon: &Addon, key: &str, value: &str, slots: &mut Vec<Slo
     match token.to_ascii_lowercase().as_str() {
       "save_bound" => slot.save_bound = true,
       "restart" => slot.restart = true,
+      // The game switches such a slot during a game too (plans/ui_appearance_options); the launcher writes the choice
+      // the same way
+      "live" => {}
       "" => {}
       _ => warnings.push(format!(
-        "[addon:{}] [slots_declare] {}: unknown flag '{}' (save_bound, restart), ignored",
+        "[addon:{}] [slots_declare] {}: unknown flag '{}' (save_bound, restart, live), ignored",
         addon.id, id, token
       )),
     }
