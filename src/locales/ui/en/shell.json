@@ -55,7 +55,9 @@
       "minimize": "Minimize",
       "maximize": "Maximize",
       "restore": "Restore",
-      "close": "Close"
+      "close": "Close",
+      "back": "Back (Alt+←, mouse back button)",
+      "forward": "Forward (Alt+→, mouse forward button)"
     }
   }
 }

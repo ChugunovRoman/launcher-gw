@@ -11,6 +11,7 @@
     hint = undefined,
     changed = false,
     problem = false,
+    problemTone = "danger",
     collapsible = false,
     collapsed = $bindable(false),
     filterable = true,
@@ -24,6 +25,8 @@
     hint?: string;
     changed?: boolean;
     problem?: boolean;
+    /** red (default) or yellow for information-only warnings */
+    problemTone?: "danger" | "warn";
     collapsible?: boolean;
     collapsed?: boolean;
     filterable?: boolean;
@@ -34,15 +37,15 @@
   } = $props();
 </script>
 
-<section class="sec" class:problem data-section={id} data-filterable={filterable ? "" : undefined}>
+<section class="sec" class:problem class:warn={problem && problemTone === "warn"} data-section={id} data-filterable={filterable ? "" : undefined}>
   <header>
     {#if collapsible}
       <button class="tg" aria-expanded={!collapsed} onclick={() => (collapsed = !collapsed)}>
         <span class="chev" class:closed={collapsed}><ChevronDown size={14} /></span>
-        <h3 class="ui-caption" class:danger={problem}>{title}</h3>
+        <h3 class="ui-caption" class:danger={problem && problemTone !== "warn"} class:warn={problem && problemTone === "warn"}>{title}</h3>
       </button>
     {:else}
-      <h3 class="ui-caption" class:danger={problem}>{title}</h3>
+      <h3 class="ui-caption" class:danger={problem && problemTone !== "warn"} class:warn={problem && problemTone === "warn"}>{title}</h3>
     {/if}
     {#if count !== undefined && count !== ""}<span class="cnt">{count}</span>{/if}
     {#if changed}<span class="mk" aria-hidden="true"></span>{/if}
@@ -64,6 +67,15 @@
   }
   .sec.problem {
     border-color: var(--c-red-line);
+  }
+  .sec.problem.warn {
+    border-color: rgba(224, 179, 65, 0.4);
+  }
+  h3.warn {
+    color: var(--c-yellow);
+  }
+  h3.warn::before {
+    background: var(--c-yellow);
   }
   header {
     position: sticky;

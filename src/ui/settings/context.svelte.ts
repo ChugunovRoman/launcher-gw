@@ -29,6 +29,8 @@ export type NavItem = {
   count?: number | string;
   changed?: boolean;
   problem?: boolean;
+  /** colour of the problem marker: red (default) or yellow for information-only warnings */
+  problemTone?: "danger" | "warn";
   hidden?: boolean;
 };
 

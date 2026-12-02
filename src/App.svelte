@@ -46,7 +46,7 @@
   import { initStartup } from "./lib/startup";
 
   import { configReady, startupState, configLoadError } from "./store/main";
-  import { currentView, routeParams, navDirection } from "./store/menu";
+  import { currentView, routeParams, navDirection, goBack, goForward } from "./store/menu";
   import { selectedVersion } from "./store/upload";
   import { setAddonUpdates } from "./store/addons";
   import { checkAddonUpdates } from "./lib/addons";
@@ -113,7 +113,29 @@
   let viewKey = $derived(`${$currentView}:${JSON.stringify($routeParams)}`);
   let isHome = $derived($currentView === "home");
   let dy = $derived($navDirection === "back" ? -12 : 12);
+
+  // History like in a browser: mouse X1/X2 and Alt+←/→ (not under an open modal dialog).
+  function dialogOpen() {
+    return !!document.querySelector("dialog[open]");
+  }
+  function onMouseUp(e: MouseEvent) {
+    if (e.button !== 3 && e.button !== 4) return;
+    e.preventDefault();
+    if (dialogOpen()) return;
+    if (e.button === 3) goBack();
+    else goForward();
+  }
+  function onKeyDown(e: KeyboardEvent) {
+    if (!e.altKey || e.ctrlKey || e.shiftKey || e.metaKey) return;
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault();
+    if (dialogOpen()) return;
+    if (e.key === "ArrowLeft") goBack();
+    else goForward();
+  }
 </script>
+
+<svelte:window onmouseup={onMouseUp} onkeydown={onKeyDown} />
 
 <div class="app ui-metal">
   <Titlebar />

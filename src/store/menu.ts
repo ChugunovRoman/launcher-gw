@@ -1,21 +1,26 @@
 import { writable, derived, get, type Writable } from 'svelte/store';
 
 /**
- * Navigation with a history stack.
+ * Navigation with a browser-like history.
  *
- * - `openSection(view)`  — top-level jump from the sidebar: clears history.
- * - `navigate(view, p)`  — go deeper (version page, addon page, dev tab): pushes history.
- * - `goBack()`           — pops history; falls back to "home".
+ * - `openSection(view)`  — top-level jump from the sidebar;
+ * - `navigate(view, p)`  — go deeper (version page, addon page, dev tab);
+ * - `goBack()` / `goForward()` — walk the history (titlebar arrows, mouse X1/X2, Alt+←/→); back falls back to "home".
  * - `currentView.select(view)` is kept for older call sites and behaves like `navigate`.
  *
+ * Every jump pushes the current page to the back stack and clears the forward stack, as in a browser.
  * Detail views read their parameters from `routeParams`.
  */
 export type RouteParams = Record<string, any>;
 type Entry = { view: string; params: RouteParams };
 
+const HISTORY_MAX = 50;
+
 export const routeParams = writable<RouteParams>({});
-const history = writable<Entry[]>([]);
-export const canGoBack = derived(history, (h) => h.length > 0);
+const backStack = writable<Entry[]>([]);
+const forwardStack = writable<Entry[]>([]);
+export const canGoBack = derived(backStack, (h) => h.length > 0);
+export const canGoForward = derived(forwardStack, (h) => h.length > 0);
 
 /** Direction of the last transition, for the view animation. */
 export const navDirection = writable<'forward' | 'back' | 'section'>('section');
@@ -46,32 +51,48 @@ function go(view: string, params: RouteParams) {
   currentView.set(view);
 }
 
-export function navigate(view: string, params: RouteParams = {}) {
-  const cur = get(currentView);
-  const curParams = get(routeParams);
-  if (cur === view && sameParams(curParams, params)) return;
-  history.update((h) => [...h.slice(-30), { view: cur, params: curParams }]);
-  navDirection.set('forward');
+function current(): Entry {
+  return { view: get(currentView), params: get(routeParams) };
+}
+
+function push(dir: 'forward' | 'section', view: string, params: RouteParams) {
+  const cur = current();
+  if (cur.view === view && sameParams(cur.params, params)) return;
+  backStack.update((h) => [...h.slice(-(HISTORY_MAX - 1)), cur]);
+  forwardStack.set([]);
+  navDirection.set(dir);
   go(view, params);
+}
+
+export function navigate(view: string, params: RouteParams = {}) {
+  push('forward', view, params);
 }
 
 export function openSection(view: string, params: RouteParams = {}) {
-  history.set([]);
-  navDirection.set('section');
-  if (get(currentView) === view && sameParams(get(routeParams), params)) return;
-  go(view, params);
+  push('section', view, params);
 }
 
 export function goBack() {
-  const h = get(history);
+  const h = get(backStack);
   navDirection.set('back');
   if (h.length === 0) {
-    go("home", {});
+    if (get(currentView) !== "home") push('section', "home", {});
     return;
   }
   const last = h[h.length - 1];
-  history.set(h.slice(0, -1));
+  backStack.set(h.slice(0, -1));
+  forwardStack.update((f) => [...f, current()]);
   go(last.view, last.params);
+}
+
+export function goForward() {
+  const f = get(forwardStack);
+  if (f.length === 0) return;
+  const next = f[f.length - 1];
+  forwardStack.set(f.slice(0, -1));
+  backStack.update((h) => [...h.slice(-(HISTORY_MAX - 1)), current()]);
+  navDirection.set('forward');
+  go(next.view, next.params);
 }
 
 /** Replace params of the current view without touching history (e.g. switching tabs inside a page). */

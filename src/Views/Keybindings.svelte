@@ -582,7 +582,15 @@
   let totalConflicts = $derived(groups.reduce((n, g) => n + g.conflicts, 0));
 
   let nav = $derived<NavItem[]>(
-    groups.map((g) => ({ id: g.id, label: g.label, count: g.total, changed: g.changed, problem: g.conflicts > 0, hidden: g.rows.length === 0 })),
+    groups.map((g) => ({
+      id: g.id,
+      label: g.label,
+      count: g.total,
+      changed: g.changed,
+      problem: g.conflicts > 0,
+      problemTone: "warn" as const,
+      hidden: g.rows.length === 0,
+    })),
   );
 
   let profileItems = $derived($profiles.map((p) => ({ value: p.value, label: p.label })));
@@ -670,7 +678,7 @@
     {#if hasProfile}
       {#each groups as g (g.id)}
         {#if g.rows.length > 0}
-          <Section id={g.id} title={g.label} count={g.total} changed={g.changed} problem={g.conflicts > 0} filterable={false} flush>
+          <Section id={g.id} title={g.label} count={g.total} changed={g.changed} problem={g.conflicts > 0} problemTone="warn" filterable={false} flush>
             <div class="kb">
               <div class="kb-head">
                 <span>{$_("app.keys.header.action")}</span>
@@ -694,7 +702,7 @@
                             : k === NO_KEY || !k
                               ? "empty"
                               : r.conflicts.length && (keyUsers.get(k)?.length ?? 0) > 1
-                                ? "conflict"
+                                ? "shared"
                                 : "set"}
                         onclick={() => {
                           if (!readOnly) editingTarget = { action: r.action, index: slot };
@@ -707,7 +715,7 @@
                     {:else if editingTarget?.action === r.action}
                       <span class="dim">{$_("ui.service.kb.editHint")}</span>
                     {:else if r.conflicts.length}
-                      <span class="err">⚠ {$_("ui.service.kb.alsoOn", { values: { list: r.conflicts.map(actionLabel).join(", ") } })}</span>
+                      <span class="shared-note">⚠ {$_("ui.service.kb.alsoOn", { values: { list: r.conflicts.map(actionLabel).join(", ") } })}</span>
                     {/if}
                   </span>
                 </div>
@@ -805,6 +813,11 @@
   }
   .err {
     color: var(--c-red-hi);
+    font-size: var(--fs-sm);
+  }
+  /* A key shared with other actions: the engine allows it, so it is a note, not an error. */
+  .shared-note {
+    color: var(--c-yellow);
     font-size: var(--fs-sm);
   }
   .note,

@@ -2,7 +2,8 @@
   import { _ } from "svelte-i18n";
   import { keyLabel } from "./keys";
 
-  // A key in the binds table. States: empty, set, waiting for input (dashed), conflict (red), read-only.
+  // A key in the binds table. States: empty, set, waiting for input (dashed), conflict (red), shared (yellow: the
+  // key also drives other actions — allowed by the engine, shown for information), read-only.
   let {
     value,
     state = "set",
@@ -11,7 +12,7 @@
   }: {
     /** engine key name (kA, mouse1, ---) */
     value: string;
-    state?: "empty" | "set" | "waiting" | "conflict" | "readonly";
+    state?: "empty" | "set" | "waiting" | "conflict" | "shared" | "readonly";
     title?: string;
     onclick?: () => void;
   } = $props();
@@ -58,6 +59,11 @@
     border-color: var(--c-red);
     color: var(--c-red-hi);
     background: var(--c-red-bg);
+  }
+  .shared {
+    border-color: rgba(224, 179, 65, 0.7);
+    color: var(--c-yellow);
+    background: rgba(224, 179, 65, 0.1);
   }
   .readonly {
     cursor: default;

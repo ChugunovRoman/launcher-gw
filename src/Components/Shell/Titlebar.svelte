@@ -5,7 +5,8 @@
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { saveWindowState, StateFlags } from "@tauri-apps/plugin-window-state";
   import { _, locale } from "svelte-i18n";
-  import { X, Minus, Square, Copy, RefreshCw } from "lucide-svelte";
+  import { X, Minus, Square, Copy, RefreshCw, ArrowLeft, ArrowRight } from "lucide-svelte";
+  import { canGoBack, canGoForward, goBack, goForward } from "../../store/menu";
 
   import { Lang } from "../../consts";
   import {
@@ -81,6 +82,14 @@
   <div class="drag" data-tauri-drag-region role="presentation" ondblclick={toggleMaximize}>
     <img class="logo" src="/static/ui/logo.svg" alt="" data-tauri-drag-region />
     <span class="app" data-tauri-drag-region>GWD Launcher <span class="ver">{version}</span></span>
+    <span class="hist">
+      <button class="hbtn" onclick={goBack} disabled={!$canGoBack} title={$_("ui.titlebar.back")} aria-label={$_("ui.titlebar.back")}>
+        <ArrowLeft size={15} />
+      </button>
+      <button class="hbtn" onclick={goForward} disabled={!$canGoForward} title={$_("ui.titlebar.forward")} aria-label={$_("ui.titlebar.forward")}>
+        <ArrowRight size={15} />
+      </button>
+    </span>
     <span class="sep"></span>
     <span class="srv {server}" data-tauri-drag-region>
       <i class="dot"></i>{$_(`ui.titlebar.server.${server}`)}
@@ -252,6 +261,34 @@
   .wbtn.close:hover {
     background: #b3261e;
     color: #fff;
+  }
+  .hist {
+    display: inline-flex;
+    gap: 2px;
+    flex: none;
+    -webkit-app-region: no-drag;
+  }
+  .hbtn {
+    width: 26px;
+    height: 24px;
+    display: inline-grid;
+    place-items: center;
+    background: none;
+    border: 1px solid transparent;
+    color: var(--c-text-2);
+    cursor: pointer;
+    transition:
+      background var(--t-fast),
+      color var(--t-fast);
+  }
+  .hbtn:hover:not(:disabled) {
+    background: var(--c-hover);
+    border-color: var(--c-line-soft);
+    color: var(--c-amber-hi);
+  }
+  .hbtn:disabled {
+    opacity: 0.3;
+    cursor: default;
   }
   .lang img {
     width: 22px;

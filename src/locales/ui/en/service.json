@@ -96,12 +96,12 @@
         "toOther": "To another mod…",
         "delete": "Delete",
         "readOnly": "The default profile is read-only — create your own with “New”.",
-        "onlyConflicts": "Conflicts only ({count})",
+        "onlyConflicts": "Only shared keys ({count})",
         "pressKey": "Press a key…",
         "editHint": "Esc — cancel, Del — clear",
         "alsoOn": "Also: {list}",
         "nothing": "Nothing found",
-        "noConflicts": "No key conflicts",
+        "noConflicts": "No keys shared by several actions",
         "noProfile": "Control profiles are not loaded yet"
       },
       "fe": {

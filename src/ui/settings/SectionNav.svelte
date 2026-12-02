@@ -2,7 +2,7 @@
   import type { Snippet } from "svelte";
   import type { NavItem } from "./context.svelte";
 
-  // Anchor menu of a SettingsPage: label, counter, "changed" (light square) and "problem" (red square) markers.
+  // Anchor menu of a SettingsPage: label, counter, "changed" (light square) and "problem" (red or yellow square) markers.
   let {
     items,
     active = undefined,
@@ -23,8 +23,8 @@
         <button class:active={active === item.id} onclick={() => onselect(item.id)}>
           <span class="lbl">{item.label}</span>
           {#if item.changed}<span class="mk changed" aria-hidden="true"></span>{/if}
-          {#if item.problem}<span class="mk problem" aria-hidden="true"></span>{/if}
-          {#if item.count !== undefined && item.count !== ""}<span class="cnt" class:bad={item.problem}>{item.count}</span>{/if}
+          {#if item.problem}<span class="mk problem" class:warn={item.problemTone === "warn"} aria-hidden="true"></span>{/if}
+          {#if item.count !== undefined && item.count !== ""}<span class="cnt" class:bad={item.problem && item.problemTone !== "warn"} class:warn={item.problem && item.problemTone === "warn"}>{item.count}</span>{/if}
         </button>
       </li>
     {/each}
@@ -100,6 +100,9 @@
   .mk.problem {
     background: var(--c-red);
   }
+  .mk.problem.warn {
+    background: var(--c-yellow);
+  }
   .cnt {
     flex: none;
     font-size: var(--fs-xs);
@@ -109,6 +112,9 @@
   }
   .cnt.bad {
     color: var(--c-red-hi);
+  }
+  .cnt.warn {
+    color: var(--c-yellow);
   }
   .foot {
     border-top: 1px solid var(--c-line);

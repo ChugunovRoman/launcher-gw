@@ -314,7 +314,8 @@ export function keyProfiles(): ProfileItem[] {
   return [
     { name: "default.ltx", keybinds: { ...BASE_BINDS } },
     { name: "Левша.ltx", keybinds: { ...BASE_BINDS, forward: { key: "kUP" }, back: { key: "kDOWN" }, lstrafe: { key: "kLEFT" }, rstrafe: { key: "kRIGHT" } } },
-    { name: "Strelok.ltx", keybinds: { ...BASE_BINDS, sprint_toggle: { key: "kC" }, use: { key: "kE" }, rlookout: { key: "kG" } } },
+    // Shared keys (several actions on one key, allowed by the engine): P → Q (lean left), use → R (reload).
+    { name: "Strelok.ltx", keybinds: { ...BASE_BINDS, sprint_toggle: { key: "kC" }, use: { key: "kR" }, rlookout: { key: "kG" }, active_jobs: { key: "kQ" } } },
   ] as unknown as ProfileItem[];
 }
 
