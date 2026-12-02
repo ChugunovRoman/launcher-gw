@@ -532,6 +532,10 @@ pub async fn get_local_version_from_config(config: &AppConfig) -> Result<Vec<Ver
     );
 
     let installed_path_str = path.to_string_lossy().to_string();
+    // Removed from the launcher by the player (the files were kept).
+    if config.hidden_version_paths.iter().any(|h| Path::new(h) == path.as_path()) {
+      continue;
+    }
 
     versions.push(Version {
       id: 0,

@@ -260,23 +260,39 @@ pub async fn get_installed_versions(app_config: tauri::State<'_, Arc<Mutex<AppCo
   Ok(versions)
 }
 
-/// Removes an installed version from the launcher. `keepFiles` — only from the launcher: the game folder stays on disk
-/// (a version the player added by hand is his own install), and so does the look he gave it (`local_media`), so adding
-/// the folder again brings it back. Without it the game folder is deleted too.
+/// `dir` lies strictly inside `root` (both resolved on disk; false when either is missing).
+fn is_inside(dir: &Path, root: &Path) -> bool {
+  match (fs::canonicalize(dir), fs::canonicalize(root)) {
+    (Ok(d), Ok(r)) => d != r && d.starts_with(&r),
+    _ => false,
+  }
+}
+
+/// Removes an installed version from the launcher. `keep_files` — only from the launcher: the game folder stays on
+/// disk (a version the player added by hand is his own install), and so does the look he gave it (`local_media`); the
+/// folder goes on `hidden_version_paths`, so the scan of the versions folder does not bring it back. Without it the
+/// game folder is deleted too.
+/// `installed_path` (the folder the view shows) picks the exact entry: a name alone may match another install. A
+/// version without a config entry (found by the scan) is deleted from disk only inside the default versions folder.
 #[tauri::command]
 pub async fn delete_installed_version(
   app: tauri::AppHandle,
   app_config: tauri::State<'_, Arc<Mutex<AppConfig>>>,
   versionName: String,
   keep_files: Option<bool>,
+  installed_path: Option<String>,
 ) -> Result<(), String> {
   let keep_files = keep_files.unwrap_or(false);
-  let (version, resolved_key) = {
+  let installed_path = installed_path.filter(|p| !p.trim().is_empty());
+  let (version, resolved_key, versions_root) = {
     let cfg = app_config.lock().await;
-    // Try by key first, then by name, path, or installed_path for versions
-    // outside installed_versions (main version, scan-found).
-    if let Some(v) = cfg.installed_versions.get(&versionName) {
-      (Some(v.clone()), Some(versionName.clone()))
+    let found = if let Some(ip) = &installed_path {
+      // The exact folder: never another install that only shares the name.
+      let mut found: Vec<_> = cfg.installed_versions.iter().filter(|(_, v)| Path::new(&v.installed_path) == Path::new(ip)).collect();
+      found.sort_by(|a, b| a.0.cmp(b.0));
+      found.first().map(|(k, v)| ((*v).clone(), (*k).clone()))
+    } else if let Some(v) = cfg.installed_versions.get(&versionName) {
+      Some((v.clone(), versionName.clone()))
     } else {
       // HashMap iteration order is arbitrary: with two entries matching the
       // same name/path `.find()` picked a different one on every run. Sort by
@@ -288,31 +304,36 @@ pub async fn delete_installed_version(
         .filter(|(_, v)| v.name == versionName || v.path == versionName || v.installed_path == versionName)
         .collect();
       found.sort_by(|a, b| a.0.cmp(b.0));
-      match found.first() {
-        Some((key, v)) => (Some((*v).clone()), Some((*key).clone())),
-        None => (None, None),
-      }
-    }
+      found.first().map(|(k, v)| ((*v).clone(), (*k).clone()))
+    };
+    let (version, key) = match found {
+      Some((v, k)) => (Some(v), Some(k)),
+      None => (None, None),
+    };
+    (version, key, cfg.default_installed_path.clone())
   };
 
-  // Versions outside `installed_versions` (the main version, scan-found ones)
-  // have no config entry and no known folder — nothing is left to remove, so
-  // report success instead of failing the removal flow in the UI with an error
-  // the user cannot act on.
-  let Some(v) = version else {
-    log::warn!("delete_installed_version: '{}' is not in installed_versions, nothing to remove", versionName);
-
+  // The folder to act on: the config entry's, else the one the view showed (a scan-found version).
+  let folder = version.as_ref().map(|v| v.installed_path.clone()).or_else(|| installed_path.clone());
+  let Some(folder) = folder else {
+    // The main version without a known folder: nothing the launcher may remove.
+    log::warn!("delete_installed_version: '{}' has no known folder, nothing to remove", versionName);
     return Ok(());
   };
 
   if keep_files {
-    log::info!("delete_installed_version: '{}' removed from the launcher only, files kept in {}", v.name, &v.installed_path);
+    log::info!("delete_installed_version: '{}' removed from the launcher only, files kept in {}", versionName, folder);
   } else {
+    // A folder the launcher has no entry for is deleted only inside its own versions folder (never the launcher
+    // folder of the main version or an arbitrary path).
+    if version.is_none() && !is_inside(Path::new(&folder), Path::new(&versions_root)) {
+      return Err(format!("VERSION_NOT_DELETABLE: {}", folder));
+    }
     // Treat "not found" as success — the folder is already gone.
-    match fs::remove_dir_all(Path::new(&v.installed_path)) {
+    match fs::remove_dir_all(Path::new(&folder)) {
       Ok(()) => {}
       Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-        log::info!("delete_installed_version: folder already absent: {}", &v.installed_path);
+        log::info!("delete_installed_version: folder already absent: {}", &folder);
       }
       Err(e) => return Err(e.to_string()),
     }
@@ -323,8 +344,18 @@ pub async fn delete_installed_version(
     if let Some(key) = resolved_key {
       let _ = config_guard.installed_versions.remove(&key);
     }
+    // Kept files are hidden from the scan; a deleted folder needs no entry any more.
+    config_guard.hidden_version_paths.retain(|h| Path::new(h) != Path::new(&folder));
+    if keep_files {
+      config_guard.hidden_version_paths.push(folder.clone());
+    }
     // The stats of a removed version go with it.
-    for k in [&versionName, &v.name, &v.path] {
+    let mut stat_keys = vec![versionName.clone()];
+    if let Some(v) = &version {
+      stat_keys.push(v.name.clone());
+      stat_keys.push(v.path.clone());
+    }
+    for k in &stat_keys {
       config_guard.version_stats.remove(k);
     }
     config_guard.save().map_err(|e| {
@@ -333,8 +364,8 @@ pub async fn delete_installed_version(
     })?;
     emit_version_stats_changed(&app, &config_guard);
   }
-  // The media the player gave the version goes with the files.
-  if !keep_files && let Ok(root) = crate::handlers::media::local_media_root(&app) {
+  // The media the player gave the version goes with the files (the view clears it by the shown name as well).
+  if !keep_files && let Some(v) = &version && let Ok(root) = crate::handlers::media::local_media_root(&app) {
     crate::service::local_media::remove(&root, &v.name);
   }
 
@@ -544,6 +575,8 @@ pub async fn add_installed_version_from_local_path(
     let mut config_guard = app_config.lock().await;
 
     let version_name = version.name.clone();
+    // Added again by hand: the folder is no longer hidden from the launcher.
+    config_guard.hidden_version_paths.retain(|h| Path::new(h) != Path::new(&path));
     config_guard.installed_versions.insert(version.path.clone(), version);
     config_guard.stats_mut(&version_name).installed_at = Some(now_rfc3339());
 
@@ -600,6 +633,8 @@ pub async fn add_installed_version_from_ui(
     let mut config_guard = app_config.lock().await;
 
     let version_name = version.name.clone();
+    // Added again by hand: the folder is no longer hidden from the launcher.
+    config_guard.hidden_version_paths.retain(|h| Path::new(h) != Path::new(&path));
     config_guard.installed_versions.insert(version.path.clone(), version);
     config_guard.stats_mut(&version_name).installed_at = Some(now_rfc3339());
 

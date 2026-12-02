@@ -642,6 +642,10 @@ pub struct AppConfig {
   /// Scale of the launcher UI (the webview zoom: every element and the text), `UI_SCALE_MIN..=UI_SCALE_MAX`.
   #[serde(default = "default_ui_scale", deserialize_with = "de_ui_scale")]
   pub ui_scale: f64,
+  /// Game folders the player removed from the launcher keeping the files: the scan of `default_installed_path` skips
+  /// them, adding the folder by hand again takes it off the list.
+  #[serde(default, deserialize_with = "de_or_default")]
+  pub hidden_version_paths: Vec<String>,
 
   // SKIPED PROPS
   #[serde(skip)]
@@ -703,6 +707,7 @@ impl Default for AppConfig {
       news_seen: Vec::new(),
       run_presets: Vec::new(),
       ui_scale: default_ui_scale(),
+      hidden_version_paths: Vec::new(),
     }
   }
 }

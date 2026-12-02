@@ -217,7 +217,8 @@
         "forget": "Remove from the launcher",
         "forgetHint": "the game files stay in the folder, the version can be added again",
         "delete": "Delete from disk",
-        "deleteHint": "the game folder is deleted for good"
+        "deleteHint": "the game folder is deleted for good",
+        "notDeletable": "The launcher cannot delete this folder: it is outside the versions folder. Remove the version from the launcher and delete the folder by hand."
       }
     }
   }

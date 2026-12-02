@@ -15,6 +15,8 @@
   import { mainVersion, selectedVersion, versions } from "../store/upload";
   import { currentView, routeParams, openSection } from "../store/menu";
   import { loadVersions } from "../lib/versions";
+  import { saveLocalMedia } from "../lib/media";
+  import { hasErrorCode } from "../lib/errorCodes";
 
   let removeError = $state("");
   /** Which action runs (the other button is locked meanwhile). */
@@ -33,7 +35,14 @@
 
     try {
       const version = $removeVersion!;
-      await invoke<void>("delete_installed_version", { versionName: version.path, keepFiles });
+      // The exact folder picks the entry: a name may be shared with another install.
+      await invoke<void>("delete_installed_version", { versionName: version.path, keepFiles, installedPath: version.installed_path ?? null });
+      // The look the player gave the version goes with the files (by the name the view shows it under).
+      if (!keepFiles) {
+        await saveLocalMedia(version.name, { cover: null, banner: null, screenshots: [], description: null, tagline: null }, []).catch((e) =>
+          console.warn("RemoveVersion: local media cleanup failed:", e),
+        );
+      }
 
       removeLocalVersion(version.name);
 
@@ -68,7 +77,7 @@
       if (onItsPage && (keepFiles || !$versions.some((v) => v.name === version.name))) openSection("versions");
       $showDlgRemoveVersion = false;
     } catch (e) {
-      removeError = `${$_("app.dlg.removeVersionFailed")}${e}`;
+      removeError = hasErrorCode(e, "VERSION_NOT_DELETABLE") ? $_("ui.versions.remove.notDeletable") : `${$_("app.dlg.removeVersionFailed")}${e}`;
     } finally {
       $removeVersionInProcess = false;
       running = null;
