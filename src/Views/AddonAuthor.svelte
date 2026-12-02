@@ -18,6 +18,9 @@
 
   import { UiButton, Panel, PageHeader, ProgressBar } from "../ui";
   import { ArrowLeft } from "lucide-svelte";
+  import TokenForm from "../Components/AddonAuthor/TokenForm.svelte";
+  import PlanBox from "../Components/AddonAuthor/PlanBox.svelte";
+  import ReportBox from "../Components/AddonAuthor/ReportBox.svelte";
   import { goBack } from "../store/menu";
   import {
     authorCancel,
@@ -29,7 +32,6 @@
     authorPack,
     authorPlan,
     authorPublish,
-    authorSetToken,
     authorTokenState,
     formatBytes,
     officialRepo,
@@ -122,8 +124,6 @@
   let report = $state<PublishReport | null>(null);
 
   let tokenState = $state<TokenState | null>(null);
-  let tokenInput = $state("");
-  let rememberToken = $state(true);
   let useLauncherToken = $state(false);
 
   let notes = $state("");
@@ -179,7 +179,6 @@
   async function loadTokenState() {
     try {
       tokenState = await authorTokenState();
-      if (!tokenState.encrypted) rememberToken = false;
       if (!tokenState.hasToken && tokenState.launcherToken) useLauncherToken = true;
     } catch (e) {
       showError(e);
@@ -425,34 +424,11 @@
     }
     if (attach) await restoreOperation();
   }
-  async function saveToken() {
-    if (busy || !tokenInput.trim()) return;
-    busy = "token";
+  /** The shared token form set or forgot the token: the access answer was for the old one. */
+  function tokenChanged(kind: "set" | "forget") {
     error = "";
-    try {
-      tokenState = await authorSetToken(tokenInput.trim(), rememberToken);
-      tokenInput = "";
-      useLauncherToken = false;
-      access = null;
-    } catch (e) {
-      showError(e);
-    } finally {
-      busy = "";
-    }
-  }
-
-  async function forgetToken() {
-    if (busy) return;
-    busy = "token";
-    error = "";
-    try {
-      tokenState = await authorSetToken("", false);
-      access = null;
-    } catch (e) {
-      showError(e);
-    } finally {
-      busy = "";
-    }
+    if (kind === "set") useLauncherToken = false;
+    access = null;
   }
 
   /** Before packing: the token sees the repo, may create releases there, and the repo is named as the addon. */
@@ -727,31 +703,12 @@
     <!-- 3. Publishing -->
     <Panel title={$_("app.addonAuthor.publish.title")}>
     <div class="box">
-      <p class="small">
-        {#if tokenState?.hasToken}
-          {$_("app.addonAuthor.token.current", { values: { token: tokenState.masked } })}
-          {tokenState.saved
-            ? $_(tokenState.encrypted ? "app.addonAuthor.token.saved" : "app.addonAuthor.token.savedObfuscated")
-            : $_("app.addonAuthor.token.session")}
-          <button class="ui-link link" onclick={forgetToken}>{$_("app.addonAuthor.token.forget")}</button>
-        {:else}
-          {$_("app.addonAuthor.token.none")}
-          <!-- A saved token that cannot be decrypted (another user, another machine) can still be removed -->
-          {#if tokenState?.saved}<button class="ui-link link" onclick={forgetToken}>{$_("app.addonAuthor.token.forget")}</button>{/if}
+      <TokenForm bind:tokenState disabled={!!busy} onchanged={(_s, kind) => tokenChanged(kind)} onerror={(e) => showError(e)}>
+        {#if tokenState?.launcherToken}
+          <label class="ui-check toggle small"><input type="checkbox" bind:checked={useLauncherToken} onchange={() => { plan = null; access = null; }} disabled={!!busy} /> {$_("app.addonAuthor.token.useLauncher")}</label>
         {/if}
-      </p>
-      <div class="row">
-        <input class="ui-input" type="password" autocomplete="off" bind:value={tokenInput} placeholder={$_("app.addonAuthor.token.placeholder")} />
-        <UiButton size="sm" disabled={!!busy || !tokenInput.trim()} onclick={saveToken}>{$_("app.addonAuthor.token.set")}</UiButton>
-      </div>
-      <label class="ui-check toggle small"
-        ><input type="checkbox" bind:checked={rememberToken} />
-        {$_(tokenState && !tokenState.encrypted ? "app.addonAuthor.token.rememberObfuscated" : "app.addonAuthor.token.remember")}</label
-      >
-      {#if tokenState?.launcherToken}
-        <label class="ui-check toggle small"><input type="checkbox" bind:checked={useLauncherToken} onchange={() => { plan = null; access = null; }} disabled={!!busy} /> {$_("app.addonAuthor.token.useLauncher")}</label>
-      {/if}
-      <p class="muted small">{$_("app.addonAuthor.token.hint")}</p>
+        <p class="muted small">{$_("app.addonAuthor.token.hint")}</p>
+      </TokenForm>
     </div>
 
     <div class="field">
@@ -778,59 +735,13 @@
 
     {#if plan}
       <div class="box">
-        <p>
-          <b>{plan.repo.fullName}</b> · {plan.plan.tag} ·
-          {$_(`app.addonAuthor.release.${plan.plan.release}`)}
-          {#if plan.plan.releaseUrl}<button class="ui-link link" onclick={() => plan && openLink(plan.plan.releaseUrl)}>{$_("app.addonAuthor.publish.openRelease")}</button>{/if}
-        </p>
-        {#if plan.repo.private}<p class="warn small">{$_("app.addonAuthor.access.private")}</p>{/if}
-        {#if plan.plan.release === "published" && plan.plan.releasePrerelease !== null && plan.plan.releasePrerelease !== prerelease}
-          <p class="warn small">
-            {$_(plan.plan.releasePrerelease ? "app.addonAuthor.publish.prereleaseKeptBeta" : "app.addonAuthor.publish.prereleaseKeptStable")}
-          </p>
-        {/if}
-        {#each plan.plan.steps as s}
-          <div class="asset" class:warn={s.action === "conflict"}>
-            <span class="mono">{s.name}</span>
-            <span class="small">{$_(`app.addonAuthor.action.${s.action}`)}</span>
-            <span class="muted small">{$_(`app.addonAuthor.reason.${s.reason}`, { default: s.reason })}</span>
-          </div>
-        {/each}
-        {#if plan.plan.otherAssets.length > 0}
-          <p class="muted small">{$_("app.addonAuthor.publish.otherAssets", { values: { list: plan.plan.otherAssets.join(", ") } })}</p>
-        {/if}
-        {#if plan.plan.upToDate}
-          <p class="ok">{$_("app.addonAuthor.publish.upToDate")}</p>
-        {:else if plan.plan.blocked}
-          <p class="error">{$_(`app.addonAuthor.errors.${plan.plan.blocked}`)}</p>
-        {:else}
-          <p class="small">
-            {$_("app.addonAuthor.publish.uploadSize", { values: { size: formatBytes(plan.plan.uploadBytes) } })}
-            · {plan.plan.willPublish ? $_("app.addonAuthor.publish.willPublish") : $_("app.addonAuthor.publish.staysDraft")}
-          </p>
-        {/if}
+        <PlanBox {plan} {prerelease} onopen={openLink} />
       </div>
     {/if}
 
     {#if report}
       <div class="box">
-        <p class="ok">
-          {report.published
-            ? $_("app.addonAuthor.report.published", { values: { tag: report.tag } })
-            : report.draft
-              ? $_("app.addonAuthor.report.draft", { values: { tag: report.tag } })
-              : $_("app.addonAuthor.report.updated", { values: { tag: report.tag } })}
-          {#if report.releaseUrl}<button class="ui-link link" onclick={() => report && openLink(report.releaseUrl)}>{$_("app.addonAuthor.publish.openRelease")}</button>{/if}
-        </p>
-        {#if report.uploaded.length > 0}<p class="small">{$_("app.addonAuthor.report.uploaded")}: {report.uploaded.join(", ")}</p>{/if}
-        {#if report.replaced.length > 0}<p class="small">{$_("app.addonAuthor.report.replaced")}: {report.replaced.join(", ")}</p>{/if}
-        {#if report.deleted.length > 0}<p class="small">{$_("app.addonAuthor.report.deleted")}: {report.deleted.join(", ")}</p>{/if}
-        {#if report.skipped.length > 0}<p class="muted small">{$_("app.addonAuthor.report.skipped")}: {report.skipped.join(", ")}</p>{/if}
-        <!-- The CI never sees a draft: it checks the release only once it is published -->
-        <p class="muted small">
-          {report.draft ? $_("app.addonAuthor.report.nextDraft") : $_("app.addonAuthor.report.next")}
-          <button class="ui-link link" onclick={hideReport}>{$_("app.addonAuthor.dismiss")}</button>
-        </p>
+        <ReportBox {report} onopen={openLink} ondismiss={hideReport} />
       </div>
     {/if}
     </Panel>
