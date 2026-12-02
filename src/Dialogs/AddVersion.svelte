@@ -6,7 +6,7 @@
   import Modal from "./Base.svelte";
   import { FolderOpen, FileSearch, X } from "lucide-svelte";
   import { UiButton } from "../ui";
-  import { join } from "@tauri-apps/api/path";
+  import { join, dirname } from "@tauri-apps/api/path";
   import { invoke } from "@tauri-apps/api/core";
   import { selectedVersion } from "../store/upload";
   import { warnIfTempPath } from "../lib/main";
@@ -57,10 +57,27 @@
       console.error("handleAdd failed:", e);
     }
   }
+  async function exists(path: string) {
+    return !!path && (await invoke<boolean>("check_file_exists", { path }).catch(() => false));
+  }
+
+  /**
+   * Where a file dialog opens: the folder of the path already in the field (filled from the game folder), else the
+   * game folder itself — the player does not have to look for the game a second time.
+   */
+  async function startDir(current: string): Promise<string | undefined> {
+    if (current) {
+      const dir = await dirname(current).catch(() => "");
+      if (await exists(dir)) return dir;
+    }
+    return (await exists(newVersionPath)) ? newVersionPath : undefined;
+  }
+
   async function choosePathHandler() {
     const selected = await open({
       directory: true,
       multiple: false,
+      defaultPath: (await exists(newVersionPath)) ? newVersionPath : undefined,
     });
     if (!selected) {
       return;
@@ -69,26 +86,21 @@
     newVersionPath = selected;
     // Warn (do not block) when the local version lives in a temp folder.
     await warnIfTempPath(selected);
-    newVersionBinPath = await join(newVersionPath, "bin", "xrEngine.exe");
-    const binFileExists = await invoke("check_file_exists", { path: newVersionBinPath });
-    if (!binFileExists) {
-      newVersionBinPathCheck = true;
-    }
+    // The engine is in <game>\bin; a player who picked the bin folder itself gets it from there.
+    const binExe = await join(newVersionPath, "bin", "xrEngine.exe");
+    const ownExe = await join(newVersionPath, "xrEngine.exe");
+    newVersionBinPath = !(await exists(binExe)) && (await exists(ownExe)) ? ownExe : binExe;
+    newVersionBinPathCheck = !(await exists(newVersionBinPath));
     newVersionFsgamePath = await join(newVersionPath, "fsgame.ltx");
-    const fsgameFileExists = await invoke("check_file_exists", { path: newVersionFsgamePath });
-    if (!fsgameFileExists) {
-      newVersionFsgamePathCheck = true;
-    }
+    newVersionFsgamePathCheck = !(await exists(newVersionFsgamePath));
     newVersionUserltxPath = await join(newVersionPath, "appdata", "user.ltx");
-    const userltxFileExists = await invoke("check_file_exists", { path: newVersionUserltxPath });
-    if (!userltxFileExists) {
-      newVersionUserltxPathCheck = true;
-    }
+    newVersionUserltxPathCheck = !(await exists(newVersionUserltxPath));
   }
   async function chooseExeHandler() {
     const selected = await open({
       directory: false,
       multiple: false,
+      defaultPath: await startDir(newVersionBinPath),
       filters: [
         {
           name: "*.exe",
@@ -107,6 +119,7 @@
     const selected = await open({
       directory: false,
       multiple: false,
+      defaultPath: await startDir(newVersionFsgamePath),
       filters: [
         {
           name: "fsgame.ltx",
@@ -125,6 +138,7 @@
     const selected = await open({
       directory: false,
       multiple: false,
+      defaultPath: await startDir(newVersionUserltxPath),
       filters: [
         {
           name: "user.ltx",
