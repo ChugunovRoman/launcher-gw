@@ -503,6 +503,83 @@ pub struct AddonSource {
   pub name_cache: std::collections::BTreeMap<String, String>,
 }
 
+/// How the addon of the workshop is published (plans/addon_workshop/plan.md D1).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkshopMode {
+  /// No repo yet.
+  #[default]
+  None,
+  /// The official catalog: the request, then the repo the bot creates (`Global-War-Addons/<id>`).
+  Official,
+  /// A repo of the author's own GitHub account, made by the launcher.
+  Own,
+  /// An existing repo the author linked.
+  Existing,
+}
+
+/// One addon of the workshop (plans/addon_workshop/impl.md §1). The folder is the source of truth: the name, the
+/// version and the type are read from its `addon.ltx`, the card from `catalog/`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkshopEntry {
+  /// The folder of the addon.
+  pub path: String,
+  /// The id when the addon was added.
+  pub id: String,
+  #[serde(default, deserialize_with = "de_or_default")]
+  pub mode: WorkshopMode,
+  /// `owner/name` of the repo.
+  #[serde(default)]
+  pub repo: Option<String>,
+  /// The number of the "new addon" request in the index of the official catalog.
+  #[serde(default)]
+  pub issue: Option<u64>,
+  /// The version of the built-in template the service files come from.
+  #[serde(default)]
+  pub template_version: Option<u32>,
+  /// "Own GitHub": `owner/index` of the author's own catalog.
+  #[serde(default)]
+  pub own_index_repo: Option<String>,
+}
+
+/// The workshop of the author ("Мастерская", plans/addon_workshop).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkshopConfig {
+  /// The folder of the addons (new addons are created in it).
+  #[serde(default)]
+  pub root: Option<String>,
+  #[serde(default, deserialize_with = "de_workshop_entries")]
+  pub addons: Vec<WorkshopEntry>,
+}
+
+/// `workshop.addons` entry by entry: one entry this build cannot read (no `path` or `id`, a wrong type) is left out
+/// with an error in the log instead of emptying the whole list (and the next save erasing it).
+fn de_workshop_entries<'de, D>(deserializer: D) -> Result<Vec<WorkshopEntry>, D::Error>
+where
+  D: serde::Deserializer<'de>,
+{
+  let items = match Value::deserialize(deserializer)? {
+    Value::Array(items) => items,
+    Value::Null => return Ok(Vec::new()),
+    other => {
+      log::error!("config: workshop.addons is not a list, dropped: {}", other);
+      return Ok(Vec::new());
+    }
+  };
+  Ok(
+    items
+      .into_iter()
+      .filter_map(|item| match serde_json::from_value::<WorkshopEntry>(item.clone()) {
+        Ok(entry) => Some(entry),
+        Err(e) => {
+          log::error!("config: a workshop entry is not read ({}), dropped: {}", e, item);
+          None
+        }
+      })
+      .collect(),
+  )
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
   /// Legacy field kept only to read old configs; forced to -1 on load.
@@ -646,6 +723,9 @@ pub struct AppConfig {
   /// them, adding the folder by hand again takes it off the list.
   #[serde(default, deserialize_with = "de_or_default")]
   pub hidden_version_paths: Vec<String>,
+  /// The workshop of the author (plans/addon_workshop/impl.md §1): the folder of the addons and the list.
+  #[serde(default, deserialize_with = "de_or_default")]
+  pub workshop: WorkshopConfig,
 
   // SKIPED PROPS
   #[serde(skip)]
@@ -708,6 +788,7 @@ impl Default for AppConfig {
       run_presets: Vec::new(),
       ui_scale: default_ui_scale(),
       hidden_version_paths: Vec::new(),
+      workshop: WorkshopConfig::default(),
     }
   }
 }
@@ -1321,6 +1402,43 @@ mod tests {
     assert_eq!(cfg.installed_versions["GW"].origin, VersionOrigin::Catalog);
     assert_eq!(cfg.installed_versions["Mine"].origin, VersionOrigin::Manual);
     assert!(!cfg.migrate_version_origins(), "second run changes nothing");
+  }
+
+  #[test]
+  fn workshop_of_old_and_hand_edited_configs() {
+    // A config written before the workshop: the default
+    let cfg: AppConfig = serde_json::from_str(r#"{"lang": "ru"}"#).unwrap();
+    assert_eq!(cfg.workshop, WorkshopConfig::default());
+    // Round trip
+    let mut cfg = cfg;
+    cfg.workshop.root = Some("D:/GW Addons".into());
+    cfg.workshop.addons.push(WorkshopEntry {
+      path: "D:/GW Addons/my_addon".into(),
+      id: "my_addon".into(),
+      mode: WorkshopMode::Official,
+      repo: Some("Global-War-Addons/my_addon".into()),
+      issue: Some(12),
+      template_version: Some(1),
+      own_index_repo: None,
+    });
+    let json = serde_json::to_value(&cfg).unwrap();
+    assert_eq!(json["workshop"]["addons"][0]["mode"], "official");
+    let back: AppConfig = serde_json::from_value(json).unwrap();
+    assert_eq!(back.workshop, cfg.workshop);
+    // An entry written with only path and id; a mode of a newer build reads as none
+    let cfg: AppConfig =
+      serde_json::from_str(r#"{"workshop": {"root": null, "addons": [{"path": "x", "id": "a", "mode": "future"}]}}"#).unwrap();
+    assert_eq!(cfg.workshop.addons[0].mode, WorkshopMode::None);
+    assert_eq!(cfg.workshop.addons[0].repo, None);
+    // One broken entry does not empty the list
+    let cfg: AppConfig =
+      serde_json::from_str(r#"{"workshop": {"addons": [{"id": "no_path"}, {"path": "y", "id": "b"}, 7]}}"#).unwrap();
+    assert_eq!(cfg.workshop.addons.len(), 1);
+    assert_eq!(cfg.workshop.addons[0].id, "b");
+    // A broken workshop does not reset the config
+    let cfg: AppConfig = serde_json::from_str(r#"{"lang": "en", "workshop": 5}"#).unwrap();
+    assert_eq!(cfg.lang, "en");
+    assert_eq!(cfg.workshop, WorkshopConfig::default());
   }
 
   #[test]

@@ -447,7 +447,14 @@ fn saved_token(app: &tauri::AppHandle) -> Option<String> {
   }
 }
 
-fn author_token(app: &tauri::AppHandle) -> Option<String> {
+/// The folder of the packing or publication now running (the workshop neither deletes nor moves it meanwhile).
+pub(crate) fn running_folder() -> Option<String> {
+  let slot = OPERATION.lock().ok()?;
+  slot.current.as_ref().filter(|c| c.running).map(|c| c.folder.clone())
+}
+
+/// The GitHub token of the author (this session, else the saved one). The workshop pushes the card with it.
+pub(crate) fn author_token(app: &tauri::AppHandle) -> Option<String> {
   let session = crate::utils::locks::lock(&SESSION_TOKEN).clone();
   session.or_else(|| {
     let saved = saved_token(app);

@@ -34,5 +34,9 @@ pub mod startup_state;
 pub mod unpack;
 pub mod updater;
 pub mod wake_detector;
+pub mod workshop;
+pub mod workshop_git;
+pub mod workshop_github;
+pub mod workshop_template;
 #[cfg(test)]
 mod testvectors_tests;

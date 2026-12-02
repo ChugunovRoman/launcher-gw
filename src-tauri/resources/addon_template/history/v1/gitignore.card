@@ -1,0 +1,13 @@
+# The repo of the addon keeps only its card (the launcher's workshop, plan D2): addon.ltx, catalog/, README*,
+# LICENSE*, .github/. The files of the addon (gamedata/, slots, merge/) stay local: the launcher packs them into
+# the release.
+/*
+!/addon.ltx
+!/catalog/
+!/README*
+!/LICENSE*
+!/.github/
+!/.gitignore
+!/.gitattributes
+*.zip
+__pycache__/
