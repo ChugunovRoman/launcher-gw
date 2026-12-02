@@ -263,6 +263,9 @@ impl ApiProvider for Github {
   async fn repo_file_exists(&self, repo_id: &str, file_path: &str, branch: &str) -> Result<bool> {
     __repo_file_exists(self, repo_id, file_path, branch).await
   }
+  async fn read_repo_file(&self, repo_id: &str, file_path: &str, branch: &str) -> Result<Option<Vec<u8>>> {
+    __read_repo_file(self, repo_id, file_path, branch).await
+  }
   async fn upload_release_file(
     &self,
     url: &str,

@@ -239,7 +239,24 @@
   async function handleSave() {
     if (saving) return;
     const f = form;
-    const runParams: RunParams = {
+    const runParams = toRunParams(f);
+    const written = { ...f };
+    saving = true;
+    try {
+      const status = await invoke<RunParamsApplyStatus>("update_run_params", { runParams });
+      const text = applyStatusText(status);
+      initial = written;
+      saveStatus = text ? { tone: "warn", text } : { tone: "ok", text: $_("ui.service.save.savedAt", { values: { time: new Date().toLocaleTimeString() } }) };
+    } catch (e) {
+      console.error("update_run_params failed:", e);
+      saveStatus = { tone: "error", text: $_("app.runParams.apply.error") };
+    } finally {
+      saving = false;
+    }
+  }
+
+  function toRunParams(f: Form): RunParams {
+    return {
       cmd_params: f.launchArgs,
       check_spawner: f.useSpawner,
       check_wait_press_any_key: f.waitForKeypress,
@@ -270,18 +287,90 @@
       alife_switch_distance: f.switchDistance,
       alife_overrides_initialized: true,
     };
-    const written = { ...f };
-    saving = true;
+  }
+
+  function formFromRunParams(rp: RunParams, vidModes: string[]): Form {
+    return {
+      ...defaults(),
+      launchArgs: rp.cmd_params,
+      useSpawner: rp.check_spawner,
+      waitForKeypress: rp.check_wait_press_any_key,
+      noPrefetch: rp.check_without_cache,
+      vsyncEnabled: rp.check_vsync,
+      // An unknown saved value (hand-edited config) would leave the select
+      // blank — fall back to the default so the next save writes a valid one.
+      selectedFpsLimit: FPS_LIMIT_OPTIONS.includes(rp.rs_fps_limit) ? rp.rs_fps_limit : FPS_LIMIT_DEFAULT,
+      noStaging: rp.check_no_staging,
+      windowedMode: rp.windowed_mode,
+      uiDebug: rp.ui_debug,
+      checks: rp.checks,
+      debugSpawn: rp.debug_spawn,
+      // An empty/unknown saved value left the select blank, and saving then
+      // wrote an empty vid_mode — default to the best mode (list is sorted best-first).
+      selectedResolution: vidModes.includes(rp.vid_mode) ? rp.vid_mode : (vidModes[0] ?? rp.vid_mode),
+      selectedLang: langMap.getValue(rp.lang as LangType)!,
+      selectedRenderer: renderersMap.getValue(rp.render as RenderType)!,
+      fov: rp.fov,
+      hudFov: Math.round(rp.hud_fov * 100),
+      godMode: rp.god_mode,
+      unlimitedAmmo: rp.unlimited_ammo,
+      showFps: rp.show_fps,
+      showIds: rp.show_ids,
+      fontLegacy: rp.font_legacy,
+      selectedScope: scopesMap.getValue(rp.scope_type as ScopeType)!,
+      selectedPresetId: rp.selected_preset_id || "",
+      applyPresetOnLaunch: rp.apply_preset_on_launch,
+      objectsPerUpdate: num(rp.alife_objects_per_update, "objects_per_update"),
+      positionUpdateIntervalMs: num(rp.alife_position_update_interval_ms, "position_update_interval_ms"),
+      processTime: num(rp.alife_process_time, "process_time"),
+      switchDistance: num(rp.alife_switch_distance, "switch_distance"),
+    };
+  }
+
+  // ---- Preview of the command line (stage 9 A13): the engine arguments of the form as it is now ----
+  let previewArgs = $state<string[]>([]);
+  $effect(() => {
+    const params = toRunParams(form);
+    const t = setTimeout(() => {
+      invoke<string[]>("preview_run_params", { params })
+        .then((a) => (previewArgs = a))
+        .catch((e) => console.error("preview_run_params:", e));
+    }, 150);
+    return () => clearTimeout(t);
+  });
+
+  // ---- The player's own presets (stage 9 A13): named copies of every run param ----
+  type MyPreset = { name: string; params: RunParams };
+  let myPresets = $state<MyPreset[]>([]);
+  let presetName = $state("");
+  let mineError = $state("");
+  let confirmDeleteMine = $state<string | null>(null);
+  $effect(() => {
+    if ($configReady) {
+      invoke<MyPreset[]>("get_run_presets")
+        .then((list) => (myPresets = list))
+        .catch((e) => console.error("get_run_presets:", e));
+    }
+  });
+  function applyMyPreset(p: MyPreset) {
+    // Fills the form; nothing is written until "Save" (the usual dirty state shows the difference).
+    form = formFromRunParams(p.params, resolutions);
+    presetName = p.name;
+  }
+  async function saveMyPreset() {
+    mineError = "";
     try {
-      const status = await invoke<RunParamsApplyStatus>("update_run_params", { runParams });
-      const text = applyStatusText(status);
-      initial = written;
-      saveStatus = text ? { tone: "warn", text } : { tone: "ok", text: $_("ui.service.save.savedAt", { values: { time: new Date().toLocaleTimeString() } }) };
+      myPresets = await invoke<MyPreset[]>("save_run_preset", { name: presetName, params: toRunParams(form) });
     } catch (e) {
-      console.error("update_run_params failed:", e);
-      saveStatus = { tone: "error", text: $_("app.runParams.apply.error") };
-    } finally {
-      saving = false;
+      mineError = String(e).includes("RUN_PRESET_BAD_NAME") ? $_("ui.service.rp.mineBadName") : String(e);
+    }
+  }
+  async function deleteMyPreset(name: string) {
+    confirmDeleteMine = null;
+    try {
+      myPresets = await invoke<MyPreset[]>("delete_run_preset", { name });
+    } catch (e) {
+      mineError = String(e);
     }
   }
 
@@ -291,41 +380,7 @@
         presets = loadedPresets;
         resolutions = config.vid_modes;
         const rp = config.run_params;
-        const next: Form = {
-          ...defaults(),
-          launchArgs: rp.cmd_params,
-          useSpawner: rp.check_spawner,
-          waitForKeypress: rp.check_wait_press_any_key,
-          noPrefetch: rp.check_without_cache,
-          vsyncEnabled: rp.check_vsync,
-          // An unknown saved value (hand-edited config) would leave the select
-          // blank — fall back to the default so the next save writes a valid one.
-          selectedFpsLimit: FPS_LIMIT_OPTIONS.includes(rp.rs_fps_limit) ? rp.rs_fps_limit : FPS_LIMIT_DEFAULT,
-          noStaging: rp.check_no_staging,
-          windowedMode: rp.windowed_mode,
-          uiDebug: rp.ui_debug,
-          checks: rp.checks,
-          debugSpawn: rp.debug_spawn,
-          // An empty/unknown saved value left the select blank, and saving then
-          // wrote an empty vid_mode — default to the best mode (list is sorted best-first).
-          selectedResolution: config.vid_modes.includes(rp.vid_mode) ? rp.vid_mode : (config.vid_modes[0] ?? rp.vid_mode),
-          selectedLang: langMap.getValue(rp.lang as LangType)!,
-          selectedRenderer: renderersMap.getValue(rp.render as RenderType)!,
-          fov: rp.fov,
-          hudFov: Math.round(rp.hud_fov * 100),
-          godMode: rp.god_mode,
-          unlimitedAmmo: rp.unlimited_ammo,
-          showFps: rp.show_fps,
-          showIds: rp.show_ids,
-          fontLegacy: rp.font_legacy,
-          selectedScope: scopesMap.getValue(rp.scope_type as ScopeType)!,
-          selectedPresetId: rp.selected_preset_id || "",
-          applyPresetOnLaunch: rp.apply_preset_on_launch,
-          objectsPerUpdate: num(rp.alife_objects_per_update, "objects_per_update"),
-          positionUpdateIntervalMs: num(rp.alife_position_update_interval_ms, "position_update_interval_ms"),
-          processTime: num(rp.alife_process_time, "process_time"),
-          switchDistance: num(rp.alife_switch_distance, "switch_distance"),
-        };
+        const next: Form = formFromRunParams(rp, config.vid_modes);
         form = next;
         // Migration: a config saved before the overrides existed keeps the
         // preset's values in the controls until the first explicit save, so
@@ -371,7 +426,7 @@
     },
   ]);
 
-  const SECTIONS = ["args", "screen", "lang", "camera", "loading", "debug", "cheats", "alife"] as const;
+  const SECTIONS = ["mine", "args", "screen", "lang", "camera", "loading", "debug", "cheats", "alife"] as const;
   const sectionTitle = (s: string) => $_(`ui.service.rp.s.${s}`);
   let nav = $derived<NavItem[]>(
     SECTIONS.map((s) => ({
@@ -452,6 +507,31 @@
     <Callout tone="warn" text={$_("app.runParams.apply.noVersion")} />
   {/if}
 
+  <Section id="mine" title={sectionTitle("mine")} hint={$_("ui.service.rp.mineHint")} count={myPresets.length} filterable={false}>
+    <div class="mine">
+      {#each myPresets as p (p.name)}
+        <div class="mine-row">
+          <span class="mine-name">{p.name}</span>
+          {#if confirmDeleteMine === p.name}
+            <span class="dim">{$_("ui.service.rp.mineDeleteConfirm")}</span>
+            <UiButton size="sm" variant="outline-danger" onclick={() => deleteMyPreset(p.name)}>{$_("app.dlg.yes")}</UiButton>
+            <UiButton size="sm" variant="ghost" onclick={() => (confirmDeleteMine = null)}>{$_("app.dlg.no")}</UiButton>
+          {:else}
+            <UiButton size="sm" onclick={() => applyMyPreset(p)}>{$_("ui.service.rp.mineApply")}</UiButton>
+            <UiButton size="sm" variant="ghost" onclick={() => (confirmDeleteMine = p.name)}>{$_("ui.service.rp.mineDelete")}</UiButton>
+          {/if}
+        </div>
+      {:else}
+        <span class="dim">{$_("ui.service.rp.mineEmpty")}</span>
+      {/each}
+      <div class="mine-save">
+        <input type="text" class="ui-input" maxlength="60" bind:value={presetName} placeholder={$_("ui.service.rp.mineName")} />
+        <UiButton disabled={!presetName.trim()} onclick={saveMyPreset}>{$_("ui.service.rp.mineSave")}</UiButton>
+      </div>
+      {#if mineError}<span class="err">{mineError}</span>{/if}
+    </div>
+  </Section>
+
   <Section id="args" title={sectionTitle("args")} hint={$_("ui.service.rp.argsHint")} changed={sectionChanged("args")}>
     <FieldRow label={FIELDS.launchArgs.label()} keywords="cmd_params" changed={isChanged("launchArgs")} initial={was("launchArgs")} layout="stack">
       <div class="args">
@@ -459,6 +539,10 @@
         <UiButton size="md" icon={Eraser} disabled={!form.launchArgs} onclick={() => (form.launchArgs = "")}>{$_("app.btn.clear")}</UiButton>
       </div>
     </FieldRow>
+    <div class="preview" title={$_("ui.service.rp.previewHint")}>
+      <span class="dim">{$_("ui.service.rp.preview")}</span>
+      <code class="ui-mono">{previewArgs.length ? previewArgs.join(" ") : "—"}</code>
+    </div>
   </Section>
 
   <Section id="screen" title={sectionTitle("screen")} count={sectionKeys("screen").length} changed={sectionChanged("screen")}>
@@ -646,5 +730,51 @@
   .dim {
     margin: 0;
     color: var(--c-text-3);
+  }
+  .mine {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 6px 0;
+  }
+  .mine-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 0;
+    border-bottom: 1px solid var(--c-line-soft);
+  }
+  .mine-name {
+    flex: 1;
+    min-width: 0;
+    color: var(--c-text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .mine-save {
+    display: flex;
+    gap: 8px;
+    margin-top: 4px;
+  }
+  .mine-save .ui-input {
+    flex: 1;
+    max-width: 320px;
+  }
+  .preview {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    padding: 6px 0 10px;
+    font-size: var(--fs-sm);
+    min-width: 0;
+  }
+  .preview code {
+    color: var(--c-amber-hi);
+    overflow-wrap: anywhere;
+  }
+  .err {
+    color: var(--c-red-hi);
+    font-size: var(--fs-sm);
   }
 </style>

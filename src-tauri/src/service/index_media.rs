@@ -379,10 +379,17 @@ pub struct PublishResult {
   pub error: Option<String>,
   /// Images uploaded by this call (already present ones are skipped).
   pub uploaded: u32,
+  /// `updated_at` written into the published files (the base of the next publish), empty when nothing was written.
+  pub updated_at: String,
+  /// The JSON files written by this call (`media.json`, `news.json`) — also when a later step failed, so a retry
+  /// knows which base moved.
+  pub written: Vec<String>,
 }
 
 pub const ERR_MEDIA_CONFLICT: &str = "MEDIA_CONFLICT";
 pub const ERR_MEDIA_INVALID: &str = "MEDIA_INVALID";
+/// A mirror provider not written because the current one refused the publish.
+pub const ERR_MEDIA_SKIPPED: &str = "MEDIA_SKIPPED";
 
 /// The repo id of the release index for the Files / Contents API of a provider.
 pub fn index_repo_id(provider_id: &str) -> Result<String> {
@@ -428,6 +435,20 @@ pub fn validate(media: Option<&MediaFile>, news: Option<&NewsFile>, images: &[Ne
   Ok(())
 }
 
+/// A file of the index repo read through the provider API (not the raw CDN, which may serve a copy minutes old):
+/// the editors and the conflict check need what is in the repo now. A missing file is the default (nothing yet).
+pub async fn load_live<T: serde::de::DeserializeOwned + Default>(
+  api: &(dyn crate::providers::ApiProvider::ApiProvider + Send + Sync),
+  file: &str,
+) -> Result<T> {
+  let repo = index_repo_id(api.id())?;
+  match api.read_repo_file(&repo, file, crate::consts::DEFAULT_BRANCH).await? {
+    Some(bytes) if bytes.len() as u64 > MAX_JSON_BYTES => bail!("{} of '{}' is larger than {} bytes", file, api.id(), MAX_JSON_BYTES),
+    Some(bytes) => serde_json::from_slice(&bytes).with_context(|| format!("{} of '{}' is not valid", file, api.id())),
+    None => Ok(T::default()),
+  }
+}
+
 /// Publish to one provider: new images (skipping those already in the repo), then the changed JSON files.
 /// `base` — `updated_at` of `media.json` / `news.json` as the editor loaded them from this provider: a file changed
 /// in the repo since then is refused with [`ERR_MEDIA_CONFLICT`]. `None` for a mirror provider (no check).
@@ -437,6 +458,7 @@ pub async fn publish_to(
   news: Option<&NewsFile>,
   images: &[(String, Vec<u8>)],
   base: Option<(&str, &str)>,
+  written: &mut Vec<String>,
 ) -> Result<u32> {
   let provider = api.id();
   let repo = index_repo_id(provider)?;
@@ -444,13 +466,13 @@ pub async fn publish_to(
 
   // Conflict check against the live files (always revalidated).
   if let (Some(_), Some((base_media_updated_at, _))) = (media, base) {
-    let live = load_media(provider, true).await;
+    let live: MediaFile = load_live(api, MEDIA_FILE).await?;
     if live.updated_at != base_media_updated_at {
       bail!("{}: {} was changed in the repo ({} != {})", ERR_MEDIA_CONFLICT, MEDIA_FILE, live.updated_at, base_media_updated_at);
     }
   }
   if let (Some(_), Some((_, base_news_updated_at))) = (news, base) {
-    let live = load_news(provider, true).await;
+    let live: NewsFile = load_live(api, NEWS_FILE).await?;
     if live.updated_at != base_news_updated_at {
       bail!("{}: {} was changed in the repo ({} != {})", ERR_MEDIA_CONFLICT, NEWS_FILE, live.updated_at, base_news_updated_at);
     }
@@ -471,6 +493,7 @@ pub async fn publish_to(
   ] {
     let Some(json) = json else { continue };
     api.add_file_to_repo(&repo, file, &json, &format!("Update {}", file), branch).await?;
+    written.push(file.to_string());
     // The launcher that published sees its own change at once (like the index publisher).
     if let Ok(url) = index_repo_file_url(provider, file) {
       let _ = http_cache::store(&url, json.as_bytes()).await;

@@ -299,6 +299,17 @@ pub async fn __repo_file_exists(s: &Gitlab, repo_id: &str, file_path: &str, bran
   }
 }
 
+/// A file of a repo through the Files API (`/raw`): consistent right after a write.
+pub async fn __read_repo_file(s: &Gitlab, repo_id: &str, file_path: &str, branch: &str) -> Result<Option<Vec<u8>>> {
+  let url = format!("{}/projects/{}/repository/files/{}/raw?ref={}", s.host, repo_id, encode_file_path(file_path), branch);
+  let resp = s.get(&url).send().await.context("Failed to send request to Gitlab (__read_repo_file)")?;
+  match resp.status() {
+    st if st.is_success() => Ok(Some(resp.bytes().await.context("__read_repo_file: body")?.to_vec())),
+    reqwest::StatusCode::NOT_FOUND => Ok(None),
+    st => bail!("__read_repo_file, Gitlab API error {} url: {}", st, url),
+  }
+}
+
 /// A repo path for the Files API: `/` and the characters a URL path cannot hold are percent-encoded.
 fn encode_file_path(path: &str) -> String {
   path

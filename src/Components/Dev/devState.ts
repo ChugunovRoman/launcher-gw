@@ -5,8 +5,8 @@ import { patchUploads } from "../../store/patchUpload";
 // Shared state of the development hub (concept DV-D1): what the hub submenu shows
 // for pages that are not mounted right now.
 
-export type DevTab = "releases" | "pack" | "unpack" | "tokens";
-export const DEV_TABS: DevTab[] = ["releases", "pack", "unpack", "tokens"];
+export type DevTab = "releases" | "pack" | "unpack" | "tokens" | "media" | "news";
+export const DEV_TABS: DevTab[] = ["releases", "pack", "unpack", "tokens", "media", "news"];
 
 /** Last open tab of the hub (remembered for the session). */
 export const lastDevTab = writable<DevTab>("releases");

@@ -118,8 +118,8 @@ fn install_progress_with_error(
 
 /// Download one asset with retries and manifest verification
 /// (size + sha256 when present). Returns the actual file size.
-/// Resume is out of scope here: every attempt starts from 0.
-/// Also used by the engine download commands (handlers/engine.rs).
+/// Resumes (stage 9 A12): a paused or interrupted install leaves its files in `.patches/<patch>`, so a complete file is
+/// only verified and a partial one continues from its length (the provider stream is checked to line up with it).
 pub(crate) async fn download_patch_asset_verified(
   app: &tauri::AppHandle,
   service_files: &Arc<ServiceFiles>,
@@ -144,8 +144,20 @@ pub(crate) async fn download_patch_asset_verified(
       }
     }
 
+    let seek = match resume_point(file_path, total_size, expected_sha256, asset_link).await {
+      ResumePoint::Done => {
+        install_log(app, format!("'{}' is already downloaded — verified, skipping", asset_name));
+        return Ok(());
+      }
+      ResumePoint::From(offset) => {
+        install_log(app, format!("Resuming '{}' from byte {}", asset_name, offset));
+        Some(offset)
+      }
+      ResumePoint::Fresh => None,
+    };
+
     match service_files
-      .download_blob_to_file(api_client, version_name, asset_link, &total_size, file_path, &None, cancel_tx.subscribe())
+      .download_blob_to_file(api_client, version_name, asset_link, &total_size, file_path, &seek, cancel_tx.subscribe())
       .await
     {
       Err(e) => {
@@ -211,6 +223,154 @@ pub(crate) async fn download_patch_asset_verified(
       }
     }
   }
+}
+
+#[derive(Debug, PartialEq)]
+enum ResumePoint {
+  /// The whole file is on disk and verified.
+  Done,
+  /// Continue from this byte.
+  From(u64),
+  /// Download from byte 0 (nothing usable on disk).
+  Fresh,
+}
+
+/// Where the download of `file_path` continues (stage 9 A12).
+///
+/// - A `<file>.asset` marker binds the bytes on disk to this asset (its sha256, else its size and link): a leftover
+///   of another build of the patch (re-uploaded under the same tag) is dropped instead of being glued to new bytes.
+/// - The offset comes from the `.part` sidecar of [`ServiceFiles::download_blob_to_file`] — the bytes known to be on
+///   disk; the file is cut to it (a kill can leave a longer tail of zeros). No sidecar — no resume.
+/// - A full-size file is done only when it verifies and no `.part` says otherwise.
+async fn resume_point(file_path: &Path, total_size: u64, expected_sha256: Option<&str>, asset_link: &str) -> ResumePoint {
+  let path = file_path.to_string_lossy().to_string();
+  let part_path = format!("{}.part", path);
+  let marker_path = format!("{}.asset", path);
+  let identity = match expected_sha256 {
+    Some(sha) => format!("sha256={}", sha.to_ascii_lowercase()),
+    None => format!("size={};url={}", total_size, asset_link),
+  };
+  let drop_all = || {
+    let _ = std::fs::remove_file(file_path);
+    let _ = std::fs::remove_file(&part_path);
+  };
+
+  let len = tokio::fs::metadata(file_path).await.map(|m| m.len()).unwrap_or(0);
+  let same_asset = std::fs::read_to_string(&marker_path).map(|m| m == identity).unwrap_or(false);
+  let part: Option<u64> = std::fs::read_to_string(&part_path).ok().and_then(|t| t.trim().parse().ok());
+
+  let point = if len == 0 || !same_asset || total_size == 0 {
+    if len > 0 {
+      drop_all();
+    }
+    ResumePoint::Fresh
+  } else if len < total_size {
+    match part {
+      Some(p) if p > 0 && p <= len => {
+        if p < len {
+          let cut = std::fs::OpenOptions::new().write(true).open(file_path).and_then(|f| f.set_len(p));
+          if cut.is_err() {
+            drop_all();
+            return ResumePoint::Fresh;
+          }
+        }
+        ResumePoint::From(p)
+      }
+      _ => {
+        drop_all();
+        ResumePoint::Fresh
+      }
+    }
+  } else if len == total_size && part.is_none_or(|p| p == total_size) {
+    use crate::service::download_worker::{VerifyResult, verify_downloaded_file};
+    if matches!(verify_downloaded_file(file_path, total_size, expected_sha256).await, Ok(VerifyResult::Ok) | Ok(VerifyResult::Skipped)) {
+      return ResumePoint::Done;
+    }
+    drop_all();
+    ResumePoint::Fresh
+  } else {
+    drop_all();
+    ResumePoint::Fresh
+  };
+  // The bytes that will be written now belong to this asset.
+  let _ = std::fs::write(&marker_path, &identity);
+  point
+}
+
+/// A patch download left on disk by a paused or failed install (stage 9 A12).
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct PatchPartial {
+  pub patch: String,
+  /// Bytes already on disk.
+  pub bytes: u64,
+}
+
+fn installed_path_of(cfg: &AppConfig, version_name: &str) -> Option<String> {
+  cfg.installed_versions.values().find(|v| v.name == version_name).map(|v| v.installed_path.clone())
+}
+
+/// Patch downloads of a version that can be resumed: non-empty `.patches/<patch>` folders.
+#[tauri::command]
+#[allow(non_snake_case)]
+pub async fn get_patch_partials(app_config: tauri::State<'_, Arc<Mutex<AppConfig>>>, versionName: String) -> Result<Vec<PatchPartial>, String> {
+  let Some(installed) = installed_path_of(&*app_config.lock().await, &versionName) else {
+    return Ok(vec![]);
+  };
+  let root = Path::new(&installed).join(".patches");
+  let Ok(dirs) = std::fs::read_dir(&root) else { return Ok(vec![]) };
+  let mut out = Vec::new();
+  for dir in dirs.flatten().filter(|d| d.path().is_dir()) {
+    let bytes: u64 = walkdir::WalkDir::new(dir.path())
+      .into_iter()
+      .flatten()
+      .filter(|f| f.file_type().is_file())
+      .filter_map(|f| f.metadata().ok().map(|m| m.len()))
+      .sum();
+    if bytes > 0 {
+      out.push(PatchPartial { patch: dir.file_name().to_string_lossy().to_string(), bytes });
+    }
+  }
+  out.sort_by(|a, b| a.patch.cmp(&b.patch));
+  Ok(out)
+}
+
+/// Drop the downloaded files of a paused patch install (refused while an install of the version runs).
+#[tauri::command]
+#[allow(non_snake_case)]
+pub async fn discard_patch_download(
+  cancel_map: tauri::State<'_, UploadCancelMap>,
+  app_config: tauri::State<'_, Arc<Mutex<AppConfig>>>,
+  versionName: String,
+  patchName: String,
+) -> Result<(), String> {
+  crate::utils::patch_markers::assert_safe_patch_name(&patchName).map_err(|e| e.to_string())?;
+  if patchName.starts_with('.') {
+    return Err(format!("invalid patch name '{}'", patchName));
+  }
+  // Hold the install key of the version while deleting: an install cannot start on files being removed.
+  let key = format!("patch-install:{}", &versionName);
+  {
+    let mut map = crate::utils::locks::lock(&cancel_map);
+    if map.contains_key(&key) {
+      return Err("PATCH_INSTALL_ALREADY_RUNNING".to_string());
+    }
+    let (tx, _) = broadcast::channel::<()>(1);
+    map.insert(key.clone(), tx);
+  }
+  scopeguard::defer! { crate::utils::locks::lock(&cancel_map).remove(&key); };
+
+  let Some(installed) = installed_path_of(&*app_config.lock().await, &versionName) else {
+    return Ok(());
+  };
+  let root = Path::new(&installed).join(".patches");
+  let dir = root.join(&patchName);
+  if dir.parent() != Some(root.as_path()) {
+    return Err(format!("invalid patch name '{}'", patchName));
+  }
+  if dir.exists() {
+    std::fs::remove_dir_all(&dir).map_err(|e| format!("{}: {}", dir.display(), e))?;
+  }
+  Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -1015,4 +1175,98 @@ pub async fn cancel_install_patch(
     let _ = tx.send(());
   }
   Ok(())
+}
+
+#[cfg(test)]
+mod resume_tests {
+  use super::*;
+
+  const LINK: &str = "https://example/data.zip";
+
+  fn tmp(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("gw_patch_resume_{}_{}", std::process::id(), name));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.join("data.zip")
+  }
+  fn side(f: &Path, ext: &str) -> String {
+    format!("{}.{}", f.to_string_lossy(), ext)
+  }
+  fn marker(f: &Path, identity: &str) {
+    std::fs::write(side(f, "asset"), identity).unwrap();
+  }
+
+  #[tokio::test]
+  async fn a_partial_file_resumes_from_its_part_sidecar() {
+    let f = tmp("partial");
+    std::fs::write(&f, vec![1u8; 40]).unwrap();
+    std::fs::write(side(&f, "part"), "40").unwrap();
+    marker(&f, &format!("size=100;url={}", LINK));
+    assert_eq!(resume_point(&f, 100, None, LINK).await, ResumePoint::From(40));
+  }
+
+  #[tokio::test]
+  async fn a_tail_beyond_the_sidecar_is_cut() {
+    let f = tmp("tail");
+    std::fs::write(&f, vec![1u8; 40]).unwrap();
+    std::fs::write(side(&f, "part"), "30").unwrap();
+    marker(&f, &format!("size=100;url={}", LINK));
+    assert_eq!(resume_point(&f, 100, None, LINK).await, ResumePoint::From(30));
+    assert_eq!(std::fs::metadata(&f).unwrap().len(), 30);
+  }
+
+  #[tokio::test]
+  async fn no_sidecar_or_another_asset_starts_fresh() {
+    let f = tmp("nopart");
+    std::fs::write(&f, vec![1u8; 40]).unwrap();
+    marker(&f, &format!("size=100;url={}", LINK));
+    assert_eq!(resume_point(&f, 100, None, LINK).await, ResumePoint::Fresh);
+    assert!(!f.exists());
+
+    std::fs::write(&f, vec![1u8; 40]).unwrap();
+    std::fs::write(side(&f, "part"), "40").unwrap();
+    marker(&f, "sha256=00");
+    assert_eq!(resume_point(&f, 100, Some("ab"), LINK).await, ResumePoint::Fresh, "another build of the asset");
+    assert!(!f.exists());
+    assert_eq!(std::fs::read_to_string(side(&f, "asset")).unwrap(), "sha256=ab", "the marker follows the new download");
+  }
+
+  #[tokio::test]
+  async fn nothing_on_disk_starts_fresh() {
+    let f = tmp("none");
+    assert_eq!(resume_point(&f, 100, None, LINK).await, ResumePoint::Fresh);
+  }
+
+  #[tokio::test]
+  async fn a_complete_verified_file_is_done() {
+    let f = tmp("done");
+    std::fs::write(&f, b"hello").unwrap();
+    // sha256("hello")
+    let sha = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+    marker(&f, &format!("sha256={}", sha));
+    assert_eq!(resume_point(&f, 5, Some(sha), LINK).await, ResumePoint::Done);
+    assert!(f.exists());
+  }
+
+  #[tokio::test]
+  async fn a_full_size_file_with_a_wrong_hash_is_dropped() {
+    let f = tmp("badhash");
+    std::fs::write(&f, b"hello").unwrap();
+    let sha = "0".repeat(64);
+    marker(&f, &format!("sha256={}", sha));
+    assert_eq!(resume_point(&f, 5, Some(&sha), LINK).await, ResumePoint::Fresh);
+    assert!(!f.exists());
+  }
+
+  #[tokio::test]
+  async fn a_bigger_file_or_an_unknown_size_is_dropped() {
+    let f = tmp("bigger");
+    std::fs::write(&f, vec![1u8; 200]).unwrap();
+    marker(&f, &format!("size=100;url={}", LINK));
+    assert_eq!(resume_point(&f, 100, None, LINK).await, ResumePoint::Fresh);
+    assert!(!f.exists());
+    std::fs::write(&f, vec![1u8; 10]).unwrap();
+    assert_eq!(resume_point(&f, 0, None, LINK).await, ResumePoint::Fresh);
+    assert!(!f.exists());
+  }
 }

@@ -213,21 +213,65 @@ async function doInstall(name: string, patchName: string) {
     await fetchLocalVersions();
     await checkVersionPatches(name);
     await offerPatchSettings(name, patchName, true);
-    lastInstallOk = !result?.engine_error;
+    // A pause that came too late to stop the download (unpacking, verifying) still stops the chain.
+    lastInstallOk = !result?.engine_error && !pausing.has(name);
   } catch (e) {
-    patchInstallErrors.setItem(name, translateBackendError(e, get(_)));
+    // A pause is a cancel that keeps the downloaded files: no error, the next install resumes.
+    if (!(pausing.has(name) && String(e).includes("USER_CANCELLED"))) patchInstallErrors.setItem(name, translateBackendError(e, get(_)));
   } finally {
+    pausing.delete(name);
     installingPatch.set(null);
     patchInstallProgress.set(null);
     patchDownloadInfo.set(null);
     engineProgress.delItem(name);
     await refreshEngineState(name);
+    await refreshPatchPartials(name);
   }
 }
 
 export async function cancelInstallPatch(versionName: string) {
   await invoke<void>("cancel_install_patch", { versionName });
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Pause / resume (stage 9 A12): the backend keeps the files of a stopped install in `.patches/<patch>` and the next
+// install of that patch continues from them.
+
+export type PatchPartial = { patch: string; bytes: number };
+
+/** Downloads of patches left on disk, per version. */
+export const patchPartials = createMapStore<string, PatchPartial[]>();
+const pausing = new Set<string>();
+
+export async function refreshPatchPartials(versionName: string) {
+  try {
+    patchPartials.setItem(versionName, await invoke<PatchPartial[]>("get_patch_partials", { versionName }));
+  } catch (e) {
+    console.warn("get_patch_partials:", e);
+  }
+}
+
+/** Stop the download keeping what is downloaded; "Update" continues it. */
+export async function pauseInstallPatch(versionName: string) {
+  pausing.add(versionName);
+  await cancelInstallPatch(versionName);
+}
+
+/** Drop the downloaded part of a paused patch. */
+export async function discardPatchDownload(versionName: string, patchName: string) {
+  try {
+    await invoke<void>("discard_patch_download", { versionName, patchName });
+  } finally {
+    await refreshPatchPartials(versionName);
+  }
+}
+
+/** The paused download of the next patch of a version (what "Update" would continue), else null. */
+export const pausedNext = derived([patchPartials, patchChecks], ([$p, _c]) => (versionName: string | undefined) => {
+  if (!versionName) return null;
+  const next = nextPatch(versionName);
+  return (next && $p.get(versionName)?.find((x) => x.patch === next.name)) || null;
+});
 
 /**
  * "Apply the faction editor settings this patch changed?" dialog. Silent when the patch carries none; `unsolicited`

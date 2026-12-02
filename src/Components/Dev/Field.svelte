@@ -1,19 +1,20 @@
 <script lang="ts">
-  // Form row of the hub pages: caption, control(s) in a row, optional hint under it.
+  // Form row of the hub pages: caption, control(s) in a row, optional hint (or a validation error) under it.
   import type { Snippet } from "svelte";
 
   let {
     label = undefined,
     hint = undefined,
+    error = undefined,
     children,
     grow = false,
-  }: { label?: string; hint?: string; children: Snippet; grow?: boolean } = $props();
+  }: { label?: string; hint?: string; error?: string; children: Snippet; grow?: boolean } = $props();
 </script>
 
 <div class="fld" class:grow>
   {#if label}<span class="lb">{label}</span>{/if}
   <div class="ctl">{@render children()}</div>
-  {#if hint}<span class="hint">{hint}</span>{/if}
+  {#if error}<span class="hint err">{error}</span>{:else if hint}<span class="hint">{hint}</span>{/if}
 </div>
 
 <style>
@@ -43,5 +44,8 @@
   .hint {
     font-size: var(--fs-xs);
     color: var(--c-text-3);
+  }
+  .hint.err {
+    color: var(--c-red-hi);
   }
 </style>

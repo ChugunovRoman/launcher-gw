@@ -98,9 +98,10 @@ export const mediaHandlers: Record<string, (args: any) => unknown> = {
       title: pick(n.title, l),
       summary: pick(n.summary, l),
       body: pick(n.body ?? undefined, l),
-      image: n.image,
-      link: n.link,
-      versions: n.versions,
+      // Published items omit empty optional fields (as the real files may); the backend fills the defaults.
+      image: n.image ?? null,
+      link: n.link ?? null,
+      versions: n.versions ?? [],
     }));
   },
   get_index_image: ({ path }: { path: string }) => {
@@ -115,9 +116,11 @@ export const mediaHandlers: Record<string, (args: any) => unknown> = {
   ],
   publish_index_media: ({ media, news, images, baseMediaUpdatedAt, baseNewsUpdatedAt, providers }: any) => {
     const ids: string[] = (providers ?? ["github", "gitlab"]).filter((p: string) => ["github", "gitlab"].includes(p));
-    if (isOffline) return ids.map((provider) => ({ provider, ok: false, error: "error sending request", uploaded: 0 }));
-    if ((media && baseMediaUpdatedAt !== mediaUpdatedAt) || (news && baseNewsUpdatedAt !== newsUpdatedAt))
-      return ids.map((provider, i) => ({ provider, ok: i > 0, error: i > 0 ? null : "MEDIA_CONFLICT: changed in the repo", uploaded: 0 }));
+    const fail = (error: string) => ({ ok: false, error, uploaded: 0, updated_at: "", written: [] as string[] });
+    if (isOffline) return ids.map((provider) => ({ provider, ...fail("error sending request") }));
+    // As the backend: the base is checked on the current provider (github in the mock); a refusal there skips the mirrors.
+    if (ids.includes("github") && ((media && baseMediaUpdatedAt !== mediaUpdatedAt) || (news && baseNewsUpdatedAt !== newsUpdatedAt)))
+      return ids.map((provider) => ({ provider, ...fail(provider === "github" ? "MEDIA_CONFLICT: changed in the repo" : "MEDIA_SKIPPED") }));
     const now = new Date().toISOString();
     for (const img of images ?? []) uploaded.set(img.path, `data:image/webp;base64,${img.data}`);
     if (media) {
@@ -128,6 +131,7 @@ export const mediaHandlers: Record<string, (args: any) => unknown> = {
       NEWS = news.items ?? [];
       newsUpdatedAt = now;
     }
-    return ids.map((provider) => ({ provider, ok: true, error: null, uploaded: (images ?? []).length }));
+    const written = [media ? "media.json" : "", news ? "news.json" : ""].filter(Boolean);
+    return ids.map((provider) => ({ provider, ok: true, error: null, uploaded: (images ?? []).length, updated_at: now, written }));
   },
 };

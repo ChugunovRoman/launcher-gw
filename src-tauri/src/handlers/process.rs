@@ -304,28 +304,7 @@ async fn run_game_claimed(
   // and spaces in the path, unlike -fsltx whose value is parsed with
   // sscanf("%[^ ] ") (truncated at the first space) from an ANSI command line
   // and then decoded as UTF-8 — both break non-ASCII/spaced paths.
-  let mut run_params: Vec<String> = Vec::new();
-
-  if run_params_snapshot.check_no_staging {
-    run_params.push("-no_staging".to_string());
-  }
-  if run_params_snapshot.check_spawner {
-    run_params.push("-dbg".to_string());
-  }
-  if run_params_snapshot.check_without_cache {
-    run_params.push("-noprefetch".to_string());
-  }
-  if run_params_snapshot.checks {
-    run_params.push("-checks".to_string());
-  }
-  if run_params_snapshot.ui_debug {
-    run_params.push("-uidbg".to_string());
-  }
-  if run_params_snapshot.debug_spawn {
-    run_params.push("-dbgsspwn".to_string());
-  }
-  let users_args = split_args(&run_params_snapshot.cmd_params);
-  run_params.extend(users_args);
+  let run_params = build_run_args(&run_params_snapshot);
 
   // Engine flags (-dbg, -uidbg, ...) exist ONLY on the command line — they
   // cannot be expressed via user.ltx.
@@ -454,6 +433,32 @@ async fn run_game_claimed(
   let _ = app.emit("game-status", &status);
 
   Ok(status)
+}
+
+/// The engine command line of the run params (flags first, then the player's own arguments). Shared by the launch
+/// and the preview of the run params page (stage 9 A13).
+pub(crate) fn build_run_args(p: &crate::configs::AppConfig::RunParams) -> Vec<String> {
+  let mut args: Vec<String> = Vec::new();
+  for (on, flag) in [
+    (p.check_no_staging, "-no_staging"),
+    (p.check_spawner, "-dbg"),
+    (p.check_without_cache, "-noprefetch"),
+    (p.checks, "-checks"),
+    (p.ui_debug, "-uidbg"),
+    (p.debug_spawn, "-dbgsspwn"),
+  ] {
+    if on {
+      args.push(flag.to_string());
+    }
+  }
+  args.extend(split_args(&p.cmd_params));
+  args
+}
+
+/// What the game would be started with for these run params (the form, not yet saved): its arguments.
+#[tauri::command]
+pub fn preview_run_params(params: crate::configs::AppConfig::RunParams) -> Vec<String> {
+  build_run_args(&params)
 }
 
 #[tauri::command]
@@ -620,6 +625,19 @@ mod tests {
     let (target, _) = resolve_launch_target(&version_with_edition(Some("debug")), &root);
     assert_eq!(target, root.join("bin").join(game_exe()));
     let _ = std::fs::remove_dir_all(&root);
+  }
+
+  #[test]
+  fn run_args_put_engine_flags_before_the_players_args() {
+    let mut p = crate::configs::AppConfig::RunParams::default();
+    assert!(super::build_run_args(&p).is_empty());
+    p.check_spawner = true;
+    p.ui_debug = true;
+    p.cmd_params = "-ltx_test \"a b\" -nointro".to_string();
+    let args = super::build_run_args(&p);
+    assert_eq!(args[..2], ["-dbg".to_string(), "-uidbg".to_string()]);
+    assert!(args.contains(&"-nointro".to_string()));
+    assert_eq!(args.len(), 2 + crate::utils::split_args::split_args(&p.cmd_params).len());
   }
 
   #[test]

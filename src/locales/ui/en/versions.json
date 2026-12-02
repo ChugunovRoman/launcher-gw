@@ -119,7 +119,11 @@
         "applySettings": "Apply patch settings",
         "noneInstalled": "No patches installed yet",
         "showAll": "Show all ({n})",
-        "publishedAt": "Publish date"
+        "publishedAt": "Publish date",
+        "pause": "Pause",
+        "pauseHint": "what is downloaded is kept, the install continues from where it stopped",
+        "paused": "Download paused: {done} of {total}. \"Install\" continues it.",
+        "discard": "Delete the downloaded part"
       },
       "engine": {
         "symbols": "Debug symbols",

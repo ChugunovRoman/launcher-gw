@@ -83,12 +83,21 @@ export async function prepareImage(file: Blob, kind: ImageKind): Promise<Prepare
   };
 }
 
-/** `Global War Dev` -> `global-war-dev` (folder of the version media in the repo). */
-export function slugify(name: string): string {
-  const s = name
-    .toLowerCase()
+// Cyrillic -> Latin, so that Russian names (news titles, version names) give a readable slug instead of nothing.
+const TRANSLIT: Record<string, string> = {
+  а: "a", б: "b", в: "v", г: "g", д: "d", е: "e", ё: "e", ж: "zh", з: "z", и: "i", й: "y", к: "k", л: "l", м: "m",
+  н: "n", о: "o", п: "p", р: "r", с: "s", т: "t", у: "u", ф: "f", х: "h", ц: "ts", ч: "ch", ш: "sh", щ: "sch", ъ: "",
+  ы: "y", ь: "", э: "e", ю: "yu", я: "ya", і: "i", ї: "yi", є: "ye", ґ: "g",
+};
+
+/** `Global War Dev` -> `global-war-dev` (folder of the version media in the repo); Cyrillic is transliterated. */
+export function slugify(name: string, maxLen = 48): string {
+  const s = Array.from(name.toLowerCase(), (ch) => TRANSLIT[ch] ?? ch)
+    .join("")
     .normalize("NFKD")
     .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
+    .replace(/^-+|-+$/g, "")
+    .slice(0, maxLen)
+    .replace(/-+$/g, "");
   return s || "version";
 }

@@ -15,10 +15,15 @@
   import UnpackView from "./Unpack.svelte";
   import ReleasesView from "./Releases.svelte";
   import TokensView from "./Tokens.svelte";
+  import MediaEditor from "../Components/Dev/MediaEditor.svelte";
+  import NewsEditor from "../Components/Dev/NewsEditor.svelte";
+
+  const LEGACY_VIEWS: DevTab[] = ["releases", "pack", "unpack", "tokens"];
 
   function initialTab(): DevTab {
     const view = get(currentView) as DevTab;
-    if (DEV_TABS.includes(view)) return view;
+    // Only the legacy views map to tabs ("news" is also the player's news feed view).
+    if (LEGACY_VIEWS.includes(view)) return view;
     const p = get(routeParams)?.tab as DevTab | undefined;
     if (p && DEV_TABS.includes(p)) return p;
     return get(lastDevTab);
@@ -57,13 +62,17 @@
 {:else}
   <div class="dev">
     <DevNav {tab} onselect={select} />
-    <div class="page" class:fill={tab === "releases"}>
+    <div class="page" class:fill={tab === "releases" || tab === "media" || tab === "news"}>
       {#if tab === "releases"}
         <ReleasesView />
       {:else if tab === "pack"}
         <PackView />
       {:else if tab === "unpack"}
         <UnpackView />
+      {:else if tab === "media"}
+        <MediaEditor />
+      {:else if tab === "news"}
+        <NewsEditor />
       {:else}
         <TokensView />
       {/if}

@@ -5,6 +5,8 @@
   import { navigate } from "../../store/menu";
   import { releasesBadge, tokenMasks, tokenMasksLoaded, type DevTab } from "./devState";
   import BackgroundJobs from "./BackgroundJobs.svelte";
+  import { mediaEditor } from "./mediaEditorState.svelte";
+  import { newsEditor } from "./newsEditorState.svelte";
 
   let { tab, onselect }: { tab: DevTab; onselect: (t: DevTab) => void } = $props();
 
@@ -49,17 +51,17 @@
       {#if tokenStatus}<span class="mini" class:bad={tokenMissing}>{tokenStatus}</span>{/if}
     </button>
 
-    <div class="grp">{$_("ui.dev.group.content")} ⊕</div>
-    <div class="row off" title={$_("ui.dev.soonHint")}>
+    <div class="grp">{$_("ui.dev.group.content")}</div>
+    <button class="row" class:on={tab === "media"} onclick={() => onselect("media")}>
       <Image size={15} strokeWidth={1.6} />
       <span class="lbl">{$_("ui.dev.tab.media")}</span>
-      <span class="soon">{$_("ui.dev.soon")}</span>
-    </div>
-    <div class="row off" title={$_("ui.dev.soonHint")}>
+      {#if mediaEditor.dirty}<span class="dirty" title={$_("ui.dev.ed.unsaved")}></span>{/if}
+    </button>
+    <button class="row" class:on={tab === "news"} onclick={() => onselect("news")}>
       <Newspaper size={15} strokeWidth={1.6} />
       <span class="lbl">{$_("ui.dev.tab.news")}</span>
-      <span class="soon">{$_("ui.dev.soon")}</span>
-    </div>
+      {#if newsEditor.dirty}<span class="dirty" title={$_("ui.dev.ed.unsaved")}></span>{/if}
+    </button>
 
     <div class="grp">{$_("ui.dev.group.addons")}</div>
     <button class="row" onclick={() => navigate("addonAuthor")}>
@@ -128,7 +130,7 @@
     text-align: left;
     cursor: pointer;
   }
-  .row:hover:not(.off) {
+  .row:hover {
     background: var(--c-hover);
     color: var(--c-text);
   }
@@ -144,10 +146,6 @@
     bottom: 6px;
     width: 3px;
     background: var(--c-amber);
-  }
-  .row.off {
-    cursor: default;
-    color: var(--c-text-3);
   }
   .lbl {
     flex: 1;
@@ -180,9 +178,11 @@
     border-color: var(--c-red-line);
     color: var(--c-red-hi);
   }
-  .soon {
-    font-size: 10px;
-    color: var(--c-text-3);
-    font-style: italic;
+  .dirty {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--c-amber);
+    flex: none;
   }
 </style>

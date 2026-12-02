@@ -103,6 +103,43 @@ pub async fn set_lang(app: tauri::AppHandle, lang: String) -> Result<(), String>
   config_guard.save().map_err(|e| e.to_string())
 }
 
+/// The player's own presets of the run params page (stage 9 A13).
+#[tauri::command]
+pub async fn get_run_presets(app: tauri::AppHandle) -> Result<Vec<crate::configs::AppConfig::RunPreset>, String> {
+  let state = app.try_state::<Arc<Mutex<AppConfig>>>().ok_or("Config not initialized")?;
+  Ok(state.lock().await.run_presets.clone())
+}
+
+/// Save (or overwrite by name) a preset of the run params; returns every preset.
+#[tauri::command]
+pub async fn save_run_preset(app: tauri::AppHandle, name: String, params: RunParams) -> Result<Vec<crate::configs::AppConfig::RunPreset>, String> {
+  let name = name.trim().to_string();
+  if name.is_empty() || name.chars().count() > 60 {
+    return Err("RUN_PRESET_BAD_NAME".to_string());
+  }
+  let state = app.try_state::<Arc<Mutex<AppConfig>>>().ok_or("Config not initialized")?;
+  let mut cfg = state.lock().await;
+  match cfg.run_presets.iter_mut().find(|p| p.name == name) {
+    Some(p) => p.params = params,
+    None => cfg.run_presets.push(crate::configs::AppConfig::RunPreset { name, params }),
+  }
+  cfg.save().map_err(|e| e.to_string())?;
+  Ok(cfg.run_presets.clone())
+}
+
+/// Delete a preset of the run params by name; returns every preset.
+#[tauri::command]
+pub async fn delete_run_preset(app: tauri::AppHandle, name: String) -> Result<Vec<crate::configs::AppConfig::RunPreset>, String> {
+  let state = app.try_state::<Arc<Mutex<AppConfig>>>().ok_or("Config not initialized")?;
+  let mut cfg = state.lock().await;
+  let before = cfg.run_presets.len();
+  cfg.run_presets.retain(|p| p.name != name);
+  if cfg.run_presets.len() != before {
+    cfg.save().map_err(|e| e.to_string())?;
+  }
+  Ok(cfg.run_presets.clone())
+}
+
 /// "Don't remind until the next patch" of the startup check (stage 9 A8):
 /// version -> signature of the snoozed patch set.
 #[tauri::command]

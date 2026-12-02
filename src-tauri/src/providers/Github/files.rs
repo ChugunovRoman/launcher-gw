@@ -228,6 +228,25 @@ pub async fn __repo_file_exists(s: &Github, repo_id: &str, file_path: &str, bran
   }
 }
 
+/// A file of a repo of the org through the Contents API (raw media type): consistent right after a write.
+pub async fn __read_repo_file(s: &Github, repo_id: &str, file_path: &str, branch: &str) -> Result<Option<Vec<u8>>> {
+  let url = format!("{}/repos/{}/{}/contents/{}?ref={}", s.host, GITHUB_ORG, repo_id, file_path, branch);
+  let resp = s
+    .get(&url)
+    .header("Accept", "application/vnd.github.raw")
+    .send()
+    .await
+    .context("Failed to send request to Github (__read_repo_file)")?;
+  match resp.status() {
+    st if st.is_success() => Ok(Some(resp.bytes().await.context("__read_repo_file: body")?.to_vec())),
+    reqwest::StatusCode::NOT_FOUND => Ok(None),
+    st => {
+      let body = resp.text().await.unwrap_or_default();
+      bail!("__read_repo_file, Github API error {}: {} url: {}", st, body, url)
+    }
+  }
+}
+
 async fn __put_file_bytes(s: &Github, repo_id: &str, file_name: &str, content: &[u8], commmit_msg: &str, branch: &str) -> Result<()> {
   let url = format!("{}/repos/{}/{}/contents/{}", s.host, GITHUB_ORG, repo_id, file_name);
   let content_base64 = general_purpose::STANDARD.encode(content);
@@ -315,7 +334,8 @@ async fn __put_file_bytes(s: &Github, repo_id: &str, file_name: &str, content: &
     bail!("__add_file_to_repo, Github API error (PUT {}: {} then retry PUT {}: {}), url: {}", status, body, status2, body2, url);
   }
 
-  bail!("__add_file_to_repo, Github API error {}: {} data: {:?} url: {}", status, body, data, url);
+  // Not the request body: it is the whole file in base64 (megabytes for an image).
+  bail!("__add_file_to_repo, Github API error {}: {} url: {}", status, body, url);
 }
 
 pub async fn __upload_release_file(

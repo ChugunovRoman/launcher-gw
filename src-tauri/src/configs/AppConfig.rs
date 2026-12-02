@@ -329,6 +329,14 @@ fn default_alife_switch_distance() -> f32 {
   ALIFE_DEFAULT_SWITCH_DISTANCE
 }
 
+/// A named copy of the run params saved by the player (stage 9 A13).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RunPreset {
+  pub name: String,
+  #[serde(default)]
+  pub params: RunParams,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunParams {
   #[serde(default)]
@@ -628,6 +636,9 @@ pub struct AppConfig {
   /// Ids of the project news the player has seen (stage 9 §1.2: the "new" badge). Bounded, newest last.
   #[serde(default, deserialize_with = "de_or_default")]
   pub news_seen: Vec<String>,
+  /// The player's own presets of the run params page (stage 9 A13), in the order they were saved.
+  #[serde(default, deserialize_with = "de_or_default")]
+  pub run_presets: Vec<RunPreset>,
 
   // SKIPED PROPS
   #[serde(skip)]
@@ -687,6 +698,7 @@ impl Default for AppConfig {
       version_stats: HashMap::new(),
       startup_snooze: HashMap::new(),
       news_seen: Vec::new(),
+      run_presets: Vec::new(),
     }
   }
 }

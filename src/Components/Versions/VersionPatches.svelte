@@ -2,13 +2,13 @@
   // "Patches" section: available patches (size, tags, install only `is_next`, save-break warning),
   // install progress (stages, speed, cancel), installed patches (notes, faction settings).
   import { _, locale } from "svelte-i18n";
-  import { Download, RefreshCw, X, FileText, SlidersHorizontal, CheckCircle2 } from "lucide-svelte";
+  import { Download, RefreshCw, X, FileText, SlidersHorizontal, CheckCircle2, Pause } from "lucide-svelte";
   import { Panel, UiButton, Badge, ProgressBar, Alert } from "../../ui";
   import { patchInstallProgress } from "../../store/main";
   import { engineProgress, isVersionBusy } from "../../store/engine";
   import { engineProgressPercent } from "../../lib/engine";
   import { patchChecks, missingPatches, missingSize } from "../../lib/patchCheck";
-  import { patchInstallFor } from "../../lib/patchInstall";
+  import { patchInstallFor, pauseInstallPatch, discardPatchDownload, refreshPatchPartials, pausedNext } from "../../lib/patchInstall";
   import {
     fmtBytes,
     formatInstalledDate,
@@ -39,6 +39,10 @@
   let ep = $derived($engineProgress.get(name));
   let error = $derived($patchErrors.get(name));
   let dlInfo = $derived($patchDownloadInfo);
+  let paused = $derived($pausedNext(name));
+  $effect(() => {
+    void refreshPatchPartials(name);
+  });
 
   // Newest first. Copy before reverse(): the backend order (installed_at asc) is the patch chain base.
   let installedList = $derived([...(version.installed_updates ?? [])].reverse());
@@ -167,9 +171,29 @@
                 <div class="stage">{stageText(progress)}{#if progress.file}{" — "}{progress.file}{/if}</div>
                 <ProgressBar value={progress.total_progress} />
               {/if}
-              {#if progress.stage === "download" || progress.stage === "engine"}
+              {#if progress.stage === "download"}
+                <div class="btns">
+                  <UiButton size="sm" variant="ghost" icon={Pause} onclick={() => pauseInstallPatch(name)}>{$_("ui.versions.patches.pause")}</UiButton>
+                  <span class="ui-dim small">{$_("ui.versions.patches.pauseHint")}</span>
+                </div>
+              {:else if progress.stage === "engine"}
                 <div><UiButton size="sm" variant="ghost" icon={X} onclick={() => cancelInstallPatch(name)}>{$_("app.patches.cancel")}</UiButton></div>
               {/if}
+            </div>
+          {:else if patch.is_next && paused && paused.patch === patch.name && !installing}
+            <!-- A paused download of this patch: "Install" continues it. -->
+            <div class="progress">
+              <div class="stage">
+                {$_("ui.versions.patches.paused", {
+                  values: { done: fmtBytes($_, paused.bytes), total: patch.size ? fmtBytes($_, patch.size) : "?" },
+                })}
+              </div>
+              <ProgressBar value={patch.size ? (paused.bytes / patch.size) * 100 : null} />
+              <div class="btns">
+                <button class="ui-link small" disabled={busy} onclick={() => discardPatchDownload(name, patch.name)}>
+                  {$_("ui.versions.patches.discard")}
+                </button>
+              </div>
             </div>
           {/if}
         {/each}
@@ -326,5 +350,11 @@
     .cols {
       grid-template-columns: 1fr;
     }
+  }
+  .btns {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
   }
 </style>

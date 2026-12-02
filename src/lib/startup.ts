@@ -13,7 +13,7 @@ import {
 } from "../store/main";
 import { selectedVersion, versions } from "../store/upload";
 import { checkAllInstalled, checkVersionPatches, missingPatches, missingSize, patchChecks, type PatchCheckState } from "./patchCheck";
-import { initPatchInstall, installNextPatch, nextPatch, patchInstallFor } from "./patchInstall";
+import { initPatchInstall, installNextPatch, nextPatch, patchInstallFor, pausedNext, refreshPatchPartials } from "./patchInstall";
 import {
   addonsProblems,
   addonsWarning,
@@ -118,8 +118,9 @@ export const problems: Readable<Problem[]> = derived(
     patchInstallFor,
     gameStatus,
     launcherUpdateError,
+    pausedNext,
   ],
-  ([t, $sel, $pc, $ready, $lver, $check, $s, $aw, $ap, $fc, $cu, $mw, $inst, $g, $lue]) => {
+  ([t, $sel, $pc, $ready, $lver, $check, $s, $aw, $ap, $fc, $cu, $mw, $inst, $g, $lue, $paused]) => {
     const out: Problem[] = [];
     const installing = !!$inst($sel);
 
@@ -127,14 +128,23 @@ export const problems: Readable<Problem[]> = derived(
     if ($sel && missing.length && !installing) {
       const next = nextPatch($sel);
       const size = missingSize($pc);
+      const paused = $paused($sel);
       out.push({
         id: "patches",
         level: "critical",
         title: t("ui.home.problem.patches.title", { values: { version: $sel, count: missing.length } }),
         text: t("ui.home.problem.patches.text"),
         action: {
-          label: size ? t("ui.home.problem.patches.actionSize", { values: { size: formatBytes(size) } }) : t("ui.home.problem.patches.action"),
-          hint: next ? t("ui.home.problem.patches.next", { values: { patch: next.name } }) : undefined,
+          label: paused
+            ? t("ui.home.problem.patches.resume")
+            : size
+              ? t("ui.home.problem.patches.actionSize", { values: { size: formatBytes(size) } })
+              : t("ui.home.problem.patches.action"),
+          hint: paused
+            ? t("ui.home.problem.patches.pausedHint", { values: { patch: paused.patch, done: formatBytes(paused.bytes) } })
+            : next
+              ? t("ui.home.problem.patches.next", { values: { patch: next.name } })
+              : undefined,
           run: () => void installNextPatch($sel),
           disabled: $g.running,
         },
@@ -351,6 +361,10 @@ export function initStartup() {
   initLaunchWarnings();
   snoozeReady = loadSnooze();
   initPatchInstall();
+  // Paused patch downloads of the selected version (the "Continue" of the patches problem, stage 9 A12).
+  selectedVersion.subscribe((v) => {
+    if (v) void refreshPatchPartials(v);
+  });
 
   // Patch check of every installed version (selected first) once the providers answer; later selections are checked
   // on their own (checkAllInstalled skips versions checked less than 10 min ago).

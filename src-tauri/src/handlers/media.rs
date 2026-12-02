@@ -60,8 +60,12 @@ pub async fn get_index_image(app: tauri::AppHandle, service: tauri::State<'_, Ar
 /// Both files with every language, for the editors of the dev section (always revalidated).
 #[tauri::command]
 pub async fn get_index_media_raw(service: tauri::State<'_, Arc<Mutex<Service>>>) -> Result<(MediaFile, NewsFile), String> {
-  let provider = current_provider_id(&service).await?;
-  Ok((index_media::load_media(&provider, true).await, index_media::load_news(&provider, true).await))
+  let api_client = { service.lock().await.api_client.clone() };
+  let api = api_client.current_provider().map_err(|e| e.to_string())?;
+  // Through the API: right after a publish the raw CDN may still serve the old file (a false conflict next time).
+  let media: MediaFile = index_media::load_live(api, index_media::MEDIA_FILE).await.map_err(|e| format!("{:#}", e))?;
+  let news: NewsFile = index_media::load_live(api, index_media::NEWS_FILE).await.map_err(|e| format!("{:#}", e))?;
+  Ok((media, news))
 }
 
 /// How many seen news ids are kept (the oldest go first).
@@ -146,20 +150,62 @@ pub async fn publish_index_media(
   }
 
   let _guard = PUBLISH_MEDIA_LOCK.lock().await;
+
+  // A retry of mirrors alone (the current provider not in the call) may only copy what the current provider already
+  // holds: else a payload the current one refused (a conflict) would overwrite the mirror unchecked. The mirror then
+  // gets the very `updated_at` of the current provider, so both carry the same files.
+  let (mut media, mut news) = (media, news);
+  if !ids.iter().any(|id| *id == current) && !ids.is_empty() {
+    let api = api_client.current_provider().map_err(|e| e.to_string())?;
+    let mismatch = |what: &str| format!("{}: {} differs from the one of '{}' — publish to it first", index_media::ERR_MEDIA_CONFLICT, what, current);
+    if let Some(m) = media.as_mut() {
+      let live: MediaFile = index_media::load_live(api, index_media::MEDIA_FILE).await.map_err(|e| format!("{:#}", e))?;
+      if live.versions != m.versions {
+        return Err(mismatch(index_media::MEDIA_FILE));
+      }
+      m.updated_at = live.updated_at;
+    }
+    if let Some(n) = news.as_mut() {
+      let live: NewsFile = index_media::load_live(api, index_media::NEWS_FILE).await.map_err(|e| format!("{:#}", e))?;
+      if live.items != n.items {
+        return Err(mismatch(index_media::NEWS_FILE));
+      }
+      n.updated_at = live.updated_at;
+    }
+  }
+  let stamp = media.as_ref().map(|m| m.updated_at.clone()).or_else(|| news.as_ref().map(|n| n.updated_at.clone())).unwrap_or_else(|| now.clone());
+
   let mut out = Vec::new();
+  let mut current_failed = false;
   for id in ids {
+    // The mirrors follow the current provider: when it refused (a conflict, no access), they are not written either,
+    // so the providers never diverge. A retry of a mirror alone (`providers` without the current one) still runs.
+    if current_failed {
+      out.push(PublishResult {
+        provider: id,
+        ok: false,
+        error: Some(index_media::ERR_MEDIA_SKIPPED.to_string()),
+        uploaded: 0,
+        updated_at: String::new(),
+        written: vec![],
+      });
+      continue;
+    }
+    let mut written = Vec::new();
     let result = match api_client.get_provider(&id) {
       Ok(api) => {
         let base = (id == current).then_some((baseMediaUpdatedAt.as_str(), baseNewsUpdatedAt.as_str()));
-        index_media::publish_to(api, media.as_ref(), news.as_ref(), &decoded, base).await
+        index_media::publish_to(api, media.as_ref(), news.as_ref(), &decoded, base, &mut written).await
       }
       Err(e) => Err(e),
     };
+    let updated_at = if written.is_empty() { String::new() } else { stamp.clone() };
     out.push(match result {
-      Ok(uploaded) => PublishResult { provider: id, ok: true, error: None, uploaded },
+      Ok(uploaded) => PublishResult { provider: id, ok: true, error: None, uploaded, updated_at, written },
       Err(e) => {
         log::error!("publish_index_media: {}: {:#}", id, e);
-        PublishResult { provider: id, ok: false, error: Some(format!("{:#}", e)), uploaded: 0 }
+        current_failed = id == current;
+        PublishResult { provider: id, ok: false, error: Some(format!("{:#}", e)), uploaded: 0, updated_at, written }
       }
     });
   }

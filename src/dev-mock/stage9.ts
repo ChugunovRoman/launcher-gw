@@ -17,7 +17,42 @@ let updateState: { status: string; version: string | null; stage: string | null;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** Run params presets of the player (stage 9 A13). */
+let runPresets: { name: string; params: any }[] = [];
+
+/** Paused patch downloads (stage 9 A12): Global War Dev has 0.5.5-patch6 half downloaded in the default scenario. */
+let partials: Record<string, { patch: string; bytes: number }[]> =
+  scenario === "default" ? { "Global War Dev": [{ patch: "0.5.5-patch6", bytes: 312 * 1024 * 1024 }] } : {};
+
 export const stage9Handlers: Record<string, (args: any) => unknown> = {
+  get_patch_partials: ({ versionName }: { versionName: string }) => partials[versionName] ?? [],
+  discard_patch_download: ({ versionName, patchName }: { versionName: string; patchName: string }) => {
+    partials = { ...partials, [versionName]: (partials[versionName] ?? []).filter((p) => p.patch !== patchName) };
+    return null;
+  },
+  // Run params page (stage 9 A13): presets of the player and the preview of the command line.
+  get_run_presets: () => [...runPresets],
+  save_run_preset: ({ name, params }: { name: string; params: any }) => {
+    const n = String(name ?? "").trim();
+    if (!n || n.length > 60) throw new Error("RUN_PRESET_BAD_NAME");
+    runPresets = [...runPresets.filter((p) => p.name !== n), { name: n, params }];
+    return [...runPresets];
+  },
+  delete_run_preset: ({ name }: { name: string }) => {
+    runPresets = runPresets.filter((p) => p.name !== name);
+    return [...runPresets];
+  },
+  preview_run_params: ({ params }: { params: any }) => {
+    const flags: [boolean, string][] = [
+      [params?.check_no_staging, "-no_staging"],
+      [params?.check_spawner, "-dbg"],
+      [params?.check_without_cache, "-noprefetch"],
+      [params?.checks, "-checks"],
+      [params?.ui_debug, "-uidbg"],
+      [params?.debug_spawn, "-dbgsspwn"],
+    ];
+    return [...flags.filter(([on]) => on).map(([, f]) => f), ...String(params?.cmd_params ?? "").split(/\s+/).filter(Boolean)];
+  },
   get_launcher_update_state: () => ({ ...updateState }),
 
   // Same answers as core.ts `update`, plus the state and the error event of A6.

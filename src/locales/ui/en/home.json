@@ -19,7 +19,9 @@
           "text": "Without them the game may crash and saves may be incompatible",
           "action": "Download",
           "actionSize": "Download · {size}",
-          "next": "Next to install: {patch}"
+          "next": "Next to install: {patch}",
+          "resume": "Continue",
+          "pausedHint": "{patch}: paused, {done} downloaded"
         },
         "launcher": {
           "title": "Launcher {version} downloaded",
@@ -45,7 +47,9 @@
         "next": "Next: {patch}",
         "cancel": "Cancel",
         "stageEngine": "Engine",
-        "failed": "The patch was not installed"
+        "failed": "The patch was not installed",
+        "pause": "Pause",
+        "pauseHint": "What is downloaded is kept — \"Update\" continues from here"
       },
       "onboarding": {
         "title": "Getting started · 3 steps",
@@ -128,7 +132,8 @@
         "skipNo": "No",
         "afterInstall": "Launch after the install",
         "hotkey": "F5 — play",
-        "hotkeyDownload": "F5 — download"
+        "hotkeyDownload": "F5 — download",
+        "paused": "paused · {done}"
       },
       "strip": {
         "title": "{count, plural, one {# problem} other {# problems}} before launch",

@@ -7,7 +7,7 @@
   import { patchInstallProgress } from "../../store/main";
   import { engineProgress } from "../../store/engine";
   import { patchChecks, missingPatches } from "../../lib/patchCheck";
-  import { patchDownloadInfo, cancelInstallPatch } from "../../lib/patchInstall";
+  import { patchDownloadInfo, cancelInstallPatch, pauseInstallPatch } from "../../lib/patchInstall";
   import { formatBytes } from "../../lib/startup";
 
   let { version, patch }: { version: string; patch: string } = $props();
@@ -37,6 +37,16 @@
       await cancelInstallPatch(version);
     } catch (e) {
       console.error("cancel_install_patch:", e);
+    } finally {
+      cancelling = false;
+    }
+  }
+  async function pause() {
+    cancelling = true;
+    try {
+      await pauseInstallPatch(version);
+    } catch (e) {
+      console.error("pause patch install:", e);
     } finally {
       cancelling = false;
     }
@@ -74,7 +84,9 @@
         {$_("ui.home.update.next", { values: { patch: following.name } })}{following.size ? ` · ${formatBytes(following.size)}` : ""}
       {/if}
     </span>
-    {#if stage === "download" || stage === "engine"}
+    {#if stage === "download"}
+      <UiButton size="sm" loading={cancelling} onclick={pause} title={$_("ui.home.update.pauseHint")}>{$_("ui.home.update.pause")}</UiButton>
+    {:else if stage === "engine"}
       <UiButton size="sm" loading={cancelling} onclick={cancel}>{$_("ui.home.update.cancel")}</UiButton>
     {/if}
   </footer>

@@ -45,7 +45,8 @@
           "loading": "Loading",
           "debug": "Debug",
           "cheats": "Cheats",
-          "alife": "A-Life"
+          "alife": "A-Life",
+          "mine": "My presets"
         },
         "f": {
           "args": "Extra arguments",
@@ -66,7 +67,17 @@
           "godMode": "God mode",
           "unlimitedAmmo": "Unlimited ammo",
           "preset": "Preset"
-        }
+        },
+        "mineHint": "Save the current params under your own name to switch between sets quickly",
+        "mineApply": "Apply",
+        "mineDelete": "Delete",
+        "mineDeleteConfirm": "Delete the preset?",
+        "mineEmpty": "No presets of your own yet",
+        "mineName": "Preset name",
+        "mineSave": "Save current",
+        "mineBadName": "A preset name is 1 to 60 characters",
+        "preview": "Command line:",
+        "previewHint": "The game starts with these arguments (unsaved changes included)"
       },
       "st": {
         "subtitle": "Changes are saved immediately",

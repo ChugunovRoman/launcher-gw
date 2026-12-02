@@ -53,6 +53,8 @@ pub trait ApiProvider: Send + Sync {
   async fn add_binary_file_to_repo(&self, repo_id: &str, file_path: &str, content: &[u8], commmit_msg: &str, branch: &str) -> Result<()>;
   /// Does `file_path` exist on `branch` of a repo (through the API, not the raw CDN which may lag).
   async fn repo_file_exists(&self, repo_id: &str, file_path: &str, branch: &str) -> Result<bool>;
+  /// A file of a repo read through the API (consistent right after a write, unlike the raw CDN); None — no such file.
+  async fn read_repo_file(&self, repo_id: &str, file_path: &str, branch: &str) -> Result<Option<Vec<u8>>>;
   async fn upload_release_file(
     &self,
     url: &str,

@@ -96,6 +96,14 @@ export function indexImage(path: string): Promise<string | null> {
   return p;
 }
 
+/**
+ * Puts a ready URL (an object URL of a freshly prepared image) into the image cache under its repo path, so every
+ * `Cover` / `indexImage(path)` shows it before (and right after) it is published. Used by the dev media / news editors.
+ */
+export function primeIndexImage(path: string, url: string) {
+  images.set(path, Promise.resolve(url));
+}
+
 /** A store with the `data:` URL of `path` (null while loading or without a path). */
 export function indexImageStore(path: string | null | undefined): Readable<string | null> {
   return {
@@ -171,3 +179,36 @@ export const unseenNewsCount: Readable<number> = {
     return unseenInner.subscribe(run, invalidate);
   },
 };
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Raw files of the dev editors (`get_index_media_raw` / `publish_index_media`, stage9.md §1.1, §1.2, §1.4)
+
+/** Texts per language (`ru` is the fallback; empty languages may be omitted). */
+export type LocText = Record<string, string>;
+
+export type MediaEntryRaw = {
+  cover?: string | null;
+  banner?: string | null;
+  screenshots?: string[];
+  description?: LocText;
+  tagline?: LocText;
+};
+
+export type MediaFile = { schema: number; updated_at: string; versions: Record<string, MediaEntryRaw> };
+
+export type NewsItemRaw = {
+  id: string;
+  date: string;
+  pinned: boolean;
+  title: LocText;
+  summary?: LocText | null;
+  body?: LocText | null;
+  image?: string | null;
+  link?: string | null;
+  versions?: string[];
+};
+
+export type NewsFile = { schema: number; updated_at: string; items: NewsItemRaw[] };
+
+/** `updated_at` — what the publish wrote (the base of the next one), empty on a failure. */
+export type MediaPublishResult = { provider: string; ok: boolean; error: string | null; uploaded: number; updated_at: string; written: string[] };

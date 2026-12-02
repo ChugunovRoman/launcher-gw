@@ -9,7 +9,7 @@
   import { versionTasks, engineOps } from "../../store/engine";
   import { openSection } from "../../store/menu";
   import { patchChecks, missingPatches, missingSize } from "../../lib/patchCheck";
-  import { updateAndPlay, patchInstallFor, patchDownloadInfo } from "../../lib/patchInstall";
+  import { updateAndPlay, patchInstallFor, patchDownloadInfo, pausedNext } from "../../lib/patchInstall";
   import { launchApp, launchableVersions, selectedBusy, gameStartedAt } from "../../lib/launch";
   import { formatBytes, versionDownload } from "../../lib/startup";
 
@@ -85,8 +85,11 @@
       }
       case "busy":
         return $_(`ui.home.dock.busy.${busyTask}`) + (movePct != null && busyTask === "move" ? ` ${Math.round(movePct)}%` : "");
-      case "update":
+      case "update": {
+        const p = $pausedNext(sel);
+        if (p) return $_("ui.home.launch.paused", { values: { done: formatBytes(p.bytes) } });
         return [$_("ui.home.launch.patches", { values: { count: missing.length } }), size ? formatBytes(size) : ""].filter(Boolean).join(" · ");
+      }
       case "play":
         return compact ? "" : (sel ?? "");
       default:
