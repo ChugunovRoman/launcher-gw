@@ -260,12 +260,17 @@ pub async fn get_installed_versions(app_config: tauri::State<'_, Arc<Mutex<AppCo
   Ok(versions)
 }
 
+/// Removes an installed version from the launcher. `keepFiles` — only from the launcher: the game folder stays on disk
+/// (a version the player added by hand is his own install), and so does the look he gave it (`local_media`), so adding
+/// the folder again brings it back. Without it the game folder is deleted too.
 #[tauri::command]
 pub async fn delete_installed_version(
   app: tauri::AppHandle,
   app_config: tauri::State<'_, Arc<Mutex<AppConfig>>>,
   versionName: String,
+  keep_files: Option<bool>,
 ) -> Result<(), String> {
+  let keep_files = keep_files.unwrap_or(false);
   let (version, resolved_key) = {
     let cfg = app_config.lock().await;
     // Try by key first, then by name, path, or installed_path for versions
@@ -300,13 +305,17 @@ pub async fn delete_installed_version(
     return Ok(());
   };
 
-  // Treat "not found" as success — the folder is already gone.
-  match fs::remove_dir_all(Path::new(&v.installed_path)) {
-    Ok(()) => {}
-    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-      log::info!("delete_installed_version: folder already absent: {}", &v.installed_path);
+  if keep_files {
+    log::info!("delete_installed_version: '{}' removed from the launcher only, files kept in {}", v.name, &v.installed_path);
+  } else {
+    // Treat "not found" as success — the folder is already gone.
+    match fs::remove_dir_all(Path::new(&v.installed_path)) {
+      Ok(()) => {}
+      Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+        log::info!("delete_installed_version: folder already absent: {}", &v.installed_path);
+      }
+      Err(e) => return Err(e.to_string()),
     }
-    Err(e) => return Err(e.to_string()),
   }
 
   {
@@ -324,8 +333,8 @@ pub async fn delete_installed_version(
     })?;
     emit_version_stats_changed(&app, &config_guard);
   }
-  // The media the player gave the version goes with it.
-  if let Ok(root) = crate::handlers::media::local_media_root(&app) {
+  // The media the player gave the version goes with the files.
+  if !keep_files && let Ok(root) = crate::handlers::media::local_media_root(&app) {
     crate::service::local_media::remove(&root, &v.name);
   }
 

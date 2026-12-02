@@ -141,7 +141,7 @@
         "logs": "Logs",
         "crashReports": "Crash reports",
         "moveHint": "Move the game to another folder",
-        "deleteHint": "Delete the version from disk",
+        "deleteHint": "Remove the version from the launcher or delete it from disk",
         "closeGame": "Close the game to move or delete the version",
         "lastCheck": "Last integrity check: {date}",
         "lastCheckOk": "OK",
@@ -211,6 +211,13 @@
         "imageFailed": "Could not prepare the image: {error}",
         "notEditableTitle": "The look cannot be changed",
         "notEditable": "Only versions added by hand can get their own look"
+      },
+      "remove": {
+        "ask": "What to do with the version",
+        "forget": "Remove from the launcher",
+        "forgetHint": "the game files stay in the folder, the version can be added again",
+        "delete": "Delete from disk",
+        "deleteHint": "the game folder is deleted for good"
       }
     }
   }
