@@ -444,29 +444,14 @@
     }
 
     if (pressedKey) {
-      // Detect key conflicts: if the pressed key is already bound to ANY
-      // slot (main or alt) of ANY action, remove it from there first.
+      // The engine lets one key drive several actions, so other actions keep their keys (the table marks a shared
+      // key in yellow). Only the other slot of the same action is cleared: one key twice on one action is pointless.
       const currentMap = $profileKeyMap.get($selectedProfile ?? "");
-      if (currentMap) {
-        for (const binding of currentMap) {
-          // Check the same action's other slot (e.g. setting main key that
-          // matches the alt key of the same action).
-          if (binding.action === editingTarget.action) {
-            const otherSlot = editingTarget.index === 0 ? 1 : 0;
-            const otherKey = otherSlot === 0 ? binding.key : binding.altkey;
-            if (otherKey === pressedKey) {
-              updateBinding(binding.action, otherSlot, NO_KEY);
-            }
-            continue;
-          }
-          // Check both slots of other actions.
-          if (binding.key === pressedKey) {
-            updateBinding(binding.action, 0, NO_KEY);
-          }
-          if (binding.altkey === pressedKey) {
-            updateBinding(binding.action, 1, NO_KEY);
-          }
-        }
+      const binding = currentMap?.find((b) => b.action === editingTarget!.action);
+      if (binding) {
+        const otherSlot = editingTarget.index === 0 ? 1 : 0;
+        const otherKey = otherSlot === 0 ? binding.key : binding.altkey;
+        if (otherKey === pressedKey) updateBinding(binding.action, otherSlot, NO_KEY);
       }
 
       updateBinding(editingTarget.action, editingTarget.index, pressedKey);
