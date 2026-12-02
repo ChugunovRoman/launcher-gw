@@ -27,6 +27,7 @@
         "service": "Service"
       },
       "home": "Home",
+      "news": "News",
       "versions": "Versions",
       "addons": "Addons",
       "runParams": "Launch options",

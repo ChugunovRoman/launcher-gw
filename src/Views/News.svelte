@@ -10,7 +10,7 @@
   import NewsCard from "../Components/Home/NewsCard.svelte";
   import Markdown from "../Components/Home/Markdown.svelte";
   import CommunityPanel from "../Components/Home/CommunityPanel.svelte";
-  import { openSection, routeParams } from "../store/menu";
+  import { routeParams } from "../store/menu";
   import { patchNotesData, showDlgPatchNotes } from "../store/main";
   import { patchFeed, formatDate, notesPreview, type FeedEntry } from "../lib/news";
   import { visibleNews, newsSeen, newsSeenReady, initNewsSeen, markNewsSeen } from "../lib/media";
@@ -145,10 +145,7 @@
 {/snippet}
 
 <div class="page">
-  <PageHeader
-    title={$_("ui.home.feed.title")}
-    back
-    crumbs={[{ label: $_("ui.nav.home"), onclick: () => openSection("home") }, { label: $_("ui.home.feed.title") }]}>
+  <PageHeader title={$_("ui.home.feed.title")}>
     <div class="filters">
       <Tabs items={tabs} bind:value={filter} size="sm" onchange={() => (limit = PAGE)} />
       {#if filter !== "news" && $launchableVersions.length > 1}

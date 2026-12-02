@@ -2,6 +2,7 @@ import type { Component } from "svelte";
 import { derived, type Readable } from "svelte/store";
 import {
   House,
+  Newspaper,
   Layers,
   Puzzle,
   SlidersHorizontal,
@@ -49,7 +50,8 @@ export const versionsBadge = derived(patchCheckResults, ($m) => {
 export const addonsBadge = derived([addonUpdates, selectedVersion], ([$u, $sel]) => ($sel && ($u as any)[$sel]?.count) || 0);
 
 export const NAV_ITEMS: NavItem[] = [
-  { id: "home", labelKey: "ui.nav.home", icon: House, group: "game", badge: unseenNewsCount, badgeTone: "amber", also: ["news"] },
+  { id: "home", labelKey: "ui.nav.home", icon: House, group: "game" },
+  { id: "news", labelKey: "ui.nav.news", icon: Newspaper, group: "game", badge: unseenNewsCount, badgeTone: "amber" },
   { id: "versions", labelKey: "ui.nav.versions", icon: Layers, group: "game", badge: versionsBadge, also: ["version"] },
   { id: "addons", labelKey: "ui.nav.addons", icon: Puzzle, group: "game", badge: addonsBadge, also: ["addon", "addonAuthor"] },
   { id: "runParams", labelKey: "ui.nav.runParams", icon: SlidersHorizontal, group: "setup" },

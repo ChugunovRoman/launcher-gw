@@ -81,14 +81,21 @@
   void initLauncherUpdate();
 
   let bgLoadFailed = false;
+  let bgRevalidated = false;
+  /** Bytes on screen and whether they came from the network (a late cached answer must not replace them). */
+  let bgBytes: Uint8Array | null = null;
+  let bgFromNetwork = false;
 
-  // Background art: load once local config is ready (etag match serves from disk).
+  // Background art: the copy of the last session at once, without waiting for the providers.
   $effect(() => {
-    if ($configReady) loadBackground();
+    if ($configReady) void loadBackground(true);
   });
-  // Retry once providers are confirmed reachable — the first attempt may fail on a dead provider.
+  // Then the real one once the providers answer (an etag match costs no download); again after a failure.
   $effect(() => {
-    if ($startupState.providers.status === "ok" && bgLoadFailed) loadBackground();
+    if ($startupState.providers.status === "ok" && (!bgRevalidated || bgLoadFailed)) {
+      bgRevalidated = true;
+      void loadBackground(false);
+    }
   });
 
   // Addon updates (11 §8.8): once per version chosen for launching, in the background.
@@ -102,13 +109,27 @@
       .catch((e) => console.info("addons: update check", e));
   });
 
-  async function loadBackground() {
+  function sameBytes(a: Uint8Array, b: Uint8Array) {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+    return true;
+  }
+
+  async function loadBackground(cached: boolean) {
     try {
-      const bytes = await invoke<number[]>("get_launcher_bg");
-      const blob = new Blob([new Uint8Array(bytes)], { type: "image/jpeg" });
-      launcherBgUrl.set(URL.createObjectURL(blob));
-      bgLoadFailed = false;
+      // An ArrayBuffer from the backend (the mock answers with a plain array).
+      const raw = await invoke<ArrayBuffer | number[]>("get_launcher_bg", { cached });
+      const bytes = raw instanceof ArrayBuffer ? new Uint8Array(raw) : Uint8Array.from(raw);
+      if (!cached) bgLoadFailed = false;
+      if (cached && bgFromNetwork) return;
+      if (!cached) bgFromNetwork = true;
+      if (bgBytes && sameBytes(bgBytes, bytes)) return; // the same picture: no repaint
+      bgBytes = bytes;
+      const prev = $launcherBgUrl;
+      launcherBgUrl.set(URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" })));
+      if (prev.startsWith("blob:")) URL.revokeObjectURL(prev);
     } catch (err) {
+      if (cached) return; // nothing cached yet (first start): the network load follows
       console.error("Failed to load background:", err);
       bgLoadFailed = true;
     }

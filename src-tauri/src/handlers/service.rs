@@ -129,11 +129,38 @@ pub async fn ping_api_provider(
   Ok((providerId, status))
 }
 
+/// The copy of the last served launcher background: read on start before any provider is chosen (`cached`).
+fn bg_copy_path(app: &tauri::AppHandle) -> Option<PathBuf> {
+  let base = app.path().resolve(crate::consts::BASE_DIR, tauri::path::BaseDirectory::AppConfig).ok()?;
+  Some(base.parent().map(|p| p.to_path_buf()).unwrap_or(base).join("launcher-bg.jpg"))
+}
+
+/// Keeps the copy in step with what was served (written only when it changed, through a temp file).
+fn store_bg_copy(app: &tauri::AppHandle, bytes: &[u8]) {
+  let Some(path) = bg_copy_path(app) else { return };
+  if fs::read(&path).is_ok_and(|old| old == bytes) {
+    return;
+  }
+  let tmp = path.with_extension("jpg.tmp");
+  if fs::write(&tmp, bytes).is_ok() && fs::rename(&tmp, &path).is_err() {
+    let _ = fs::remove_file(&tmp);
+  }
+}
+
+/// The launcher background as raw bytes (an ArrayBuffer in the view, not a JSON array of numbers).
+/// `cached` — only the copy of the last session: no provider, no network, no wait for the service (the first paint on
+/// start; the view revalidates once the providers answer). `BG_NOT_CACHED` when there is none yet.
 #[tauri::command]
 pub async fn get_launcher_bg(
+  app: tauri::AppHandle,
   service: tauri::State<'_, Arc<Mutex<Service>>>,
   app_config: tauri::State<'_, Arc<Mutex<AppConfig>>>,
-) -> Result<Vec<u8>, String> {
+  cached: Option<bool>,
+) -> Result<tauri::ipc::Response, String> {
+  if cached.unwrap_or(false) {
+    let bytes = bg_copy_path(&app).and_then(|p| fs::read(p).ok()).filter(|b| !b.is_empty());
+    return bytes.map(tauri::ipc::Response::new).ok_or_else(|| "BG_NOT_CACHED".to_string());
+  }
   let (api_client, provider_id) = {
     let service_guard = service.lock().await;
     let api = service_guard.api_client.current_provider().map_err(|e| e.to_string())?;
@@ -153,7 +180,8 @@ pub async fn get_launcher_bg(
     && !bytes.is_empty()
   {
     log::info!("get_launcher_bg: etag match, serving cached bg (0 network requests)");
-    return Ok(bytes);
+    store_bg_copy(&app, &bytes);
+    return Ok(tauri::ipc::Response::new(bytes));
   }
 
   // Slow path: fetch via the ETag disk cache.
@@ -172,7 +200,8 @@ pub async fn get_launcher_bg(
     let _ = cfg.save();
   }
 
-  Ok(cached.bytes)
+  store_bg_copy(&app, &cached.bytes);
+  Ok(tauri::ipc::Response::new(cached.bytes))
 }
 
 #[tauri::command]
