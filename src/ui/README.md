@@ -25,7 +25,7 @@ Never hard-code colors in components — use tokens. Global helper classes:
 - `Tabs` — `items: {id,label,badge?,badgeTone?,hidden?}[]`, `bind:value`.
 - `Alert` — `tone: info|warn|error|ok`, `title`, `text`, `actions` snippet, `onclose`.
 - `PageHeader` — `title`, `overline`, `subtitle`, `crumbs`, `back` (uses the history stack), `actions`.
-- `Toggle`, `EmptyState`, `Cover` (`kind: cover|banner|news|shot`, `src` or deterministic built-in art by `seed`).
+- `Toggle`, `EmptyState`, `Cover` (`kind: cover|banner|news|shot`, `path` of an index/local image or `src`; without an image — the "No data" plate, `placeholder="blank"` for decorative backgrounds), `ZoomPan` (wheel zoom + drag for lightboxes).
 
 ## Shell (do not re-implement)
 `App.svelte` = Titlebar + Sidebar (registry `lib/nav.ts`) + content area + Dock.
