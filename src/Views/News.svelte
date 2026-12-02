@@ -118,7 +118,7 @@
 
 {#snippet newsEntry(e: FeedEntry & { kind: "news" }, size: "md" | "lg")}
   {@const open = expanded === e.id}
-  <div class="item" class:pinned={size === "lg"} class:open data-news={e.id}>
+  <div class="item" class:pinned={size === "lg"} class:open class:haslink={!!e.item.link} data-news={e.id}>
     <NewsCard
       {size}
       seed={e.id}
@@ -129,16 +129,17 @@
       fresh={fresh.has(e.id)}
       full={open}
       onclick={() => toggle(e.id)} />
-    {#if open && (e.item.body || e.item.link)}
+    <!-- The link sits in the top right corner of the entry: seen without scrolling through a long text. -->
+    {#if e.item.link}
+      <div class="link">
+        <UiButton size="sm" icon={ExternalLink} onclick={() => openUrl(e.item.link)}>{$_("ui.home.feed.openLink")}</UiButton>
+      </div>
+    {/if}
+    {#if open && e.item.body}
       <div class="body">
-        {#if e.item.body}
-          <div class="md-wrap" role="presentation" onclick={onMarkdownClick} onauxclick={onMarkdownClick}>
-            <Markdown text={e.item.body} />
-          </div>
-        {/if}
-        {#if e.item.link}
-          <UiButton size="sm" icon={ExternalLink} onclick={() => openUrl(e.item.link)}>{$_("ui.home.feed.openLink")}</UiButton>
-        {/if}
+        <div class="md-wrap" role="presentation" onclick={onMarkdownClick} onauxclick={onMarkdownClick}>
+          <Markdown text={e.item.body} />
+        </div>
       </div>
     {/if}
   </div>
@@ -232,6 +233,25 @@
     padding: 10px;
     background: var(--c-panel);
     border: 1px solid var(--c-line);
+  }
+  /* An entry with a link: the card and the link button side by side (the button wraps under the card when the column is
+     narrow), the opened text below across the whole width. */
+  .item.haslink {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 8px 12px;
+  }
+  .item.haslink > :global(.news) {
+    flex: 1 1 380px;
+    min-width: 0;
+  }
+  .link {
+    flex: none;
+    margin-left: auto;
+  }
+  .item.haslink .body {
+    flex: 1 0 100%;
   }
   .item.pinned {
     padding: 12px;
