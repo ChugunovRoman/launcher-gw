@@ -193,7 +193,7 @@
         "cover": "Cover",
         "coverHint": "3:4, up to 600×800",
         "banner": "Banner",
-        "bannerHint": "Wide, up to 1920×640; without a banner the header uses the cover",
+        "bannerHint": "1920×640, no lettering: the launcher writes the version name itself and the header crops the banner edges. Without a banner the cover is used",
         "tagline": "Tagline",
         "taglinePh": "One line under the version name",
         "screenshots": "Screenshots",
