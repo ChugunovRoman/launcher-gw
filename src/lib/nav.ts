@@ -11,6 +11,7 @@ import {
   LayoutGrid,
   GitMerge,
   Wrench,
+  Hammer,
   Settings,
 } from "lucide-svelte";
 import { allowPackMod, patchCheckResults } from "../store/main";
@@ -59,6 +60,8 @@ export const NAV_ITEMS: NavItem[] = [
   { id: "factionSettings", labelKey: "ui.nav.factionSettings", icon: Flag, group: "setup" },
   { id: "slots", labelKey: "ui.nav.slots", icon: LayoutGrid, group: "setup" },
   { id: "merge", labelKey: "ui.nav.merge", icon: GitMerge, group: "setup" },
+  // The addon workshop (plans/addon_workshop/plan.md D3, D8): for every player, not only in the developer mode.
+  { id: "workshop", labelKey: "ui.nav.workshop", icon: Hammer, group: "service", also: ["workshopNew", "workshopAddon"] },
   {
     id: "dev",
     labelKey: "ui.nav.dev",

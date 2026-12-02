@@ -261,7 +261,7 @@
             {/if}
           </p>
         {/if}
-        <button class="ui-link link" onclick={() => navigate("addonAuthor")}>
+        <button class="ui-link link" onclick={() => navigate("workshop")}>
           {$_("ui.dev.tokens.openAuthor")}
           <ExternalLink size={12} />
         </button>

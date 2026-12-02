@@ -8,6 +8,8 @@
   let {
     kind,
     path = null,
+    src = null,
+    square = false,
     label = undefined,
     multiple = false,
     busy = false,
@@ -17,6 +19,10 @@
   }: {
     kind: "cover" | "banner" | "news" | "shot";
     path?: string | null;
+    /** A ready image URL (a data: URL of the workshop card) instead of a repo `path`. */
+    src?: string | null;
+    /** 1:1 (an addon icon). */
+    square?: boolean;
     label?: string;
     multiple?: boolean;
     busy?: boolean;
@@ -51,7 +57,8 @@
 <div
   class="slot {kind}"
   class:over
-  class:empty={!path}
+  class:empty={!path && !src}
+  class:square
   role="group"
   aria-label={label}
   ondragover={(e) => {
@@ -60,8 +67,8 @@
   }}
   ondragleave={() => (over = false)}
   ondrop={drop}>
-  {#if path}
-    <Cover {kind} {path} class="img" />
+  {#if path || src}
+    <Cover {kind} {path} {src} class="img" />
     <div class="tools">
       {#if pending}<span class="new">{$_("ui.dev.ed.newImage")}</span>{/if}
       <span class="sp"></span>
@@ -77,7 +84,7 @@
       <small>{$_("ui.dev.ed.dropHint")}</small>
     </button>
   {/if}
-  {#if busy && path}<div class="busy"><span class="spin"><LoaderCircle size={20} /></span></div>{/if}
+  {#if busy && (path || src)}<div class="busy"><span class="spin"><LoaderCircle size={20} /></span></div>{/if}
   <input bind:this={input} type="file" accept="image/*" {multiple} hidden onchange={changed} />
 </div>
 
@@ -97,6 +104,9 @@
   .slot.news,
   .slot.shot {
     aspect-ratio: 16 / 9;
+  }
+  .slot.square {
+    aspect-ratio: 1 / 1;
   }
   .slot.empty {
     border-style: dashed;

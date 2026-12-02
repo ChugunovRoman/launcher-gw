@@ -3,6 +3,7 @@
 import { addonsInvoke } from "./addons";
 import { mediaHandlers } from "./media";
 import { stage9Handlers } from "./stage9";
+import { workshopIntercept } from "./workshop";
 import { emitSync } from "./event";
 import * as fx from "./fixtures";
 import { startTimeline } from "./timeline";
@@ -466,6 +467,9 @@ const handlers: Record<string, Handler> = {
 
 export async function invoke<T>(cmd: string, args: Args = {}, _options?: unknown): Promise<T> {
   startTimeline();
+  // The addon workshop (./workshop.ts): workshop_*, and the author / test-connection commands of its folders
+  const ws = await workshopIntercept(cmd, args ?? {});
+  if (ws.handled) return ws.value as T;
   if (cmd.startsWith("addons_")) return (await addonsInvoke(cmd, args ?? {})) as T;
   const handler = handlers[cmd];
   if (!handler) {

@@ -24,7 +24,7 @@
 
   import { localVersions } from "../store/main";
   import { selectedVersion as launchVersion } from "../store/upload";
-  import { currentView, navigate, openSection, routeParams } from "../store/menu";
+  import { navigate, openSection, routeParams } from "../store/menu";
   import { addonsOpenTab } from "../store/addons";
   import { sourceLabel, type AvailableView, type InstalledView } from "../lib/addons";
 
@@ -216,8 +216,8 @@
       <UiButton icon={RefreshCw} loading={ctl.loading} disabled={ctl.loading || ctl.opBusy || !ctl.versionName} onclick={() => ctl.refresh()}>
         {$_("app.addons.refresh")}
       </UiButton>
-      <!-- The author mode (11 §9, K8): a view of its own, it needs no install of the game -->
-      <UiButton icon={PenTool} disabled={ctl.opBusy} onclick={() => currentView.select("addonAuthor")}>{$_("app.addonAuthor.open")}</UiButton>
+      <!-- The author mode (11 §9, K8) lives in the workshop (plans/addon_workshop D3): it needs no install of the game -->
+      <UiButton icon={PenTool} disabled={ctl.opBusy} onclick={() => openSection("workshop")}>{$_("app.addonAuthor.open")}</UiButton>
     {/snippet}
   </PageHeader>
 

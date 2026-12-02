@@ -42,6 +42,9 @@
   import AddonsView from "./Views/Addons.svelte";
   import AddonPageView from "./Views/AddonPage.svelte";
   import AddonAuthorView from "./Views/AddonAuthor.svelte";
+  import WorkshopView from "./Views/Workshop.svelte";
+  import WorkshopNewView from "./Views/WorkshopNew.svelte";
+  import WorkshopAddonView from "./Views/WorkshopAddon.svelte";
   import DevView from "./Views/Dev.svelte";
   import NewsView from "./Views/News.svelte";
   import { initStartup } from "./lib/startup";
@@ -67,6 +70,9 @@
     addons: AddonsView,
     addon: AddonPageView,
     addonAuthor: AddonAuthorView,
+    workshop: WorkshopView,
+    workshopNew: WorkshopNewView,
+    workshopAddon: WorkshopAddonView,
     slots: SlotsView,
     merge: MergeView,
     dev: DevView,

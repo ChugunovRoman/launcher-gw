@@ -1,8 +1,7 @@
 <script lang="ts">
   // Submenu of the development hub (concept DV-D1): sections + background jobs.
   import { _ } from "svelte-i18n";
-  import { Rocket, Package, PackageOpen, KeyRound, Image, Newspaper, Puzzle } from "lucide-svelte";
-  import { navigate } from "../../store/menu";
+  import { Rocket, Package, PackageOpen, KeyRound, Image, Newspaper } from "lucide-svelte";
   import { releasesBadge, tokenMasks, tokenMasksLoaded, type DevTab } from "./devState";
   import BackgroundJobs from "./BackgroundJobs.svelte";
   import { mediaEditor } from "./mediaEditorState.svelte";
@@ -61,12 +60,6 @@
       <Newspaper size={15} strokeWidth={1.6} />
       <span class="lbl">{$_("ui.dev.tab.news")}</span>
       {#if newsEditor.dirty}<span class="dirty" title={$_("ui.dev.ed.unsaved")}></span>{/if}
-    </button>
-
-    <div class="grp">{$_("ui.dev.group.addons")}</div>
-    <button class="row" onclick={() => navigate("addonAuthor")}>
-      <Puzzle size={15} strokeWidth={1.6} />
-      <span class="lbl">{$_("ui.dev.authorMode")}</span>
     </button>
   </div>
 
