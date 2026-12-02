@@ -1,30 +1,67 @@
 <script lang="ts">
   // "Addons" section: tiles of the addons installed into this version -> addon page.
-  // addons_get_state is heavy: loaded lazily (section visible or "Show" click), cached for the session.
+  // The list comes from addons_list_installed (the install alone: no catalog, no network, stage 9 A9) at once; what
+  // only the catalog knows (icons, updates, revoked, the state of the last start) comes from the heavy addons_get_state
+  // lazily: when it is already cached for the session, with `autoload`, or on "Updates and icons".
   import { _ } from "svelte-i18n";
-  import { onMount } from "svelte";
+  import { untrack } from "svelte";
   import { ArrowRight, RefreshCw, AlertTriangle, Puzzle } from "lucide-svelte";
   import { UiButton, Badge, Alert, EmptyState } from "../../ui";
   import AddonImage from "../Addons/AddonImage.svelte";
   import { navigate, openSection } from "../../store/menu";
-  import { isBadCompat, addonsError, type InstalledView } from "../../lib/addons";
+  import { isBadCompat, addonsError, listInstalledAddons, type InstalledLight, type InstalledView } from "../../lib/addons";
   import { versionAddons, loadVersionAddons, installedAddonSource } from "../../lib/versionActions";
 
   let { versionName, autoload = false }: { versionName: string; autoload?: boolean } = $props();
 
-  let root = $state<HTMLElement | null>(null);
-  let st = $derived($versionAddons.get(versionName));
+  type LightState = { state: "loading" | "ok" | "error"; items: InstalledLight[]; error?: string };
+  let light = $state<LightState | null>(null);
+  let lightSeq = 0;
 
-  function load(force = false) {
+  // The catalog state of this version, when loaded (session cache of lib/versionActions)
+  let st = $derived($versionAddons.get(versionName));
+  let fullById = $derived(new Map((st?.items ?? []).map((a) => [a.id, a] as const)));
+
+  async function loadLight() {
+    const mine = ++lightSeq;
+    const name = versionName;
+    light = { state: "loading", items: light?.items ?? [] };
+    try {
+      const items = await listInstalledAddons(name);
+      if (mine === lightSeq) light = { state: "ok", items };
+    } catch (e) {
+      if (mine !== lightSeq) return;
+      const info = addonsError(e);
+      light = { state: "error", items: [], error: info.code ? $_(info.key) : `${e}` };
+    }
+  }
+
+  function loadCatalog(force = false) {
     void loadVersionAddons(versionName, force);
   }
 
+  function reload() {
+    void loadLight();
+    if (st) loadCatalog(true);
+  }
+
+  // Again for another version (untracked: loadLight reads and writes `light`)
+  $effect(() => {
+    void versionName;
+    untrack(() => {
+      void loadLight();
+      if (autoload) loadCatalog();
+    });
+  });
+
   /** A short problem text of an installed addon (null when fine). */
-  function problem(a: InstalledView): string | null {
-    if (a.error) {
-      const info = addonsError(a.error);
-      return info.code ? $_(info.key) : a.error;
+  function problem(l: InstalledLight, a: InstalledView | undefined): string | null {
+    const error = a?.error ?? l.error;
+    if (error) {
+      const info = addonsError(error);
+      return info.code ? $_(info.key) : error;
     }
+    if (!a) return null;
     if (a.catalogStatus) return $_("ui.versions.addons.catalogStatus", { values: { status: a.catalogStatus } });
     if (a.reportState === "failed") return a.reportReason ?? $_("ui.versions.addons.failed");
     if (isBadCompat(a.compat)) return $_("ui.versions.addons.incompatible");
@@ -32,81 +69,75 @@
     return null;
   }
 
-  onMount(() => {
-    if (autoload) load();
-    if (!root || typeof IntersectionObserver === "undefined") return;
-    const io = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((e) => e.isIntersecting)) {
-          load();
-          io.disconnect();
-        }
-      },
-      { rootMargin: "120px" },
-    );
-    io.observe(root);
-    return () => io.disconnect();
-  });
+  /** The catalog of a light entry (no `sourceState` without the catalog state: the marker alone). */
+  function lightSource(l: InstalledLight, a: InstalledView | undefined): string | null {
+    if (a) return installedAddonSource(a);
+    return l.source === "index" && l.catalog ? l.catalog : null;
+  }
 </script>
 
-<div bind:this={root} class="wrap">
+<div class="wrap">
   <div class="head">
     <span class="ui-muted small">{$_("ui.versions.addons.hint")}</span>
     <span class="sp"></span>
-    {#if st?.state === "ok"}
-      <button class="ui-link small lnk" onclick={() => load(true)}><RefreshCw size={12} />{$_("ui.versions.addons.reload")}</button>
+    {#if light?.state === "ok" && light.items.length > 0 && !st}
+      <button class="ui-link small lnk" onclick={() => loadCatalog()}><RefreshCw size={12} />{$_("ui.addons.light.catalogInfo")}</button>
+    {:else if light?.state === "ok"}
+      <button class="ui-link small lnk" onclick={reload} disabled={st?.state === "loading"}><RefreshCw size={12} />{$_("ui.versions.addons.reload")}</button>
     {/if}
     <button class="ui-link small lnk" onclick={() => openSection("addons")}>{$_("ui.versions.addons.all")}<ArrowRight size={13} /></button>
   </div>
 
-  {#if !st}
-    <div class="lazy">
-      <UiButton icon={Puzzle} onclick={() => load()}>{$_("ui.common.show")}</UiButton>
-    </div>
-  {:else if st.state === "loading" && st.items.length === 0}
+  {#if !light || (light.state === "loading" && light.items.length === 0)}
     <div class="grid">
       {#each Array(4) as _s}
         <div class="tile skel"></div>
       {/each}
     </div>
-  {:else if st.state === "error"}
-    <Alert tone="warn" title={$_("ui.versions.addons.loadFailed")} text={st.error}>
+  {:else if light.state === "error"}
+    <Alert tone="warn" title={$_("ui.versions.addons.loadFailed")} text={light.error}>
       {#snippet actions()}
-        <UiButton size="sm" onclick={() => load(true)}>{$_("ui.common.retry")}</UiButton>
+        <UiButton size="sm" onclick={() => loadLight()}>{$_("ui.common.retry")}</UiButton>
       {/snippet}
     </Alert>
-  {:else if st.items.length === 0}
+  {:else if light.items.length === 0}
     <EmptyState icon={Puzzle} title={$_("ui.versions.addons.none")}>
       <UiButton onclick={() => openSection("addons")}>{$_("ui.versions.addons.openCatalog")}</UiButton>
     </EmptyState>
   {:else}
+    {#if st?.state === "error"}
+      <Alert tone="warn" compact title={$_("ui.addons.light.catalogFailed")} text={st.error} />
+    {/if}
     <div class="grid">
-      {#each st.items as a (a.id)}
-        {@const p = problem(a)}
+      {#each light.items as l (l.id)}
+        {@const a = fullById.get(l.id)}
+        {@const p = problem(l, a)}
+        {@const src = lightSource(l, a)}
+        {@const name = a?.name ?? l.name}
         <button
           class="tile"
-          class:off={!a.enabled}
+          class:off={!l.enabled}
           class:bad={!!p}
-          title={p ?? a.name}
-          onclick={() => navigate("addon", { id: a.id, source: installedAddonSource(a) ?? "", versionName })}>
+          title={p ?? name}
+          onclick={() => navigate("addon", { id: l.id, source: src ?? "", versionName })}>
           <AddonImage
-            id={a.id}
-            rev={a.rev}
-            path={a.icon}
-            placeholder={a.name}
+            id={l.id}
+            rev={a?.rev ?? null}
+            path={a?.icon ?? l.icon}
+            placeholder={name}
             {versionName}
-            source={installedAddonSource(a) ?? ""}
+            source={src ?? ""}
             style="width: 44px; height: 44px; flex: none;" />
           <div class="body">
-            <b>{a.name}</b>
-            <span class="ui-dim">{a.version ?? "—"}</span>
+            <b>{name}</b>
+            <span class="ui-dim">{l.version ?? "—"}</span>
             <div class="tags">
-              {#if a.enabled}
+              {#if l.enabled}
                 <Badge tone="green">{$_("ui.versions.addons.enabled")}</Badge>
               {:else}
                 <Badge>{$_("ui.versions.addons.disabled")}</Badge>
               {/if}
-              {#if a.update}<Badge tone="amber">{$_("ui.versions.addons.update")}</Badge>{/if}
+              {#if a?.update}<Badge tone="amber">{$_("ui.versions.addons.update")}</Badge>{/if}
             </div>
             {#if p}
               <span class="prob ui-danger"><AlertTriangle size={11} /> {p}</span>
@@ -140,12 +171,6 @@
     align-items: center;
     gap: 4px;
     white-space: nowrap;
-  }
-  .lazy {
-    display: flex;
-    justify-content: center;
-    padding: 18px;
-    border: 1px dashed var(--c-line);
   }
   .grid {
     display: grid;

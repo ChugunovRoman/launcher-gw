@@ -101,8 +101,13 @@
           "beta": "Beta version",
           "withdrawn": "The version is withdrawn and cannot be installed",
           "replaces": "Replaces game files: {count} ({texts} of them merged with the game)",
-          "size": "Download {download} · on disk {unpacked}"
+          "size": "Download {download} · on disk {unpacked}",
+          "replacesLoading": "Checking which game files this version replaces…"
         }
+      },
+      "light": {
+        "catalogInfo": "Updates and icons",
+        "catalogFailed": "Catalog unavailable — showing install data only"
       }
     }
   }

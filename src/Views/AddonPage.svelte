@@ -24,10 +24,11 @@
   import { localVersions } from "../store/main";
   import { selectedVersion as launchVersion } from "../store/upload";
   import { cardCompat, dependsIds, ownsFolder, sizeText, type AddonDetails } from "../lib/addons";
-  import { createDetailsLoader, openUrl } from "../lib/addonPage";
+  import { createDetailsLoader, createReplacesLoader, openUrl } from "../lib/addonPage";
 
   const ctl = new AddonsCtl();
   const loader = createDetailsLoader();
+  const replacesLoader = createReplacesLoader();
 
   let id = $derived(String($routeParams.id ?? ""));
   let source = $derived(($routeParams.source as string | null | undefined) ?? null);
@@ -96,6 +97,29 @@
     error = r.error;
     errorCode = r.code;
   }
+
+  // "What will happen" tells the replaced files of the version picked there (stage 9 A11): the card has them of the
+  // recommended one only, another version asks the backend for its own (once per addon/version/game/language)
+  let replacesLoading = $state(false);
+  let replacesAsked = "";
+  $effect(() => {
+    const d = details;
+    const v = selected;
+    if (!d || !v || v === d.replacesVersion || !d.versions.some((x) => x.v === v)) return;
+    const [game, lang] = [ctl.versionName, $locale ?? ""];
+    const key = `${d.sourceId}/${d.id}@${v}|${game}|${lang}`;
+    if (key === replacesAsked) return;
+    replacesAsked = key;
+    replacesLoading = true;
+    void replacesLoader.load(d.id, game, lang, d.sourceId, v).then((r) => {
+      if (!r) return;
+      replacesLoading = false;
+      // Patch only the card it was asked for (another addon may be open by now)
+      if (details && details.id === d.id && details.sourceId === d.sourceId) {
+        details = { ...details, replaces: r.replaces, replacesVersion: r.replaces ? r.replacesVersion : v };
+      }
+    });
+  });
 
   function retry() {
     if (id && ctl.versionName) loadDetails(id, ctl.versionName, get(locale) ?? "", source);
@@ -306,7 +330,7 @@
 
       <aside class="right">
         {#if details}
-          <ImpactPanel {ctl} {details} {installed} {fromCatalog} {otherSource} bind:selected onShowFiles={showFiles} />
+          <ImpactPanel {ctl} {details} {installed} {fromCatalog} {otherSource} {replacesLoading} bind:selected onShowFiles={showFiles} />
 
           {#if shown}
             <Panel title={$_("ui.addons.page.versionTitle", { values: { version: shown.v } })}>

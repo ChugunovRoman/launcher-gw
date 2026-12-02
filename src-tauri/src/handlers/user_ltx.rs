@@ -119,6 +119,8 @@ pub(crate) fn resolve_active_version(config: &AppConfig) -> Option<Version> {
       engine_edition: None,
       engine_pin: None,
       manifest: None,
+      origin: crate::configs::AppConfig::VersionOrigin::Main,
+      published_at: None,
     });
   }
 
@@ -502,6 +504,7 @@ mod tests {
       engine_edition: None,
       engine_pin: None,
       manifest: None,
+      ..Default::default()
     }
   }
 

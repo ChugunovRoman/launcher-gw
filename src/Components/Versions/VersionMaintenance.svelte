@@ -25,6 +25,10 @@
     moveVersion,
     deleteVersion,
   } from "../../lib/versionActions";
+  import { onMount } from "svelte";
+  import { locale } from "svelte-i18n";
+  import { formatDateTime } from "../../lib/news";
+  import { versionStats, statsFor, initVersionStats } from "../../lib/versionStats";
 
   let { version }: { version: Version } = $props();
 
@@ -44,6 +48,9 @@
   let deleting = $derived($removeVersionInProcess && $removeVersion?.name === name);
   let gameRunning = $derived($gameStatus.running && $gameStatus.version_name === name);
   let badCount = $derived(report ? report.missing.length + report.size_mismatch.length + report.hash_mismatch.length : 0);
+  // Stage 9 A4: outcome of the last check, kept by the backend across restarts.
+  let lastVerify = $derived(statsFor($versionStats, version)?.last_verify ?? null);
+  onMount(initVersionStats);
 
   let expanded = $state<Record<string, boolean>>({});
   let groups = $derived(
@@ -66,6 +73,18 @@
     {/snippet}
 
     <p class="ui-dim small note">{$_("app.verify.zipNote")}</p>
+
+    {#if lastVerify && !isVerifying}
+      <div class="small last">
+        <span class="ui-muted">{$_("ui.versions.maint.lastCheck", { values: { date: formatDateTime(lastVerify.at, $locale) } })}</span>
+        {" · "}
+        {#if lastVerify.ok}
+          <span class="ui-ok">{$_("ui.versions.maint.lastCheckOk")}</span>
+        {:else}
+          <span class="ui-danger">{$_("ui.versions.maint.lastCheckBad", { values: { broken: lastVerify.broken, missing: lastVerify.missing } })}</span>
+        {/if}
+      </div>
+    {/if}
 
     {#if isVerifying && vp}
       <div class="progress">
@@ -130,7 +149,7 @@
           {engineRepairing ? $_("app.verify.repairing") : $_("app.verify.repairEngine")}
         </UiButton></div>
       {/if}
-    {:else if !isVerifying && !verr}
+    {:else if !isVerifying && !verr && !lastVerify}
       <div class="small ui-muted">{$_("ui.versions.maint.notChecked")}</div>
     {/if}
   </Panel>

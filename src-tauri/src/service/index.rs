@@ -142,6 +142,10 @@ pub struct IndexPatch {
   /// from its manifest. None = not known (an older index or manifest).
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub first_party_plugins: Option<Vec<crate::handlers::dto::FirstPartyPlugin>>,
+  /// Publish date of the patch release (RFC3339) from the provider API
+  /// (stage 9 A2). None = an index published before the field existed.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub published_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -178,6 +182,10 @@ pub struct ReleaseIndexEntry {
   /// known (an older index or manifest).
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub first_party_plugins: Option<Vec<crate::handlers::dto::FirstPartyPlugin>>,
+  /// Publish date of the release (RFC3339) from the provider API (stage 9
+  /// A2). None = an index published before the field existed.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub published_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -334,5 +342,26 @@ mod tests {
     let json = r#"{"schema":1,"generated_at":"2026-09-11T00:00:00Z","launcher":{"version":"0.0.0","assets":[]},"releases":[]}"#;
     let parsed: ReleaseIndex = serde_json::from_str(json).unwrap();
     assert!(parsed.users.is_empty());
+  }
+
+  #[test]
+  fn published_at_is_optional_and_round_trips() {
+    // Stage 9 A2: entries and patches of an index published before the dates.
+    let old = r#"{"name":"GW","path":"GW","tag":"v1","manifest":"https://x/manifest.json",
+      "patches":[{"tag":"p1"}]}"#;
+    let entry: ReleaseIndexEntry = serde_json::from_str(old).unwrap();
+    assert_eq!(entry.published_at, None);
+    assert_eq!(entry.patches[0].published_at, None);
+    // Not written while unknown: older launchers see the same index.
+    let json = serde_json::to_string(&entry).unwrap();
+    assert!(!json.contains("published_at"), "{}", json);
+
+    let mut entry = entry;
+    entry.published_at = Some("2026-10-01T12:00:00Z".to_string());
+    entry.patches[0].published_at = Some("2026-10-05T08:30:00Z".to_string());
+    let json = serde_json::to_string(&entry).unwrap();
+    let back: ReleaseIndexEntry = serde_json::from_str(&json).unwrap();
+    assert_eq!(back.published_at.as_deref(), Some("2026-10-01T12:00:00Z"));
+    assert_eq!(back.patches[0].published_at.as_deref(), Some("2026-10-05T08:30:00Z"));
   }
 }

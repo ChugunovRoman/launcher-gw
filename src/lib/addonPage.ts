@@ -16,10 +16,21 @@ import {
 } from "./addons";
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Covers of the catalog tiles: `AvailableView` has no screenshots, the card has. The first screenshot of every card read
-// in this session is kept here, so a tile shows it once its page was opened (no new backend call).
+// Covers of the catalog tiles: the views carry `cover` (the first screenshot, stage 9 A10); the first screenshot of
+// every card read in this session is kept here too (the card is newer than a cached list), with priority.
 
+/** `path` of the cover in `catalog/` of the addon, `rev` of that `catalog/`, `source` — its catalog. */
 export type CoverRef = { path: string; rev: string | null; source: string };
+
+/**
+ * The cover of a tile: the first screenshot of the card read in this session, else `cover` of the view (stage 9 A10:
+ * the backend sends the first screenshot of the catalog card with the list), else none — the built-in art.
+ */
+export function tileCover(known: CoverRef | undefined, cover: string | null | undefined, rev: string | null, source: string | null): CoverRef | undefined {
+  if (known) return known;
+  if (cover && source) return { path: cover, rev, source };
+  return undefined;
+}
 
 export const addonCovers = writable<Record<string, CoverRef>>({});
 
@@ -53,6 +64,34 @@ export function createDetailsLoader() {
         if (mine !== seq) return null;
         const info = addonsError(e);
         return { details: null, error: `${get(_)(info.key)} ${info.detail}`.trim(), code: info.code };
+      }
+    },
+    cancel() {
+      seq++;
+    },
+  };
+}
+
+/** The replaced files of one version of a card (stage 9 A11). */
+export type ReplacesResult = Pick<AddonDetails, "replaces" | "replacesVersion">;
+
+/**
+ * Reads `replaces` of the version picked in "What will happen" (`addons_get_details` with `version`). Drops older
+ * answers like `createDetailsLoader`; a failure gives "not known" (null), never an error of the page.
+ */
+export function createReplacesLoader() {
+  let seq = 0;
+  return {
+    async load(id: string, versionName: string, lang: string, source: string | undefined, version: string): Promise<ReplacesResult | null> {
+      const mine = ++seq;
+      try {
+        const d = await getAddonDetails(id, versionName || undefined, lang, source, version);
+        if (mine !== seq) return null;
+        return { replaces: d.replaces, replacesVersion: d.replacesVersion };
+      } catch (e) {
+        if (mine !== seq) return null;
+        console.info("addons: replaces of", id, version, e);
+        return { replaces: null, replacesVersion: null };
       }
     },
     cancel() {

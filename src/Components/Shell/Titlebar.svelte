@@ -16,6 +16,7 @@
     newLauncherVersionDownloaded,
     startupState,
   } from "../../store/main";
+  import { initLauncherUpdate, launcherUpdateError, retryLauncherUpdate } from "../../lib/launcherUpdate";
 
   let isMaximized = $state(false);
   let version = $state("0.1.0");
@@ -57,6 +58,7 @@
   }
 
   onMount(async () => {
+    void initLauncherUpdate();
     version = await getVersion();
     loadLang();
   });
@@ -70,6 +72,7 @@
 
   let server = $derived($startupState.providers.status as "ok" | "pending" | "error");
   let launcherState = $derived.by(() => {
+    if ($launcherUpdateError) return "failed";
     if ($launcherDwnNeedUpdate && $launcherDwnVersion) return $launcherDwnProgress >= 100 ? "ready" : "downloading";
     if (!$launcherDwnNeedUpdate && $launcherDwnVersion) return "latest";
     if (server === "pending") return "checking";
@@ -96,7 +99,12 @@
     </span>
     {#if launcherState !== "none"}
       <span class="sep"></span>
-      {#if launcherState === "ready"}
+      {#if launcherState === "failed"}
+        <span class="lnch err" title={$launcherUpdateError?.error ?? ""}>
+          {$_(`ui.titlebar.launcher.failed.${$launcherUpdateError?.stage ?? "check"}`)}
+          <button class="restart" onclick={retryLauncherUpdate}><RefreshCw size={12} />{$_("ui.titlebar.launcher.retry")}</button>
+        </span>
+      {:else if launcherState === "ready"}
         <span class="lnch warn">
           {$_("ui.titlebar.launcher.ready", { values: { version: $launcherDwnVersion } })}
           <button class="restart" onclick={restartApp}><RefreshCw size={12} />{$_("ui.titlebar.launcher.restart")}</button>

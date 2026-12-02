@@ -1,13 +1,13 @@
 <script lang="ts">
-  // A tile of the catalog (concept AD-B2): the cover (the first screenshot once the card was read, else the icon on a
-  // built-in art), the badges of the state, name, summary, authors, ★ / ⬇; the actions on hover / focus. A click
-  // anywhere else opens the addon page.
+  // A tile of the catalog (concept AD-B2): the cover (the first screenshot of the card — from the list (`cover`) or
+  // the card once read — else the icon on a built-in art), the badges of the state, name, summary, authors, ★ / ⬇; the
+  // actions on hover / focus. A click anywhere else opens the addon page.
   import { _ } from "svelte-i18n";
   import { Download, Star } from "lucide-svelte";
   import { Badge, Cover, UiButton } from "../../ui";
   import AddonImage from "./AddonImage.svelte";
   import CompatTag from "./CompatTag.svelte";
-  import { addonCovers, coverKey } from "../../lib/addonPage";
+  import { addonCovers, coverKey, tileCover } from "../../lib/addonPage";
   import { cardCompat, type AvailableView } from "../../lib/addons";
   import { addonsUi, type AddonsCtl } from "./addonsCtl.svelte";
 
@@ -18,7 +18,7 @@
   let otherSource = $derived(!!mine && mine.source === "index" && !a.installedHere);
   let position = $derived(mine ? ctl.installed.indexOf(mine) + 1 : 0);
   let beta = $derived(!!a.recommended && !!a.versions.find((v) => v.v === a.recommended)?.pre);
-  let cover = $derived($addonCovers[coverKey(a.source, a.id)]);
+  let cover = $derived(tileCover($addonCovers[coverKey(a.source, a.id)], a.cover, a.rev, a.source));
   let why = $derived(ctl.lockReason || undefined);
 
   function key(e: KeyboardEvent) {

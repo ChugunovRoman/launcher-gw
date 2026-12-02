@@ -20,7 +20,58 @@ use tauri::path::BaseDirectory;
 use tauri::Manager;
 use uuid::Uuid;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Where a `Version` record came from (stage 9 A1). Old configs and indexes
+/// have no such field and read as `Unknown`; saved installed versions are
+/// migrated on load (`AppConfig::migrate_version_origins`).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum VersionOrigin {
+  /// From the release index / provider API (downloaded by the launcher).
+  Catalog,
+  /// The game the launcher sits in (install dir).
+  Main,
+  /// Added by the player from a local folder.
+  Manual,
+  /// Found by scanning the versions directory.
+  Scan,
+  #[default]
+  #[serde(other)]
+  Unknown,
+}
+
+/// Per-version stats kept by the launcher (stage 9 A3-A5). All times are
+/// RFC3339 UTC strings.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct VersionStats {
+  #[serde(default)]
+  pub installed_at: Option<String>,
+  #[serde(default)]
+  pub last_launched_at: Option<String>,
+  #[serde(default)]
+  pub last_verify: Option<VerifyStat>,
+}
+
+/// Result of the last integrity check of a version.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct VerifyStat {
+  #[serde(default)]
+  pub at: String,
+  #[serde(default)]
+  pub ok: bool,
+  #[serde(default)]
+  pub total: u32,
+  #[serde(default)]
+  pub broken: u32,
+  #[serde(default)]
+  pub missing: u32,
+}
+
+/// Current UTC time as an RFC3339 string (seconds precision).
+pub fn now_rfc3339() -> String {
+  chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Version {
   #[serde(default)]
   pub id: u32,
@@ -57,6 +108,13 @@ pub struct Version {
   pub engine_pin: Option<String>,
 
   pub manifest: Option<ReleaseManifest>,
+
+  /// Where this record came from (stage 9 A1).
+  #[serde(default, deserialize_with = "de_or_default")]
+  pub origin: VersionOrigin,
+  /// Release date from the index (RFC3339), when known (stage 9 A2).
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub published_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -559,6 +617,18 @@ pub struct AppConfig {
   #[serde(default, deserialize_with = "de_or_default", skip_serializing_if = "Vec::is_empty")]
   pub addon_sources_broken: Vec<Value>,
 
+  /// Per-version stats keyed by the version name (stage 9 A3-A5): install
+  /// date, last launch, last integrity check.
+  #[serde(default, deserialize_with = "de_or_default")]
+  pub version_stats: HashMap<String, VersionStats>,
+  /// "Don't remind until the next patch" of the startup check (stage 9 A8):
+  /// version -> signature of the patch set the player snoozed.
+  #[serde(default, deserialize_with = "de_or_default")]
+  pub startup_snooze: HashMap<String, String>,
+  /// Ids of the project news the player has seen (stage 9 §1.2: the "new" badge). Bounded, newest last.
+  #[serde(default, deserialize_with = "de_or_default")]
+  pub news_seen: Vec<String>,
+
   // SKIPED PROPS
   #[serde(skip)]
   pub path: String,
@@ -614,6 +684,9 @@ impl Default for AppConfig {
       addons_gw_merge_path: None,
       addon_sources: Vec::new(),
       addon_sources_broken: Vec::new(),
+      version_stats: HashMap::new(),
+      startup_snooze: HashMap::new(),
+      news_seen: Vec::new(),
     }
   }
 }
@@ -649,6 +722,26 @@ impl AppConfig {
   pub fn installed_version_mut(&mut self, name: &str) -> Option<&mut Version> {
     let key = self.installed_key(name)?;
     self.installed_versions.get_mut(&key)
+  }
+
+  /// Stats of the version `name`, created empty when missing (stage 9 A3-A5).
+  pub fn stats_mut(&mut self, name: &str) -> &mut VersionStats {
+    self.version_stats.entry(name.to_string()).or_default()
+  }
+
+  /// Stage 9 A1 migration: saved installed versions written before `origin`
+  /// existed read as `Unknown`. One with a manifest came from the catalog,
+  /// the others were added by hand (the main version is detected at runtime).
+  /// Returns true when something changed.
+  pub fn migrate_version_origins(&mut self) -> bool {
+    let mut changed = false;
+    for v in self.installed_versions.values_mut() {
+      if v.origin == VersionOrigin::Unknown {
+        v.origin = if v.manifest.is_some() { VersionOrigin::Catalog } else { VersionOrigin::Manual };
+        changed = true;
+      }
+    }
+    changed
   }
 
   /// Загружает конфиг из файла. Если файла нет — создаёт новый с first_run = true.
@@ -844,6 +937,11 @@ impl AppConfig {
     if config.latest_pid != -1 {
       log::info!("Migration: dropping legacy latest_pid {} (superseded by tracked_game)", config.latest_pid);
       config.latest_pid = -1;
+    }
+
+    // Stage 9 A1: saved installed versions get their origin.
+    if config.migrate_version_origins() {
+      log::info!("Migration: set the origin of installed versions");
     }
 
     // Sanitize: drop a progress_upload that was left as an empty object `{}`
@@ -1155,5 +1253,53 @@ mod tests {
     // A stale saved list must not override a non-empty value.
     assert_eq!(latest, "2560x1440 (144Hz)");
     assert_eq!(current, "1920x1080 (60Hz)");
+  }
+
+  #[test]
+  fn old_config_without_stage9_fields_parses_and_migrates_origins() {
+    // A config written before origin / version_stats / startup_snooze.
+    let json = r#"{
+      "lang": "ru",
+      "installed_versions": {
+        "GW": {"name": "GW", "path": "GW", "installed_path": "C:/v/GW", "engine_path": null, "fsgame_path": null,
+               "userltx_path": null, "manifest": {"total_files_count": 1, "total_size": 1, "compressed_size": 1, "files": []}},
+        "Mine": {"name": "Mine", "path": "Mine", "installed_path": "C:/v/Mine", "engine_path": null, "fsgame_path": null,
+                 "userltx_path": null, "manifest": null}
+      },
+      "versions": [{"name": "GW", "path": "GW", "engine_path": null, "fsgame_path": null, "userltx_path": null, "manifest": null}]
+    }"#;
+    let mut cfg: AppConfig = serde_json::from_str(json).unwrap();
+    assert!(cfg.version_stats.is_empty());
+    assert!(cfg.startup_snooze.is_empty());
+    assert_eq!(cfg.versions[0].origin, VersionOrigin::Unknown);
+    assert_eq!(cfg.versions[0].published_at, None);
+
+    assert!(cfg.migrate_version_origins());
+    assert_eq!(cfg.installed_versions["GW"].origin, VersionOrigin::Catalog);
+    assert_eq!(cfg.installed_versions["Mine"].origin, VersionOrigin::Manual);
+    assert!(!cfg.migrate_version_origins(), "second run changes nothing");
+  }
+
+  #[test]
+  fn version_origin_and_stats_round_trip() {
+    let v: Version = serde_json::from_str(r#"{"origin": "scan", "published_at": "2026-10-01T00:00:00Z"}"#).unwrap();
+    assert_eq!(v.origin, VersionOrigin::Scan);
+    // A value from a newer build reads as unknown, not as an error.
+    let v2: Version = serde_json::from_str(r#"{"origin": "future"}"#).unwrap();
+    assert_eq!(v2.origin, VersionOrigin::Unknown);
+    let json = serde_json::to_value(&v).unwrap();
+    assert_eq!(json["origin"], "scan");
+    assert_eq!(json["published_at"], "2026-10-01T00:00:00Z");
+
+    let mut cfg: AppConfig = serde_json::from_str(r#"{"lang": "ru"}"#).unwrap();
+    cfg.stats_mut("GW").last_verify = Some(VerifyStat { at: now_rfc3339(), ok: false, total: 10, broken: 2, missing: 1 });
+    cfg.stats_mut("GW").last_launched_at = Some("2026-10-02T10:00:00Z".to_string());
+    cfg.startup_snooze.insert("GW".to_string(), "p1|p2".to_string());
+    let back: AppConfig = serde_json::from_value(serde_json::to_value(&cfg).unwrap()).unwrap();
+    assert_eq!(back.version_stats, cfg.version_stats);
+    assert_eq!(back.startup_snooze["GW"], "p1|p2");
+    // Stats written partially (an older entry) still read.
+    let s: VersionStats = serde_json::from_str(r#"{"last_verify": {"at": "x"}}"#).unwrap();
+    assert_eq!(s.last_verify.unwrap().total, 0);
   }
 }

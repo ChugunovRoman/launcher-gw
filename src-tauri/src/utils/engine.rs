@@ -833,6 +833,7 @@ mod tests {
       engine_edition: edition.map(str::to_string),
       engine_pin: None,
       manifest: None,
+      ..Default::default()
     }
   }
 

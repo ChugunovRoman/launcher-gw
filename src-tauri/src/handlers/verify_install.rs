@@ -374,6 +374,25 @@ pub async fn verify_installed_version(
     report.engine_needs_update
   );
 
+  // Stage 9 A4: remember the outcome for the version page.
+  {
+    let broken = (report.size_mismatch.len() + report.hash_mismatch.len() + report.engine_files.len()) as u32;
+    let missing = report.missing.len() as u32;
+    let stat = crate::configs::AppConfig::VerifyStat {
+      at: crate::configs::AppConfig::now_rfc3339(),
+      ok: broken == 0 && missing == 0 && !report.engine_needs_update,
+      total: total_files,
+      broken,
+      missing,
+    };
+    let mut cfg = app_config.lock().await;
+    cfg.stats_mut(&version.name).last_verify = Some(stat);
+    if let Err(e) = cfg.save() {
+      log::warn!("verify_installed_version: config save failed: {}", e);
+    }
+    crate::handlers::release::emit_version_stats_changed(&app, &cfg);
+  }
+
   Ok(report)
 }
 

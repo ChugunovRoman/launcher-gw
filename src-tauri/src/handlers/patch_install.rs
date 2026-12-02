@@ -43,6 +43,8 @@ pub struct PatchInfo {
   /// the release index; the API fallback below pulls the manifest for the
   /// next-to-install patch only.
   pub breaks_saves: bool,
+  /// Publish date of the patch (RFC3339, stage 9 A2); None in old indexes.
+  pub published_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -411,6 +413,7 @@ pub(crate) async fn get_version_patches_impl(
           is_next,
           updated_fields: patch.updated_fields.clone(),
           breaks_saves: patch.breaks_saves,
+          published_at: patch.published_at.clone(),
         });
       }
 
@@ -496,6 +499,7 @@ pub(crate) async fn get_version_patches_impl(
       is_next,
       updated_fields: Vec::new(),
       breaks_saves,
+      published_at: Some(release.release_date().to_string()).filter(|d| !d.is_empty()),
     });
   }
 

@@ -13,6 +13,7 @@ pub mod faction_settings;
 pub mod logger;
 pub mod merge;
 pub mod merge_patch;
+pub mod media;
 pub mod patch_install;
 pub mod patches;
 pub mod permissions;

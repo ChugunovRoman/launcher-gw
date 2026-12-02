@@ -79,6 +79,8 @@ export interface AvailableView {
   installedVersion: string | null;
   /** The installed addon of this id came from this source (its updates come from here). */
   installedHere: boolean;
+  /** The first screenshot of the card (a path in `catalog/`): the art of the tile (stage 9 A10). */
+  cover?: string | null;
 }
 
 export interface PluginState {
@@ -126,6 +128,26 @@ export interface InstalledView {
    * is at another address than the addon came from (decision 61/1: updates only by "Change the source").
    */
   sourceState: string | null;
+  /** The first screenshot of its catalog card (a path in `catalog/`), when the card is known (stage 9 A10). */
+  cover?: string | null;
+}
+
+/** An installed addon of the light list (`addons_list_installed`, stage 9 A9): the install alone, no catalog. */
+export interface InstalledLight {
+  id: string;
+  /** `[addon] name` of its addon.ltx, else the id. */
+  name: string;
+  version: string | null;
+  typeName: string;
+  enabled: boolean;
+  listed: boolean;
+  trust: Trust | string;
+  source: string | null;
+  catalog: string | null;
+  linked: boolean;
+  error: string | null;
+  /** Not known without the catalog (always null now). */
+  icon: string | null;
 }
 
 export interface CatalogInfo {
@@ -491,9 +513,23 @@ export function getAddonsState(versionName?: string, force = false, lang?: strin
   return call<AddonsOverview>("addons_get_state", { versionName: opt(versionName), force, lang: lang || undefined });
 }
 
-/** `lang` — the locale of the launcher now (the description file: 11 §3.3); `source` — the catalog of the card (K10). */
-export function getAddonDetails(id: string, versionName?: string, lang?: string, source?: string): Promise<AddonDetails> {
-  return call<AddonDetails>("addons_get_details", { versionName: opt(versionName), id, lang: lang || undefined, source: source || undefined });
+/**
+ * `lang` — the locale of the launcher now (the description file: 11 §3.3); `source` — the catalog of the card (K10);
+ * `version` — the version whose replaced files (`replaces`) the card tells (stage 9 A11); none — the recommended one.
+ */
+export function getAddonDetails(id: string, versionName?: string, lang?: string, source?: string, version?: string): Promise<AddonDetails> {
+  return call<AddonDetails>("addons_get_details", {
+    versionName: opt(versionName),
+    id,
+    lang: lang || undefined,
+    source: source || undefined,
+    version: version || undefined,
+  });
+}
+
+/** The installed addons of a version from the install alone: no catalog, no network (stage 9 A9). */
+export function listInstalledAddons(versionName: string): Promise<InstalledLight[]> {
+  return call<InstalledLight[]>("addons_list_installed", { versionName });
 }
 
 /**

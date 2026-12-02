@@ -617,6 +617,152 @@ pub async fn get_startup_state(tracker: tauri::State<'_, Arc<StartupTracker>>) -
   Ok(tracker.snapshot().await)
 }
 
+// ---------------------------------------------------------------------------
+// Token check (Dev hub → Tokens)
+// ---------------------------------------------------------------------------
+
+/// No token is saved for the provider.
+pub const TOKEN_ERR_NOT_SET: &str = "TOKEN_NOT_SET";
+/// The provider rejected the token (401).
+pub const TOKEN_ERR_INVALID: &str = "TOKEN_INVALID";
+/// The token is valid but has no access / rate limited (403).
+pub const TOKEN_ERR_FORBIDDEN: &str = "TOKEN_FORBIDDEN";
+/// The request did not reach the provider.
+pub const TOKEN_ERR_NETWORK: &str = "TOKEN_NETWORK";
+/// Unknown provider id.
+pub const TOKEN_ERR_UNKNOWN_PROVIDER: &str = "TOKEN_UNKNOWN_PROVIDER";
+
+/// Result of `check_provider_token`. `error` is an error code (see TOKEN_ERR_*
+/// or `TOKEN_HTTP_<status>`), never the token itself.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct TokenCheckResult {
+  pub ok: bool,
+  #[serde(default)]
+  pub login: Option<String>,
+  #[serde(default)]
+  pub scopes: Vec<String>,
+  #[serde(default)]
+  pub error: Option<String>,
+}
+
+impl TokenCheckResult {
+  fn fail(code: &str) -> Self {
+    Self {
+      ok: false,
+      error: Some(code.to_string()),
+      ..Self::default()
+    }
+  }
+}
+
+/// Split a GitHub `X-OAuth-Scopes` header ("repo, read:org") into scopes.
+fn parse_scopes_header(value: Option<&str>) -> Vec<String> {
+  value
+    .unwrap_or_default()
+    .split(',')
+    .map(|s| s.trim())
+    .filter(|s| !s.is_empty())
+    .map(|s| s.to_string())
+    .collect()
+}
+
+fn token_error_code(status: u16) -> String {
+  match status {
+    401 => TOKEN_ERR_INVALID.to_string(),
+    403 => TOKEN_ERR_FORBIDDEN.to_string(),
+    s => format!("TOKEN_HTTP_{}", s),
+  }
+}
+
+/// Check the saved token of a provider against its API (`GET /user`).
+/// Never logs the token.
+#[tauri::command]
+pub async fn check_provider_token(app: tauri::AppHandle, provider_id: String) -> Result<TokenCheckResult, String> {
+  use crate::consts::{GITHUB_API_HOST, GITHUB_PID, GITLAB_API_HOST, GITLAB_PID};
+
+  if provider_id != GITHUB_PID && provider_id != GITLAB_PID {
+    return Ok(TokenCheckResult::fail(TOKEN_ERR_UNKNOWN_PROVIDER));
+  }
+
+  // The live provider holds the same token as AppConfig.tokens (decoded).
+  let token = {
+    let state = app.try_state::<Arc<Mutex<Service>>>().ok_or("Service not initialized")?;
+    let guard = state.lock().await;
+    match guard.api_client.get_provider(&provider_id) {
+      Ok(p) => p.get_token(),
+      Err(_) => return Ok(TokenCheckResult::fail(TOKEN_ERR_UNKNOWN_PROVIDER)),
+    }
+  };
+  if token.trim().is_empty() {
+    return Ok(TokenCheckResult::fail(TOKEN_ERR_NOT_SET));
+  }
+  let Ok(auth) = reqwest::header::HeaderValue::from_str(&format!("Bearer {}", token.trim())) else {
+    return Ok(TokenCheckResult::fail(crate::consts::ERR_INVALID_TOKEN));
+  };
+
+  let client = &crate::utils::http_cache::SHARED_CLIENT;
+  let is_github = provider_id == GITHUB_PID;
+  let url = if is_github {
+    format!("{}/user", GITHUB_API_HOST)
+  } else {
+    format!("{}/user", GITLAB_API_HOST)
+  };
+
+  let mut req = client.get(&url).header(reqwest::header::AUTHORIZATION, auth.clone());
+  if is_github {
+    req = req.header(reqwest::header::ACCEPT, "application/vnd.github+json");
+  }
+  let resp = match req.send().await {
+    Ok(r) => r,
+    Err(e) => {
+      log::warn!("check_provider_token: request to '{}' failed: {}", &provider_id, e.without_url());
+      return Ok(TokenCheckResult::fail(TOKEN_ERR_NETWORK));
+    }
+  };
+  let status = resp.status();
+  if !status.is_success() {
+    log::info!("check_provider_token: '{}' answered {}", &provider_id, status.as_u16());
+    return Ok(TokenCheckResult::fail(&token_error_code(status.as_u16())));
+  }
+
+  let mut scopes = if is_github {
+    // Classic tokens list scopes here; fine-grained tokens have no header.
+    parse_scopes_header(resp.headers().get("x-oauth-scopes").and_then(|v| v.to_str().ok()))
+  } else {
+    Vec::new()
+  };
+
+  let body: serde_json::Value = match resp.json().await {
+    Ok(v) => v,
+    Err(e) => {
+      log::warn!("check_provider_token: bad /user body from '{}': {}", &provider_id, e.without_url());
+      return Ok(TokenCheckResult::fail(TOKEN_ERR_NETWORK));
+    }
+  };
+  let login_key = if is_github { "login" } else { "username" };
+  let login = body.get(login_key).and_then(|v| v.as_str()).map(|s| s.to_string());
+
+  if !is_github {
+    // Optional: scopes of a personal access token. OAuth tokens answer 4xx
+    // here, which is not an error for the check itself.
+    let self_url = format!("{}/personal_access_tokens/self", GITLAB_API_HOST);
+    if let Ok(r) = client.get(&self_url).header(reqwest::header::AUTHORIZATION, auth).send().await
+      && r.status().is_success()
+      && let Ok(v) = r.json::<serde_json::Value>().await
+      && let Some(arr) = v.get("scopes").and_then(|s| s.as_array())
+    {
+      scopes = arr.iter().filter_map(|s| s.as_str().map(|s| s.to_string())).collect();
+    }
+  }
+
+  Ok(TokenCheckResult {
+    ok: true,
+    login,
+    scopes,
+    error: None,
+  })
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -670,5 +816,18 @@ mod tests {
   fn rebase_path_with_empty_root_keeps_caller_value() {
     assert_eq!(rebase_path("", r"D:\Games\v1", r"C:\Games\v1\bin"), None);
   }
-}
 
+  #[test]
+  fn parse_scopes_header_splits_and_trims() {
+    assert_eq!(parse_scopes_header(Some("repo, read:org ,  workflow")), vec!["repo", "read:org", "workflow"]);
+    assert!(parse_scopes_header(Some("")).is_empty());
+    assert!(parse_scopes_header(None).is_empty());
+  }
+
+  #[test]
+  fn token_error_code_by_status() {
+    assert_eq!(token_error_code(401), TOKEN_ERR_INVALID);
+    assert_eq!(token_error_code(403), TOKEN_ERR_FORBIDDEN);
+    assert_eq!(token_error_code(500), "TOKEN_HTTP_500");
+  }
+}

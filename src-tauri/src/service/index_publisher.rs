@@ -459,6 +459,12 @@ async fn collect_release_index(api: &(dyn ApiProvider + Send + Sync)) -> Result<
         };
         let engine = with_api_version(engine, old_patch_engine, &mut api_by_engine).await;
 
+        // Publish date of the patch (stage 9 A2); an empty date from the API
+        // keeps the published one.
+        let published_at = Some(rr.release_date().to_string())
+          .filter(|d| !d.is_empty())
+          .or_else(|| old_patch.and_then(|p| p.published_at.clone()));
+
         patches.push(IndexPatch {
           tag: rr.tag_name,
           base_patch,
@@ -470,6 +476,7 @@ async fn collect_release_index(api: &(dyn ApiProvider + Send + Sync)) -> Result<
           engine,
           first_party_addons,
           first_party_plugins,
+          published_at,
         });
       }
     }
@@ -553,6 +560,24 @@ async fn collect_release_index(api: &(dyn ApiProvider + Send + Sync)) -> Result<
       None => old_release.and_then(|old| old.first_party_plugins.clone()),
     };
 
+    // Release date (stage 9 A2): kept from the published entry while the tag
+    // is the same, else read from the main repo releases (one API call).
+    let published_at = match old_release.filter(|old| old.tag == latest.version).and_then(|old| old.published_at.clone()) {
+      Some(date) => Some(date),
+      None => match api.get_repo_releases(&project_id).await {
+        Ok(list) => list
+          .iter()
+          .find(|r| r.tag_name == latest.version)
+          .or_else(|| list.iter().max_by(|a, b| a.release_date().cmp(b.release_date())))
+          .map(|r| r.release_date().to_string())
+          .filter(|d| !d.is_empty()),
+        Err(e) => {
+          log::warn!("index: release date of '{}' is not read: {}", &release.name, e);
+          old_release.and_then(|old| old.published_at.clone())
+        }
+      },
+    };
+
     release_entries.push(ReleaseIndexEntry {
       name: release.name.clone(),
       path: release.path.clone(),
@@ -567,6 +592,7 @@ async fn collect_release_index(api: &(dyn ApiProvider + Send + Sync)) -> Result<
       compressed_size: manifest_info.as_ref().map(|m| m.compressed_size).unwrap_or(0),
       first_party_addons,
       first_party_plugins,
+      published_at,
     });
   }
 

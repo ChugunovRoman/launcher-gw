@@ -56,6 +56,22 @@ declare interface InstalledPatch {
   /// When the player last applied those settings.
   fe_applied_at?: string | null;
 }
+// Stage 9 A1: where a Version record came from.
+declare type VersionOrigin = "catalog" | "main" | "manual" | "scan" | "unknown";
+// Stage 9 A4: result of the last integrity check of a version.
+declare interface VerifyStat {
+  at: string;
+  ok: boolean;
+  total: number;
+  broken: number;
+  missing: number;
+}
+// Stage 9 A3-A5: per-version stats (`get_version_stats`), times in RFC3339 UTC.
+declare interface VersionStats {
+  installed_at?: string | null;
+  last_launched_at?: string | null;
+  last_verify?: VerifyStat | null;
+}
 declare interface Version {
   id: number;
   name: string;
@@ -75,6 +91,10 @@ declare interface Version {
   // Target engine build (xray-16 tag) of the release / last installed patch.
   engine_pin?: string | null;
   manifest?: ReleaseManifest;
+  // Where the record came from (stage 9 A1); absent in old data = "unknown".
+  origin?: VersionOrigin;
+  // Release date from the index (RFC3339, stage 9 A2).
+  published_at?: string | null;
   // only js fields
   inProgress: boolean;
   isStoped: boolean;
@@ -471,6 +491,8 @@ declare interface PatchInfo {
   /// True when the patch updates level/spawn files and old saves stop
   /// working after installing it — the UI asks for confirmation first.
   breaks_saves: boolean;
+  /// Publish date of the patch (RFC3339, stage 9 A2); null/absent in old indexes.
+  published_at?: string | null;
 }
 declare interface PatchCheckResult {
   patches: PatchInfo[];

@@ -49,7 +49,13 @@
         "unavailable": "Updates unavailable",
         "downloading": "Launcher update {version}: {pct}%",
         "ready": "Launcher {version} downloaded —",
-        "restart": "Restart"
+        "restart": "Restart",
+        "failed": {
+          "check": "Launcher update check failed",
+          "download": "Launcher update download failed",
+          "verify": "Launcher update failed verification"
+        },
+        "retry": "Retry"
       },
       "lang": "Interface language: {lang}",
       "minimize": "Minimize",

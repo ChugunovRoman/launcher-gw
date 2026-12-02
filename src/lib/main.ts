@@ -19,8 +19,14 @@ export function maybeStartUpdateCheck() {
   if (updateCheckStarted) return;
   if (get(startupState).providers.status !== "ok") return;
   updateCheckStarted = true;
+  void runLauncherUpdate();
+}
 
-  invoke<boolean>('update').then(value => {
+/// One run of the launcher self-update (check -> download -> install). Shared by
+/// the startup check and the "Retry" link of the titlebar (lib/launcherUpdate.ts).
+/// Failures are reported by the backend through `launcher-update-error`.
+export function runLauncherUpdate(): Promise<void> {
+  return invoke<boolean>('update').then(value => {
     console.log('launcher update:', value);
     showDlgRestartApp.set(value);
     if (!value) {

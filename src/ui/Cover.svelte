@@ -1,7 +1,11 @@
 <script lang="ts">
-  // Artwork / cover. Falls back to a stable built-in art picked by seed (static/ui/art/<kind>-N.jpg).
+  // Artwork / cover. `path` — an image of the release index repo (media.json / news.json, loaded through the backend);
+  // `src` — a ready URL. Until one of them is there, a stable built-in art picked by seed (static/ui/art/<kind>-N.jpg).
+  import { indexImage } from "../lib/media";
+
   let {
     src = undefined,
+    path = undefined,
     seed = "",
     kind = "cover",
     alt = "",
@@ -9,6 +13,7 @@
     style = "",
   }: {
     src?: string | null;
+    path?: string | null;
     seed?: string;
     kind?: "cover" | "banner" | "news" | "shot";
     alt?: string;
@@ -28,8 +33,22 @@
     return Math.abs(h);
   }
 
+  let loaded = $state<string | null>(null);
+  $effect(() => {
+    const p = path;
+    loaded = null;
+    if (!p) return;
+    let alive = true;
+    void indexImage(p).then((url) => {
+      if (alive) loaded = url;
+    });
+    return () => {
+      alive = false;
+    };
+  });
+
   let fallback = $derived(`/static/ui/art/${kind}-${(hash(seed || kind) % COUNTS[kind]) + 1}.jpg`);
-  let url = $derived(src || fallback);
+  let url = $derived(src || loaded || fallback);
 </script>
 
 <div class="ui-cover {kind} {cls}" {style} role="img" aria-label={alt} style:background-image="url('{url}')"></div>

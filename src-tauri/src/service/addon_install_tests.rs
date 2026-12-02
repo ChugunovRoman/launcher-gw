@@ -1206,6 +1206,53 @@ async fn the_card_has_the_description_of_the_language_and_every_version() {
   assert!(!cat::is_catalog_path("a/.../b.png") && !cat::is_catalog_path("a/b.") && !cat::is_catalog_path("./a.png"));
 }
 
+#[test]
+fn replaces_version_takes_the_requested_one_first() {
+  // No request: as before — the recommended, else the newest
+  assert_eq!(replaces_version_of(None, Some("1.1.0"), Some("2.0.0")).as_deref(), Some("1.1.0"));
+  assert_eq!(replaces_version_of(None, None, Some("2.0.0")).as_deref(), Some("2.0.0"));
+  assert_eq!(replaces_version_of(None, None, None), None);
+  // A version picked in the history wins
+  assert_eq!(replaces_version_of(Some(" 1.0.0 "), Some("1.1.0"), Some("2.0.0")).as_deref(), Some("1.0.0"));
+  // An empty or bad text is ignored
+  assert_eq!(replaces_version_of(Some(""), Some("1.1.0"), None).as_deref(), Some("1.1.0"));
+  assert_eq!(replaces_version_of(Some("../x"), Some("1.1.0"), None).as_deref(), Some("1.1.0"));
+}
+
+#[tokio::test]
+async fn the_card_reads_the_replaced_files_of_the_version_asked_for() {
+  let g = game("card_version");
+  let http = FakeHttp::default();
+  let c = load(&http).await;
+  addon_details(&http, &g.ctx, &c, "my_addon", "ru").await.unwrap();
+  assert_eq!(http.count("files/my_addon/1.0.0.json"), 0);
+  // The old call reads the recommended one (1.1.0); with a version — that one
+  addon_details_of(&http, &g.ctx, &c, "my_addon", "ru", Some("1.0.0")).await.unwrap();
+  assert_eq!(http.count("files/my_addon/1.0.0.json"), 1);
+}
+
+#[tokio::test]
+async fn the_tiles_have_the_first_screenshot_as_the_cover() {
+  let http = FakeHttp::default();
+  let c = load(&http).await;
+  let addon = c.index.find("my_addon").unwrap();
+  assert_eq!(cover_of(addon).as_deref(), Some("screenshots/01.png"));
+}
+
+#[test]
+fn the_light_list_is_the_scan_without_the_catalog() {
+  let g = game("light");
+  let light = list_installed_light(&g.ctx);
+  let scanned = scan(&g.ctx);
+  let ids: Vec<&str> = light.iter().map(|a| a.id.as_str()).collect();
+  let expected: Vec<&str> = scanned.addons.iter().map(|a| a.id.as_str()).collect();
+  assert_eq!(ids, expected);
+  for a in &light {
+    assert!(!a.name.is_empty());
+    assert!(a.icon.is_none());
+  }
+}
+
 #[tokio::test]
 async fn the_launch_warning_names_the_addons_with_problems() {
   use crate::service::merge_report::ReportAddon;

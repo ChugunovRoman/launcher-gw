@@ -223,17 +223,52 @@ export const versionDownload = derived(versions, ($v) => $v.find((x) => x.inProg
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Startup dialog (SY-D1): every start while a critical problem exists; "don't remind until the next patch" is kept in
-// localStorage as a signature of the critical problems (ids + the last known missing patch), so a new patch or a new
-// kind of problem shows the dialog again (no backend field yet).
+// the config (`startup_snooze`, stage 9 A8) as a signature of the critical problems (ids + the last known missing
+// patch), so a new patch or a new kind of problem shows the dialog again.
 
+/** Legacy localStorage key of the snooze map (before stage 9 A8), migrated into the config once. */
 const SNOOZE_KEY = "gwd.startupCheck.snooze";
 
-function readSnooze(): Record<string, string> {
+/** version -> signature, loaded once from the config at init; written through `set_startup_snooze`. */
+let snoozeMap: Record<string, string> = {};
+/** Resolves once `snoozeMap` is loaded (failures leave it empty). */
+let snoozeReady: Promise<void> = Promise.resolve();
+
+function readLegacySnooze(): Record<string, string> | null {
   try {
-    return JSON.parse(localStorage.getItem(SNOOZE_KEY) ?? "{}") ?? {};
+    const raw = localStorage.getItem(SNOOZE_KEY);
+    if (raw == null) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, string>) : {};
   } catch {
     return {};
   }
+}
+
+async function loadSnooze(): Promise<void> {
+  try {
+    snoozeMap = { ...((await invoke<Record<string, string>>("get_startup_snooze")) ?? {}) };
+  } catch (e) {
+    console.error("startup snooze: load failed:", e);
+    return;
+  }
+  // One-time migration from localStorage: entries go to the config, then the key is removed.
+  const legacy = readLegacySnooze();
+  if (legacy == null) return;
+  try {
+    for (const [version, signature] of Object.entries(legacy)) {
+      if (typeof signature !== "string" || version in snoozeMap) continue;
+      snoozeMap[version] = signature;
+      await invoke("set_startup_snooze", { version, signature });
+    }
+    localStorage.removeItem(SNOOZE_KEY);
+  } catch (e) {
+    console.error("startup snooze: migration failed:", e);
+  }
+}
+
+function readSnooze(): Record<string, string> {
+  return snoozeMap;
 }
 
 function snoozeSignature(version: string): string {
@@ -254,14 +289,10 @@ export function isSnoozed(version: string | undefined): boolean {
 
 export function setSnooze(version: string | undefined, on: boolean) {
   if (!version) return;
-  const s = readSnooze();
-  if (on) s[version] = snoozeSignature(version);
-  else delete s[version];
-  try {
-    localStorage.setItem(SNOOZE_KEY, JSON.stringify(s));
-  } catch (e) {
-    console.error("startup snooze:", e);
-  }
+  const signature = on ? snoozeSignature(version) : null;
+  if (signature != null) snoozeMap[version] = signature;
+  else delete snoozeMap[version];
+  invoke("set_startup_snooze", { version, signature }).catch((e) => console.error("startup snooze:", e));
 }
 
 export const showStartupCheck = writable(false);
@@ -304,6 +335,7 @@ export function initStartup() {
   if (started) return;
   started = true;
   initLaunchWarnings();
+  snoozeReady = loadSnooze();
   initPatchInstall();
 
   // Patch check of every installed version (selected first) once the providers answer; later selections are checked
@@ -332,7 +364,8 @@ export function initStartup() {
         decided = true;
         return;
       }
-      timer = setTimeout(decideStartupDialog, SETTLE_MS);
+      // The snooze map comes from the config (async); the decision waits for it.
+      timer = setTimeout(() => void snoozeReady.then(decideStartupDialog), SETTLE_MS);
     },
   );
 }

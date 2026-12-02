@@ -95,10 +95,16 @@
         "origin": {
           "catalog": "Release catalog",
           "main": "Launcher folder",
-          "manual": "Added manually"
+          "manual": "Added manually",
+          "scan": "Found in the versions folder",
+          "unknown": "Unknown"
         },
         "lastPatch": "Last patch",
-        "patchesInstalled": "Patches installed"
+        "patchesInstalled": "Patches installed",
+        "releaseDate": "Release date",
+        "installedAt": "Installed",
+        "lastLaunch": "Last launch",
+        "neverLaunched": "Not launched yet"
       },
       "patches": {
         "notChecked": "Updates have not been checked yet",
@@ -112,7 +118,8 @@
         "notes": "Notes",
         "applySettings": "Apply patch settings",
         "noneInstalled": "No patches installed yet",
-        "showAll": "Show all ({n})"
+        "showAll": "Show all ({n})",
+        "publishedAt": "Publish date"
       },
       "engine": {
         "symbols": "Debug symbols",
@@ -128,7 +135,10 @@
         "crashReports": "Crash reports",
         "moveHint": "Move the game to another folder",
         "deleteHint": "Delete the version from disk",
-        "closeGame": "Close the game to move or delete the version"
+        "closeGame": "Close the game to move or delete the version",
+        "lastCheck": "Last integrity check: {date}",
+        "lastCheckOk": "OK",
+        "lastCheckBad": "{broken} broken, {missing} missing"
       },
       "dl": {
         "params": "Install settings",

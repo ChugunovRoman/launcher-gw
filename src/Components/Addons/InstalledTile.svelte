@@ -6,7 +6,7 @@
   import AddonImage from "./AddonImage.svelte";
   import CompatTag from "./CompatTag.svelte";
   import ActionMenu from "./ActionMenu.svelte";
-  import { addonCovers, coverKey } from "../../lib/addonPage";
+  import { addonCovers, coverKey, tileCover } from "../../lib/addonPage";
   import { isBadCompat, ownsFolder, type InstalledView } from "../../lib/addons";
   import { addonsUi, installedActions, installedSource, trustLabel, type AddonsCtl } from "./addonsCtl.svelte";
 
@@ -17,7 +17,8 @@
 
   let position = $derived(ctl.installed.indexOf(a) + 1);
   let src = $derived(installedSource(a));
-  let cover = $derived(src ? $addonCovers[coverKey(src, a.id)] : undefined);
+  // The cover: the card read in this session, else `cover` of the view (the first screenshot of its catalog card)
+  let cover = $derived(src ? tileCover($addonCovers[coverKey(src, a.id)], a.cover, a.rev, src) : undefined);
   let waitsConsent = $derived(a.trust === "local" && !!a.plugin?.sha256 && !a.plugin.consentOk);
   let failed = $derived(a.reportState === "failed" || (a.enabled && isBadCompat(a.compat)));
   let why = $derived(ctl.lockReason || undefined);

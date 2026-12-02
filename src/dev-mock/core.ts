@@ -1,6 +1,8 @@
 // Dev mock of `@tauri-apps/api/core` (vite --mode mock only, see ./README.md): `invoke` answers every command of the
 // launcher from a table of handlers with demo data (./fixtures.ts, ./addons.ts). Unknown commands: a warning + null.
 import { addonsInvoke } from "./addons";
+import { mediaHandlers } from "./media";
+import { stage9Handlers } from "./stage9";
 import { emitSync } from "./event";
 import * as fx from "./fixtures";
 import { startTimeline } from "./timeline";
@@ -22,6 +24,9 @@ const live = {
   factionProfiles: fx.factionProfiles(),
   hidePerfWarning: false,
   tokens: { github: "ghp_************************3f9a", gitlab: "" } as Dict<string>,
+  // Stage 9 A3-A5 / A8: per-version stats and the startup snooze map (in memory).
+  versionStats: fx.versionStats() as Record<string, VersionStats>,
+  startupSnooze: {} as Record<string, string>,
 };
 
 function currentConfig(): AppConfig {
@@ -32,6 +37,12 @@ function currentConfig(): AppConfig {
   cfg.hide_max_perf_preset_warning = live.hidePerfWarning;
   cfg.tokens = { ...live.tokens };
   return cfg;
+}
+
+/** Merges `patch` into the stats of `name` and emits `version-stats-changed` (as the backend does after a write). */
+function setStats(name: string, patch: Partial<VersionStats>) {
+  live.versionStats[name] = { ...(live.versionStats[name] ?? {}), ...patch };
+  emitSync("version-stats-changed", { ...live.versionStats });
 }
 
 function requireOnline(what: string) {
@@ -134,7 +145,11 @@ const handlers: Record<string, Handler> = {
   },
   add_installed_version_from_ui: ok,
   add_installed_version_from_config: ok,
-  delete_installed_version: ok,
+  delete_installed_version: ({ versionName }) => {
+    delete live.versionStats[versionName];
+    emitSync("version-stats-changed", { ...live.versionStats });
+    return null;
+  },
   move_version: ok,
   remove_install_dir: ok,
   remove_download_version: ok,
@@ -158,15 +173,25 @@ const handlers: Record<string, Handler> = {
         total_bytes: 16 * 1024 * MB,
       }),
     );
-    return { checked: total, ok: total, missing: [], size_mismatch: [], hash_mismatch: [], skipped_no_hash: 12, engine_files: [], engine_needs_update: false } satisfies VerifyReport;
+    const report = { checked: total, ok: total, missing: [], size_mismatch: [], hash_mismatch: [], skipped_no_hash: 12, engine_files: [], engine_needs_update: false } satisfies VerifyReport;
+    setStats(versionName, { last_verify: { at: new Date().toISOString(), ok: true, total, broken: 0, missing: 0 } });
+    return report;
   },
   start_repair_version: ok,
   run_game: ({ versionName }) => {
     console.info("[mock] run_game:", versionName);
     const status: GameStatus = { running: true, pid: 4242, version_name: versionName ?? null };
+    if (versionName) setStats(versionName, { last_launched_at: new Date().toISOString() });
     setTimeout(() => emitSync("game-status", status), 100);
     setTimeout(() => emitSync("game-status", { running: false, pid: null, version_name: null }), 6000);
     return status;
+  },
+  get_version_stats: () => ({ ...live.versionStats }),
+  get_startup_snooze: () => ({ ...live.startupSnooze }),
+  set_startup_snooze: ({ version, signature }) => {
+    if (signature) live.startupSnooze[version] = signature;
+    else delete live.startupSnooze[version];
+    return null;
   },
 
   // --- patches -----------------------------------------------------------------------------------------------------
@@ -425,6 +450,10 @@ const handlers: Record<string, Handler> = {
   author_publish: () => null,
 
   // --- addons (./addons.ts) ----------------------------------------------------------------------------------------
+
+  // --- stage 9: version media / news (./media.ts); updater state, token check (./stage9.ts — wins over the above) --
+  ...mediaHandlers,
+  ...stage9Handlers,
 };
 
 export async function invoke<T>(cmd: string, args: Args = {}, _options?: unknown): Promise<T> {

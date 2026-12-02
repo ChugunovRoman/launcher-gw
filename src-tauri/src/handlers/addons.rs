@@ -393,9 +393,11 @@ fn overview_with_report(
 
 /// The card of an addon of a catalog (§9): the description in the language of the launcher (§3.3), the screenshots,
 /// every version with its changelog, the links — from the files of its own source (`source`; none — the source of the
-/// installed addon, else the first that lists it, 11 §7.3).
+/// installed addon, else the first that lists it, 11 §7.3). `version` — the version whose replaced files (`replaces`)
+/// the card shows (a version picked in the history, stage 9 A11); none — the recommended one, as before.
 #[tauri::command]
 #[allow(non_snake_case)]
+#[allow(clippy::too_many_arguments)]
 pub async fn addons_get_details(
   app: tauri::AppHandle,
   app_config: tauri::State<'_, Arc<Mutex<AppConfig>>>,
@@ -404,6 +406,7 @@ pub async fn addons_get_details(
   id: String,
   lang: Option<String>,
   source: Option<String>,
+  version: Option<String>,
 ) -> Result<inst::AddonDetails, String> {
   let r = resolve(&app, &app_config, &service, versionName.as_deref()).await?;
   let lang = lang_of(&r, lang);
@@ -411,7 +414,40 @@ pub async fn addons_get_details(
   let id = id.trim().to_ascii_lowercase();
   let source = source_arg(source);
   let c = catalog_for(&loaded.set, &inst::scan(&r.ctx), &id, source.as_deref()).map_err(err)?;
-  inst::addon_details(&NetHttp, &r.ctx, c, &id, &lang).await.map_err(err)
+  inst::addon_details_of(&NetHttp, &r.ctx, c, &id, &lang, version.as_deref()).await.map_err(err)
+}
+
+/// The installed addons of a version in the load order, from the install alone (stage 9 A9): no catalog, no network,
+/// nothing changed on disk. The page of a version shows them at once; what the catalog knows comes from
+/// `addons_get_state`.
+#[tauri::command]
+#[allow(non_snake_case)]
+pub async fn addons_list_installed(
+  app: tauri::AppHandle,
+  app_config: tauri::State<'_, Arc<Mutex<AppConfig>>>,
+  versionName: String,
+) -> Result<Vec<inst::InstalledLight>, String> {
+  let (version, layout, _exe) = resolve_version_layout(&app_config, Some(versionName.as_str()))
+    .await
+    .map_err(|_| ADDONS_ERR_NO_VERSION.to_string())?;
+  // The official ids by the manifest of the installed release only (the index of the game needs the network)
+  let (first_party, first_party_plugins) = first_party_of_install(&version, None);
+  let ctx = AddonsContext {
+    paths: addon_slots::addon_paths(&layout),
+    layout: Some(layout),
+    engine_api: None,
+    first_party: (!first_party.is_empty()).then_some(first_party),
+    dev_first_party: inst::dev_first_party_ids(),
+    first_party_plugins,
+    engine_algo: String::new(),
+    allow_beta: false,
+    cache_dir: data_dir(&app, "addons-cache"),
+    catalog_cache_dir: data_dir(&app, "catalog-cache"),
+    cache_limit_bytes: 0,
+  };
+  tokio::task::spawn_blocking(move || inst::list_installed_light(&ctx))
+    .await
+    .map_err(|e| e.to_string())
 }
 
 /// The warning above the launch button (§9): enabled addons that will not work, local plugins waiting for the

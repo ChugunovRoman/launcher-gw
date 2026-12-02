@@ -45,6 +45,7 @@
 
     saving[id] = true;
     errors[id] = "";
+    checks[id] = undefined;
     try {
       await invoke("set_token_for_provider", {
         token: value,
@@ -63,6 +64,7 @@
   async function deleteToken(id: string) {
     saving[id] = true;
     errors[id] = "";
+    checks[id] = undefined;
     try {
       await invoke("set_token_for_provider", {
         token: "",
@@ -75,6 +77,40 @@
       console.error(`Failed to delete token for ${id}:`, e);
     } finally {
       saving[id] = false;
+    }
+  }
+
+  /** `check_provider_token` (handlers/service.rs). */
+  interface TokenCheckResult {
+    ok: boolean;
+    login: string | null;
+    scopes: string[];
+    error: string | null;
+  }
+
+  let checking: Record<string, boolean> = $state({});
+  let checks: Record<string, TokenCheckResult | undefined> = $state({});
+
+  /// Error codes of check_provider_token (TOKEN_*), TOKEN_HTTP_<status> and INVALID_TOKEN.
+  const CHECK_CODES = ["TOKEN_NOT_SET", "TOKEN_INVALID", "TOKEN_FORBIDDEN", "TOKEN_NETWORK", "TOKEN_UNKNOWN_PROVIDER", "INVALID_TOKEN"];
+
+  function checkErrorText(code: string | null): string {
+    const c = code ?? "";
+    if (CHECK_CODES.includes(c)) return $_(`ui.dev.tokens.checkErr.${c}`);
+    const http = /^TOKEN_HTTP_(\d+)$/.exec(c);
+    if (http) return $_("ui.dev.tokens.checkErr.http", { values: { status: http[1] } });
+    return $_("ui.dev.tokens.checkErr.unknown", { values: { error: c } });
+  }
+
+  async function checkToken(id: string) {
+    checking[id] = true;
+    checks[id] = undefined;
+    try {
+      checks[id] = await invoke<TokenCheckResult>("check_provider_token", { providerId: id });
+    } catch (e) {
+      checks[id] = { ok: false, login: null, scopes: [], error: `${e}` };
+    } finally {
+      checking[id] = false;
     }
   }
 
@@ -175,11 +211,30 @@
               {$_("app.tokens.save")}
             </UiButton>
             {#if mask}
+              <UiButton onclick={() => checkToken(id)} disabled={saving[id] || checking[id]} loading={checking[id]}>
+                {checking[id] ? $_("ui.dev.tokens.checking") : $_("ui.dev.tokens.check")}
+              </UiButton>
               <UiButton variant="outline-danger" onclick={() => deleteToken(id)} disabled={saving[id]}>
                 {$_("app.tokens.delete")}
               </UiButton>
             {/if}
           </div>
+
+          {#if checks[id] && !checking[id]}
+            {@const c = checks[id]}
+            {#if c.ok}
+              <div class="check ok">
+                {$_("ui.dev.tokens.checkOk", { values: { login: c.login ?? "—" } })}
+                <span class="ui-dim">
+                  · {c.scopes.length
+                    ? $_("ui.dev.tokens.scopes", { values: { scopes: c.scopes.join(", ") } })
+                    : $_("ui.dev.tokens.noScopes")}
+                </span>
+              </div>
+            {:else}
+              <div class="check bad">{checkErrorText(c.error)}</div>
+            {/if}
+          {/if}
         </Panel>
       {/each}
     </div>
@@ -292,6 +347,20 @@
     font-size: var(--fs-sm);
     white-space: pre-wrap;
     word-break: break-word;
+  }
+  .check {
+    margin-top: 8px;
+    padding-left: 10px;
+    font-size: var(--fs-sm);
+    word-break: break-word;
+  }
+  .check.ok {
+    border-left: 2px solid var(--c-green);
+    color: var(--c-text);
+  }
+  .check.bad {
+    border-left: 2px solid var(--c-red);
+    color: var(--c-red-hi);
   }
   .side {
     border-left: 1px solid var(--c-line);

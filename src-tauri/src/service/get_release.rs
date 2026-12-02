@@ -1,7 +1,7 @@
 use std::{fs, path::Path, time::Instant};
 
 use crate::{
-  configs::AppConfig::{AppConfig, Version},
+  configs::AppConfig::{AppConfig, Version, VersionOrigin},
   consts::*,
   handlers::dto::ReleaseManifest,
   providers::dto::{ReleaseAssetGit, ReleaseGit, ReleasePlatform, TreeItem},
@@ -152,6 +152,8 @@ impl ServiceGetRelease for Service {
               is_local: false,
               engine_edition: None,
               engine_pin: None,
+              origin: VersionOrigin::Catalog,
+              published_at: entry.published_at.clone(),
             })
             .collect();
 
@@ -193,6 +195,8 @@ impl ServiceGetRelease for Service {
         is_local: false,
         engine_edition: None,
         engine_pin: None,
+        origin: VersionOrigin::Catalog,
+        published_at: None,
       })
       .collect();
 
@@ -250,6 +254,8 @@ impl ServiceGetRelease for Service {
               is_local: false,
               engine_edition: None,
               engine_pin: None,
+              origin: VersionOrigin::Catalog,
+              published_at: entry.published_at.clone(),
             })
             .collect();
           self.releases_cache.insert(provider_id, (Instant::now(), versions.clone()));
@@ -300,6 +306,8 @@ impl ServiceGetRelease for Service {
                 is_local: false,
                 engine_edition: None,
                 engine_pin: None,
+                origin: VersionOrigin::Catalog,
+                published_at: None,
               });
               added += 1;
             }
@@ -540,6 +548,8 @@ pub async fn get_local_version_from_config(config: &AppConfig) -> Result<Vec<Ver
       is_local: true,
       engine_edition: None,
       engine_pin: None,
+      origin: VersionOrigin::Scan,
+      published_at: None,
     });
   }
 
@@ -620,6 +630,8 @@ pub async fn get_main_version_from_config(config: &AppConfig) -> Option<Version>
     is_local: true,
     engine_edition: registered.and_then(|v| v.engine_edition.clone()),
     engine_pin: registered.and_then(|v| v.engine_pin.clone()),
+    origin: VersionOrigin::Main,
+    published_at: None,
   })
 }
 

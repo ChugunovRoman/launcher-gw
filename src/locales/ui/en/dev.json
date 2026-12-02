@@ -71,7 +71,22 @@
         "authorEncrypted": "encrypted",
         "openAuthor": "Open Author mode",
         "activeTitle": "Active provider",
-        "activeWhere": "changed in Settings"
+        "activeWhere": "changed in Settings",
+        "check": "Check",
+        "checking": "Checking…",
+        "checkOk": "Token works, signed in as {login}",
+        "scopes": "scopes: {scopes}",
+        "noScopes": "no scopes listed (fine-grained token)",
+        "checkErr": {
+          "TOKEN_NOT_SET": "No token is set",
+          "TOKEN_INVALID": "The provider rejected the token: invalid or expired",
+          "TOKEN_FORBIDDEN": "Access denied (403): missing permissions or rate limited",
+          "TOKEN_NETWORK": "Could not reach the provider",
+          "TOKEN_UNKNOWN_PROVIDER": "Unknown provider",
+          "INVALID_TOKEN": "The token contains invalid characters",
+          "http": "The provider answered HTTP {status}",
+          "unknown": "Check failed: {error}"
+        }
       },
       "rel": {
         "refresh": "Refresh list",

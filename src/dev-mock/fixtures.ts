@@ -105,6 +105,8 @@ export function installedVersions(): Version[] {
       engine_pin: "gw-2025.11.1",
       engine_edition: "release",
       manifest: manifest("gw-0.5.5", 6, 1900 * MB),
+      origin: "catalog",
+      published_at: "2025-09-20T12:00:00Z",
     }),
     version(102, V054, "global_war_0.5.4", {
       ...installedPaths("D:\\Games\\GlobalWar\\Global War 0.5.4"),
@@ -112,12 +114,15 @@ export function installedVersions(): Version[] {
       engine_pin: "gw-2025.08.4",
       engine_edition: "release",
       manifest: manifest("gw-0.5.4", 5, 1900 * MB, "gw-2025.08.4"),
+      origin: "catalog",
     }),
     version(103, HARDCORE, "gw_hardcore", {
       ...installedPaths("E:\\Stalker\\GW Hardcore"),
       engine_pin: "gw-2025.11.1",
       engine_edition: "debug",
       manifest: manifest("gw-hardcore-1.0", 4, 1900 * MB),
+      // Added from a local folder (stage 9 A1).
+      origin: "manual",
     }),
   ];
 }
@@ -127,6 +132,7 @@ export function mainVersion(): Version | undefined {
   return version(100, LOCAL, "GlobalWar", {
     ...installedPaths("C:\\Games\\GW\\GlobalWar"),
     is_local: true,
+    origin: "main",
     installed_updates: installedUpdates(2),
     engine_pin: "gw-2025.11.1",
   });
@@ -134,9 +140,18 @@ export function mainVersion(): Version | undefined {
 
 export function availableVersions(): Version[] {
   return [
-    version(201, "Global War 0.5.6 Beta", "global_war_0.5.6_beta", { manifest: manifest("gw-0.5.6-beta", 7, 1900 * MB, "gw-2025.12.0") }),
-    version(202, "Global War 0.5.5", "global_war_0.5.5", { manifest: manifest("gw-0.5.5", 6, 1900 * MB) }),
-    version(203, "Global War 0.5.3", "global_war_0.5.3", { manifest: manifest("gw-0.5.3", 5, 1800 * MB, "gw-2025.05.2") }),
+    version(201, "Global War 0.5.6 Beta", "global_war_0.5.6_beta", {
+      manifest: manifest("gw-0.5.6-beta", 7, 1900 * MB, "gw-2025.12.0"),
+      origin: "catalog",
+      published_at: "2026-10-21T10:00:00Z",
+    }),
+    version(202, "Global War 0.5.5", "global_war_0.5.5", {
+      manifest: manifest("gw-0.5.5", 6, 1900 * MB),
+      origin: "catalog",
+      published_at: "2025-09-20T12:00:00Z",
+    }),
+    // Old index entry: no publish date.
+    version(203, "Global War 0.5.3", "global_war_0.5.3", { manifest: manifest("gw-0.5.3", 5, 1800 * MB, "gw-2025.05.2"), origin: "catalog" }),
   ];
 }
 
@@ -159,6 +174,7 @@ export function versionPatches(versionName: string): PatchCheckResult {
         is_next: true,
         updated_fields: ["squad_size", "relations"],
         breaks_saves: false,
+        published_at: "2026-10-09T15:30:00Z",
       },
       {
         name: "0.5.5-patch7",
@@ -167,9 +183,29 @@ export function versionPatches(versionName: string): PatchCheckResult {
         is_next: false,
         updated_fields: [],
         breaks_saves: true,
+        published_at: "2026-10-17T12:00:00Z",
       },
     ],
     missing: ["0.5.5-patch6", "0.5.5-patch7"],
+  };
+}
+
+/** Per-version stats (stage 9 A3-A5) as `get_version_stats` returns them. HARDCORE: never launched, never checked. */
+export function versionStats(): Record<string, VersionStats> {
+  if (isEmpty) return {};
+  return {
+    [DEV]: {
+      installed_at: "2025-09-28T17:12:00Z",
+      last_launched_at: "2026-10-20T19:45:00Z",
+      last_verify: { at: "2026-10-19T08:03:00Z", ok: true, total: 48213, broken: 0, missing: 0 },
+    },
+    [V054]: {
+      installed_at: "2025-06-14T10:00:00Z",
+      last_launched_at: "2026-08-02T21:10:00Z",
+      last_verify: { at: "2026-08-01T12:30:00Z", ok: false, total: 45120, broken: 3, missing: 1 },
+    },
+    [HARDCORE]: { installed_at: "2026-10-11T15:20:00Z" },
+    [LOCAL]: { installed_at: "2025-05-01T09:00:00Z", last_launched_at: "2026-10-15T18:00:00Z" },
   };
 }
 

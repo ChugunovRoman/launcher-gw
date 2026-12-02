@@ -307,3 +307,162 @@ fn current_platform() -> ReleasePlatform {
 fn has_platform_asset(assets: &[ReleaseAssetGit]) -> bool {
   assets.iter().any(|a| ReleasePlatform::from_launcher_name(&a.name) == Some(current_platform()))
 }
+
+// ---------------------------------------------------------------------------
+// Process-wide launcher update state (for late subscribers of the UI).
+// ---------------------------------------------------------------------------
+
+/// Event emitted when a launcher update step fails.
+pub const LAUNCHER_UPDATE_ERROR_EVENT: &str = "launcher-update-error";
+
+/// Error code reported when no binary for this platform is in the release.
+pub const LAUNCHER_ASSET_NOT_FOUND: &str = "LAUNCHER_ASSET_NOT_FOUND";
+
+/// Last known state of the launcher self-update, returned by
+/// `get_launcher_update_state`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LauncherUpdateState {
+  /// "idle" | "checking" | "downloading" | "ready" | "latest" | "error"
+  pub status: String,
+  #[serde(default)]
+  pub version: Option<String>,
+  /// "check" | "download" | "verify" — set only for status "error".
+  #[serde(default)]
+  pub stage: Option<String>,
+  #[serde(default)]
+  pub error: Option<String>,
+}
+
+impl Default for LauncherUpdateState {
+  fn default() -> Self {
+    Self {
+      status: "idle".to_string(),
+      version: None,
+      stage: None,
+      error: None,
+    }
+  }
+}
+
+/// Payload of the `launcher-update-error` event.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct LauncherUpdateErrorPayload {
+  pub stage: String,
+  pub error: String,
+}
+
+impl LauncherUpdateState {
+  pub fn checking() -> Self {
+    Self {
+      status: "checking".to_string(),
+      ..Self::default()
+    }
+  }
+  pub fn latest() -> Self {
+    Self {
+      status: "latest".to_string(),
+      ..Self::default()
+    }
+  }
+  pub fn downloading(version: &str) -> Self {
+    Self {
+      status: "downloading".to_string(),
+      version: Some(version.to_string()),
+      ..Self::default()
+    }
+  }
+  pub fn ready(version: &str) -> Self {
+    Self {
+      status: "ready".to_string(),
+      version: Some(version.to_string()),
+      ..Self::default()
+    }
+  }
+  pub fn failed(version: Option<String>, stage: &str, error: &str) -> Self {
+    Self {
+      status: "error".to_string(),
+      version,
+      stage: Some(stage.to_string()),
+      error: Some(error.to_string()),
+    }
+  }
+
+  /// Error payload for the event, when this state is an error.
+  pub fn error_payload(&self) -> Option<LauncherUpdateErrorPayload> {
+    if self.status != "error" {
+      return None;
+    }
+    Some(LauncherUpdateErrorPayload {
+      stage: self.stage.clone().unwrap_or_else(|| "check".to_string()),
+      error: self.error.clone().unwrap_or_default(),
+    })
+  }
+}
+
+/// Stage a failed download is reported under: a rejected binary (hash or size
+/// mismatch) is a verification failure, anything else a download failure.
+pub fn download_error_stage(error: &str) -> &'static str {
+  if error.contains(LAUNCHER_SHA256_MISMATCH) || error.contains("Launcher download size mismatch") {
+    "verify"
+  } else {
+    "download"
+  }
+}
+
+static LAUNCHER_UPDATE_STATE: std::sync::LazyLock<Mutex<LauncherUpdateState>> =
+  std::sync::LazyLock::new(|| Mutex::new(LauncherUpdateState::default()));
+
+/// Current launcher update state (clone).
+pub fn launcher_update_state() -> LauncherUpdateState {
+  crate::utils::locks::lock(&LAUNCHER_UPDATE_STATE).clone()
+}
+
+/// Replace the launcher update state.
+pub fn set_launcher_update_state(state: LauncherUpdateState) {
+  *crate::utils::locks::lock(&LAUNCHER_UPDATE_STATE) = state;
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn default_state_is_idle() {
+    let s = LauncherUpdateState::default();
+    assert_eq!(s.status, "idle");
+    assert!(s.error_payload().is_none());
+  }
+
+  #[test]
+  fn transitions_and_error_payload() {
+    assert_eq!(LauncherUpdateState::checking().status, "checking");
+    assert_eq!(LauncherUpdateState::latest().status, "latest");
+    let d = LauncherUpdateState::downloading("1.2.3");
+    assert_eq!(d.status, "downloading");
+    assert_eq!(d.version.as_deref(), Some("1.2.3"));
+    assert!(d.error_payload().is_none());
+    let r = LauncherUpdateState::ready("1.2.3");
+    assert_eq!(r.status, "ready");
+
+    let e = LauncherUpdateState::failed(Some("1.2.3".into()), "verify", "boom");
+    assert_eq!(e.status, "error");
+    let p = e.error_payload().unwrap();
+    assert_eq!(p.stage, "verify");
+    assert_eq!(p.error, "boom");
+  }
+
+  #[test]
+  fn download_error_stage_classifies_verify() {
+    let sha = format!("{}: got a, expected b", LAUNCHER_SHA256_MISMATCH);
+    assert_eq!(download_error_stage(&sha), "verify");
+    assert_eq!(download_error_stage("Launcher download size mismatch: got 1 bytes, expected 2"), "verify");
+    assert_eq!(download_error_stage("connection reset"), "download");
+  }
+
+  #[test]
+  fn state_serializes_with_nulls() {
+    let json = serde_json::to_value(LauncherUpdateState::default()).unwrap();
+    assert_eq!(json["status"], "idle");
+    assert!(json["stage"].is_null());
+  }
+}

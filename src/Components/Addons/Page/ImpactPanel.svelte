@@ -16,6 +16,7 @@
     fromCatalog,
     otherSource,
     selected = $bindable(""),
+    replacesLoading = false,
     onShowFiles,
   }: {
     ctl: AddonsCtl;
@@ -24,6 +25,8 @@
     fromCatalog: boolean;
     otherSource: boolean;
     selected?: string;
+    /** The replaced files of the picked version are being read (stage 9 A11). */
+    replacesLoading?: boolean;
     onShowFiles: () => void;
   } = $props();
 
@@ -110,6 +113,12 @@
           {/if}
         </li>
       {/each}
+      {#if replacesLoading}
+        <li class="neutral loading">
+          <CircleDot size={14} strokeWidth={1.8} />
+          <span>{$_("ui.addons.page.impact.replacesLoading")}</span>
+        </li>
+      {/if}
     </ul>
     {#if action}
       <UiButton

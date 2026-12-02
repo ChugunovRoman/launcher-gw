@@ -103,6 +103,30 @@ pub async fn set_lang(app: tauri::AppHandle, lang: String) -> Result<(), String>
   config_guard.save().map_err(|e| e.to_string())
 }
 
+/// "Don't remind until the next patch" of the startup check (stage 9 A8):
+/// version -> signature of the snoozed patch set.
+#[tauri::command]
+pub async fn get_startup_snooze(app: tauri::AppHandle) -> Result<HashMap<String, String>, String> {
+  let state = app.try_state::<Arc<Mutex<AppConfig>>>().ok_or("Config not initialized")?;
+  let config_guard = state.lock().await;
+  Ok(config_guard.startup_snooze.clone())
+}
+
+/// Sets (Some) or clears (None) the startup snooze of `version`.
+#[tauri::command]
+pub async fn set_startup_snooze(app: tauri::AppHandle, version: String, signature: Option<String>) -> Result<(), String> {
+  let state = app.try_state::<Arc<Mutex<AppConfig>>>().ok_or("Config not initialized")?;
+  let mut config_guard = state.lock().await;
+  let changed = match signature {
+    Some(sig) => config_guard.startup_snooze.insert(version, sig.clone()).as_ref() != Some(&sig),
+    None => config_guard.startup_snooze.remove(&version).is_some(),
+  };
+  if !changed {
+    return Ok(());
+  }
+  config_guard.save().map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub async fn set_pack_paths(app: tauri::AppHandle, source: String, target: String) -> Result<(), String> {
   let state = app.try_state::<Arc<Mutex<AppConfig>>>().ok_or("Config not initialized")?;

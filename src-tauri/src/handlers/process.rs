@@ -438,11 +438,16 @@ async fn run_game_claimed(
   {
     let mut config_guard = state.lock().await;
     config_guard.tracked_game = Some(tracked);
+    // Stage 9 A3: last launch of this version (the main one by its name too).
+    if !version.name.is_empty() {
+      config_guard.stats_mut(&version.name).last_launched_at = Some(crate::configs::AppConfig::now_rfc3339());
+    }
     // The game is already running — a config save failure must NOT be reported
     // as a launch failure.
     if let Err(e) = config_guard.save() {
       log::error!("run_game: failed to persist tracked_game into config: {}", e);
     }
+    crate::handlers::release::emit_version_stats_changed(app, &config_guard);
   }
 
   let status = tracker.status().await;
@@ -528,6 +533,7 @@ mod tests {
       engine_edition: edition.map(|s| s.to_owned()),
       engine_pin: None,
       manifest: None,
+      ..Default::default()
     }
   }
 

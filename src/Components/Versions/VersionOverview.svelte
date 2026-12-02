@@ -1,16 +1,20 @@
 <script lang="ts">
   // "Overview" section of the version page: gallery + description + facts.
   // No version media in the index yet (plan §9.1): built-in art by seed and a neutral placeholder text.
-  import { _ } from "svelte-i18n";
+  import { _, locale } from "svelte-i18n";
+  import { onMount } from "svelte";
   import { ChevronLeft, ChevronRight, X, Maximize2 } from "lucide-svelte";
   import { Cover } from "../../ui";
   import { fmtBytes, formatInstalledDate } from "../../lib/versionActions";
+  import { formatDate, formatDateTime } from "../../lib/news";
+  import { versionStats, statsFor, initVersionStats } from "../../lib/versionStats";
 
   let {
     version,
     installed,
     origin,
-  }: { version: Version; installed: boolean; origin: "catalog" | "main" | "manual" } = $props();
+    releaseDate = null,
+  }: { version: Version; installed: boolean; origin: VersionOrigin; releaseDate?: string | null } = $props();
 
   const SHOTS = 3;
   // Index 0 = banner, 1..SHOTS = screenshots.
@@ -22,6 +26,9 @@
   let lightbox = $state<number | null>(null);
 
   let lastPatch = $derived(version.installed_updates?.length ? version.installed_updates[version.installed_updates.length - 1] : null);
+  // Stage 9 A3/A5: install date and last launch of the version.
+  let stats = $derived(installed ? statsFor($versionStats, version) : null);
+  onMount(initVersionStats);
 
   function step(d: number) {
     if (lightbox === null) return;
@@ -59,7 +66,17 @@
     <dl class="facts">
       <dt>{$_("ui.versions.overview.source")}</dt>
       <dd>{$_(`ui.versions.overview.origin.${origin}`)}</dd>
+      {#if releaseDate}
+        <dt>{$_("ui.versions.overview.releaseDate")}</dt>
+        <dd>{formatDate(releaseDate, $locale)}</dd>
+      {/if}
       {#if installed}
+        {#if stats?.installed_at}
+          <dt>{$_("ui.versions.overview.installedAt")}</dt>
+          <dd>{formatDate(stats.installed_at, $locale)}</dd>
+        {/if}
+        <dt>{$_("ui.versions.overview.lastLaunch")}</dt>
+        <dd>{stats?.last_launched_at ? formatDateTime(stats.last_launched_at, $locale) : $_("ui.versions.overview.neverLaunched")}</dd>
         {#if lastPatch}
           <dt>{$_("ui.versions.overview.lastPatch")}</dt>
           <dd><span class="ui-value">{lastPatch.name}</span>{#if lastPatch.installed_at}{" · "}{formatInstalledDate(lastPatch.installed_at)}{/if}</dd>

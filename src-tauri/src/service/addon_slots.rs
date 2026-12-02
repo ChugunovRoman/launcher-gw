@@ -1426,6 +1426,8 @@ pub struct ManifestInfo {
   pub plugin_required: bool,
   /// The masks of `[private]` (one a key): files kept out of the common file system (files.md, "[private]").
   pub private_masks: Vec<String>,
+  /// `[addon] name`, empty — not set (the light list of installed addons shows the id then).
+  pub name: String,
 }
 
 /// The manifest of `dir`; `Err` with the reason the engine would give.
@@ -1433,6 +1435,7 @@ pub fn read_manifest_info(dir: &Path) -> Result<ManifestInfo, String> {
   let addon = parse_manifest(dir)?;
   let get = |section: &str, key: &str| addon.manifest.get(section, key).unwrap_or_default().to_string();
   Ok(ManifestInfo {
+    name: get("addon", "name"),
     depends: get("addon", "depends"),
     conflicts: get("addon", "conflicts"),
     load_after: get("addon", "load_after"),

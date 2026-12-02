@@ -75,6 +75,7 @@ function card(id: string, name: string, summary: string, over: Partial<Available
     versions: [ver("1.0.0")],
     recommended: "1.0.0",
     installedVersion: null,
+    cover: "screenshots/1.png",
     ...over,
   };
 }
@@ -105,6 +106,7 @@ function inst(id: string, name: string, over: Partial<InstalledView> = {}): Inst
     reportState: "loaded",
     reportReason: null,
     sourceState: null,
+    cover: "screenshots/1.png",
     ...over,
   };
 }
@@ -428,7 +430,7 @@ ${summary}.
 
 Обсуждение и баги: [страница проекта](https://github.com/Global-War-Addons).`;
 
-function details(id: string): AddonDetails {
+function details(id: string, version?: string): AddonDetails {
   const a = state.available.find((x) => x.id === id) ?? fail("ADDONS_ERR_NOT_IN_CATALOG", id);
   const notes = [
     "- Новые реплики компаньонов\n- Исправлен вылет при смене локации",
@@ -439,6 +441,9 @@ function details(id: string): AddonDetails {
     ...v,
     notes: v.notes || notes[Math.min(i, notes.length - 1)],
   }));
+  // The replaced files of the version asked for (stage 9 A11): a different count per version, so the switch is visible
+  const shown = version || a.recommended;
+  const n = shown ? 20 + ([...shown].reduce((s, c) => s + c.charCodeAt(0), 0) % 30) : 37;
   return {
     id,
     sourceId: a.source,
@@ -463,8 +468,8 @@ function details(id: string): AddonDetails {
     versions: history,
     historyError: null,
     recommended: a.recommended,
-    replaces: { game: "v0.5.5", count: 37, texts: 9, files: Array.from({ length: 37 }, (_, i) => `gamedata/configs/misc/${id}_${String(i).padStart(2, "0")}.ltx`), truncated: false },
-    replacesVersion: a.recommended,
+    replaces: { game: "v0.5.5", count: n, texts: Math.min(9, n), files: Array.from({ length: n }, (_, i) => `gamedata/configs/misc/${id}_${String(i).padStart(2, "0")}.ltx`), truncated: false },
+    replacesVersion: shown,
   };
 }
 
@@ -588,7 +593,22 @@ export async function addonsInvoke(cmd: string, args: Record<string, any>): Prom
       case "addons_get_state":
         return state;
       case "addons_get_details":
-        return details(args.id);
+        return details(args.id, args.version);
+      case "addons_list_installed":
+        return state.installed.map((a) => ({
+          id: a.id,
+          name: a.name,
+          version: a.version,
+          typeName: a.typeName,
+          enabled: a.enabled,
+          listed: a.listed,
+          trust: a.trust,
+          source: a.source,
+          catalog: a.catalog,
+          linked: a.linked,
+          error: a.error,
+          icon: null,
+        }));
       case "addons_get_warning":
         return warning();
       case "addons_plan_install":

@@ -1,7 +1,7 @@
 <script lang="ts">
   // "Patches" section: available patches (size, tags, install only `is_next`, save-break warning),
   // install progress (stages, speed, cancel), installed patches (notes, faction settings).
-  import { _ } from "svelte-i18n";
+  import { _, locale } from "svelte-i18n";
   import { Download, RefreshCw, X, FileText, SlidersHorizontal, CheckCircle2 } from "lucide-svelte";
   import { Panel, UiButton, Badge, ProgressBar, Alert } from "../../ui";
   import { patchInstallProgress } from "../../store/main";
@@ -21,6 +21,7 @@
     offerPatchSettings,
     openPatchNotes,
   } from "../../lib/versionActions";
+  import { formatDate } from "../../lib/news";
 
   let { version }: { version: Version } = $props();
 
@@ -109,6 +110,9 @@
               <div class="line">
                 <b>{patch.name}</b>
                 {#if patch.size}<span class="ui-dim">{fmtBytes($_, patch.size)}</span>{/if}
+                {#if patch.published_at}
+                  <span class="ui-dim" title={$_("ui.versions.patches.publishedAt")}>{formatDate(patch.published_at, $locale)}</span>
+                {/if}
               </div>
               {#if patch.updated_fields.length || patch.breaks_saves}
                 <div class="tags">

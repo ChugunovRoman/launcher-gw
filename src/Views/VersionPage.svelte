@@ -30,7 +30,12 @@
   let version = $derived(local ?? remote);
   let isMain = $derived(!!$mainVersion && $mainVersion.name === name);
   let manual = $derived(!!local && isManualVersion(local, $mainVersion));
-  let origin = $derived<"catalog" | "main" | "manual">(isMain ? "main" : manual ? "manual" : "catalog");
+  // Stage 9 A1: the origin the backend recorded; the main version is detected here, old data falls back to the rule.
+  let origin = $derived<VersionOrigin>(
+    isMain ? "main" : version?.origin && version.origin !== "unknown" ? version.origin : manual ? "manual" : "catalog",
+  );
+  // Stage 9 A2: release date from the index (the installed copy keeps it, the catalog entry has the current one).
+  let releaseDate = $derived(remote?.published_at ?? local?.published_at ?? null);
   let engineSupported = $derived(installed && !!$engineStates.get(name)?.supported);
   let missingCount = $derived(missingPatches($patchChecks.get(name)).length);
   let addonsState = $derived($versionAddons.get(name));
@@ -159,12 +164,12 @@
       </section>
       <section data-sec="overview">
         <h2 class="ui-caption">{$_("ui.versions.nav.overview")}</h2>
-        <VersionOverview {version} {installed} {origin} />
+        <VersionOverview {version} {installed} {origin} {releaseDate} />
       </section>
     {:else if local}
       <section data-sec="overview">
         <h2 class="ui-caption">{$_("ui.versions.nav.overview")}</h2>
-        <VersionOverview version={local} {installed} {origin} />
+        <VersionOverview version={local} {installed} {origin} {releaseDate} />
       </section>
       <section data-sec="patches">
         <h2 class="ui-caption">{$_("ui.versions.nav.patches")}</h2>

@@ -3136,6 +3136,8 @@ pub struct AvailableView {
   pub installed_version: Option<String>,
   /// The installed addon of this id came from this source (its updates come from here).
   pub installed_here: bool,
+  /// The cover of the tile: the first screenshot of the card (a path in `catalog/`, `addons_get_media`).
+  pub cover: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -3180,6 +3182,63 @@ pub struct InstalledView {
   /// source of its id is loaded, but at another address than the addon came from (decision 61/1: updates only by
   /// "Change the source") — filled by [`overview`].
   pub source_state: Option<String>,
+  /// The cover of the tile: the first screenshot of its catalog card (`addons_get_media`), when the card is known.
+  pub cover: Option<String>,
+}
+
+/// The cover of an addon tile (stage 9 A10): the first screenshot of the card, as a path in `catalog/`.
+pub fn cover_of(addon: &cat::CatalogAddon) -> Option<String> {
+  addon.screenshots.first().and_then(|s| media_path(addon, s))
+}
+
+/// An installed addon as the light list shows it (`addons_list_installed`, stage 9 A9): the install alone — no
+/// catalog, no network.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledLight {
+  pub id: String,
+  /// `[addon] name` of its addon.ltx, else the id.
+  pub name: String,
+  pub version: Option<String>,
+  pub type_name: String,
+  pub enabled: bool,
+  pub listed: bool,
+  /// `first_party` | `index` | `local` (the revocations of the catalog not counted: they need the catalog).
+  pub trust: String,
+  /// Marker `source`: `index` | `zip` | `game` | none.
+  pub source: Option<String>,
+  pub catalog: Option<String>,
+  /// A folder outside the game's `addons\` (a folder of development).
+  pub linked: bool,
+  pub error: Option<String>,
+  /// Not known without the catalog: always `None` now (the view takes the icon from the full state lazily).
+  pub icon: Option<String>,
+}
+
+/// The installed addons in the load order, from the install alone ([`scan`]).
+pub fn list_installed_light(ctx: &AddonsContext) -> Vec<InstalledLight> {
+  let inst = scan(ctx);
+  inst
+    .addons
+    .iter()
+    .map(|a| {
+      let name = a.manifest.as_ref().map(|m| m.name.trim()).filter(|n| !n.is_empty()).unwrap_or(a.id.as_str());
+      InstalledLight {
+        id: a.id.clone(),
+        name: name.to_string(),
+        version: a.version().map(str::to_string),
+        type_name: a.type_name().to_string(),
+        enabled: a.enabled,
+        listed: a.listed,
+        trust: trust_of(ctx, a, &[]).to_string(),
+        source: a.marker.as_ref().map(|m| m.source.clone()),
+        catalog: a.marker.as_ref().filter(|m| !m.catalog.is_empty()).map(|m| m.catalog.clone()),
+        linked: !a.in_addons_dir,
+        error: a.manifest_error.clone(),
+        icon: None,
+      }
+    })
+    .collect()
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -3311,6 +3370,7 @@ pub fn overview(ctx: &AddonsContext, catalogs: impl Catalogs, histories: &HashMa
         required: trust == TRUST_FIRST_PARTY && a.manifest.as_ref().is_some_and(|m| m.plugin_required),
         icon: shown.and_then(|e| media_path(e, &e.icon)),
         rev: shown.map(|e| e.rev.clone()).filter(|r| cat::is_valid_rev(r)),
+        cover: shown.and_then(cover_of),
         report_state: None,
         report_reason: None,
         source_state: moved.map(|_| "moved".to_string()),
@@ -3354,6 +3414,7 @@ pub fn overview(ctx: &AddonsContext, catalogs: impl Catalogs, histories: &HashMa
         recommended: recommended_version(&c.index, e, history_of(c, &e.id), engine, ctx.allow_beta).map(|v| v.v.clone()),
         installed_version: mine.and_then(|a| a.version()).map(str::to_string),
         installed_here: mine.is_some_and(|a| a.bound_to(c)),
+        cover: cover_of(e),
       });
     }
   }
@@ -3539,10 +3600,36 @@ async fn load_version_files(http: &dyn CatalogHttp, ctx: &AddonsContext, catalog
   Some(files)
 }
 
+/// The version the replaced files of the card are of (A6 / stage 9 A11): the one the view asks for (a version picked
+/// in the history), else the recommended one, else the newest. A requested text that is no version is ignored.
+pub fn replaces_version_of(requested: Option<&str>, recommended: Option<&str>, newest: Option<&str>) -> Option<String> {
+  requested
+    .map(str::trim)
+    .filter(|v| !v.is_empty() && cat::SemVer::parse(v).is_some())
+    .or(recommended)
+    .or(newest)
+    .map(str::to_string)
+}
+
 /// The card of an addon of the catalog: what the list has, the description in the language of the launcher, the
 /// screenshots, every version with its changelog. The history or the description failing is no error: the card shows
 /// what it has (`history_error`, `description_error`).
+// Kept for the callers of the old signature (the tests); the command uses `addon_details_of`.
+#[allow(dead_code)]
 pub async fn addon_details(http: &dyn CatalogHttp, ctx: &AddonsContext, catalog: &LoadedCatalog, id: &str, lang: &str) -> AResult<AddonDetails> {
+  addon_details_of(http, ctx, catalog, id, lang, None).await
+}
+
+/// [`addon_details`] with `replaces` of the version `version` (picked by the player in the history); `None` — of the
+/// recommended one, as before.
+pub async fn addon_details_of(
+  http: &dyn CatalogHttp,
+  ctx: &AddonsContext,
+  catalog: &LoadedCatalog,
+  id: &str,
+  lang: &str,
+  version: Option<&str>,
+) -> AResult<AddonDetails> {
   let addon = catalog.index.find(id).ok_or_else(|| AddonError::new(ERR_NOT_IN_CATALOG, id))?;
   let index = &catalog.index;
   let (history, history_error) = match load_history(http, ctx, catalog, id).await {
@@ -3563,8 +3650,8 @@ pub async fn addon_details(http: &dyn CatalogHttp, ctx: &AddonsContext, catalog:
   versions.sort_by(|a, b| cat::cmp_versions(&b.v, &a.v));
   let history_ref = (!history.is_empty()).then_some(history.as_slice());
   let recommended = recommended_version(index, addon, history_ref, ctx.engine_api, ctx.allow_beta).map(|v| v.v.clone());
-  // What the base loses to it (A6): of the version an install takes, else the newest one
-  let replaces_version = recommended.clone().or_else(|| versions.first().map(|v| v.v.clone()));
+  // What the base loses to it (A6): of the version asked for, else of the version an install takes, else the newest
+  let replaces_version = replaces_version_of(version, recommended.as_deref(), versions.first().map(|v| v.v.as_str()));
   let replaces = match &replaces_version {
     Some(v) => load_version_files(http, ctx, catalog, id, v).await.and_then(|f| f.replaces),
     None => None,

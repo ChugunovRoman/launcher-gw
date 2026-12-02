@@ -33,7 +33,7 @@ export type FeedEntry =
 
 /**
  * Patches of every known version: installed ones (with their install date and notes) and the missing ones from the
- * last patch check (no date in the index yet).
+ * last patch check (with their publish date from the index, when known).
  */
 export const patchFeed: Readable<FeedEntry[]> = derived([localVersions, patchChecks], ([$local, $checks]) => {
   const out: FeedEntry[] = [];
@@ -53,7 +53,16 @@ export const patchFeed: Readable<FeedEntry[]> = derived([localVersions, patchChe
     }
     for (const p of $checks.get(v.name)?.result?.patches ?? []) {
       if (installed.has(p.name)) continue;
-      out.push({ kind: "patch", id: `${v.name}/${p.name}`, version: v.name, patch: p.name, notes: p.notes, date: null, installed: false });
+      // Not installed yet: the publish date from the index (stage 9 A2), when the index has it.
+      out.push({
+        kind: "patch",
+        id: `${v.name}/${p.name}`,
+        version: v.name,
+        patch: p.name,
+        notes: p.notes,
+        date: p.published_at ?? null,
+        installed: false,
+      });
     }
   }
   return out;
@@ -65,6 +74,20 @@ export function formatDate(iso: string | null | undefined, loc: string | null | 
   const d = new Date(iso);
   if (isNaN(d.getTime())) return "";
   return new Intl.DateTimeFormat(loc || "ru", { day: "2-digit", month: "2-digit", year: "numeric" }).format(d);
+}
+
+/** Date with time ("18.10.2026, 14:05"); "" for a missing or bad date. */
+export function formatDateTime(iso: string | null | undefined, loc: string | null | undefined): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return "";
+  return new Intl.DateTimeFormat(loc || "ru", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(d);
 }
 
 /** Markdown notes as plain text for 2–3 line previews. */

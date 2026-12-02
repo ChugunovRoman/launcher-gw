@@ -1,5 +1,5 @@
 use crate::{
-  configs::AppConfig::{AppConfig, Version},
+  configs::AppConfig::{now_rfc3339, AppConfig, Version, VersionOrigin},
   handlers::dto::{DownlaodFileStat, ReleaseManifest},
   providers::dto::AssetSha256,
   service::{create_release::ServiceRelease, get_release::{ServiceGetRelease, ReleaseSource}, main::Service},
@@ -261,7 +261,11 @@ pub async fn get_installed_versions(app_config: tauri::State<'_, Arc<Mutex<AppCo
 }
 
 #[tauri::command]
-pub async fn delete_installed_version(app_config: tauri::State<'_, Arc<Mutex<AppConfig>>>, versionName: String) -> Result<(), String> {
+pub async fn delete_installed_version(
+  app: tauri::AppHandle,
+  app_config: tauri::State<'_, Arc<Mutex<AppConfig>>>,
+  versionName: String,
+) -> Result<(), String> {
   let (version, resolved_key) = {
     let cfg = app_config.lock().await;
     // Try by key first, then by name, path, or installed_path for versions
@@ -310,10 +314,15 @@ pub async fn delete_installed_version(app_config: tauri::State<'_, Arc<Mutex<App
     if let Some(key) = resolved_key {
       let _ = config_guard.installed_versions.remove(&key);
     }
+    // The stats of a removed version go with it.
+    for k in [&versionName, &v.name, &v.path] {
+      config_guard.version_stats.remove(k);
+    }
     config_guard.save().map_err(|e| {
       log_full_error(&e);
       e.to_string()
     })?;
+    emit_version_stats_changed(&app, &config_guard);
   }
 
   Ok(())
@@ -323,6 +332,59 @@ pub async fn delete_installed_version(app_config: tauri::State<'_, Arc<Mutex<App
 pub async fn has_root_version() -> Result<bool, String> {
   let curr_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
   Ok(crate::utils::engine::has_game_exe(&curr_dir))
+}
+
+/// Event `version-stats-changed`: the whole `version_stats` map after a write
+/// (stage 9 A3-A5).
+pub fn emit_version_stats_changed(app: &tauri::AppHandle, cfg: &AppConfig) {
+  if let Err(e) = app.emit("version-stats-changed", &cfg.version_stats) {
+    log::warn!("emit version-stats-changed failed: {}", e);
+  }
+}
+
+/// Install date of a version folder from its modified time (RFC3339 UTC).
+fn folder_mtime_rfc3339(path: &Path) -> Option<String> {
+  let modified = fs::metadata(path).ok()?.modified().ok()?;
+  let at: chrono::DateTime<chrono::Utc> = modified.into();
+  Some(at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+}
+
+/// Per-version stats (stage 9 A3-A5), keyed by version name. Installed
+/// versions without an install date get the modified time of their folder
+/// (saved once, so the date stays the same).
+#[tauri::command]
+pub async fn get_version_stats(
+  app_config: tauri::State<'_, Arc<Mutex<AppConfig>>>,
+) -> Result<std::collections::HashMap<String, crate::configs::AppConfig::VersionStats>, String> {
+  let main = {
+    let cfg = app_config.lock().await;
+    crate::service::get_release::get_main_version_from_config(&cfg).await
+  };
+  let mut cfg = app_config.lock().await;
+  let mut missing: Vec<(String, String)> = cfg
+    .installed_versions
+    .values()
+    .map(|v| (v.name.clone(), v.installed_path.clone()))
+    .collect();
+  if let Some(m) = main {
+    missing.push((m.name, m.installed_path));
+  }
+  let mut changed = false;
+  for (name, dir) in missing {
+    if name.is_empty() || cfg.version_stats.get(&name).is_some_and(|s| s.installed_at.is_some()) {
+      continue;
+    }
+    if let Some(at) = folder_mtime_rfc3339(Path::new(&dir)) {
+      cfg.stats_mut(&name).installed_at = Some(at);
+      changed = true;
+    }
+  }
+  if changed {
+    if let Err(e) = cfg.save() {
+      log::warn!("get_version_stats: config save failed: {}", e);
+    }
+  }
+  Ok(cfg.version_stats.clone())
 }
 
 /// `engine_edition` / `engine_pin` of a version registered after a download.
@@ -349,7 +411,11 @@ fn installed_engine_fields(
 }
 
 #[tauri::command]
-pub async fn add_installed_version_from_config(app_config: tauri::State<'_, Arc<Mutex<AppConfig>>>, versionName: String) -> Result<(), String> {
+pub async fn add_installed_version_from_config(
+  app: tauri::AppHandle,
+  app_config: tauri::State<'_, Arc<Mutex<AppConfig>>>,
+  versionName: String,
+) -> Result<(), String> {
   let version = {
     let cfg = app_config.lock().await;
     cfg
@@ -376,6 +442,13 @@ pub async fn add_installed_version_from_config(app_config: tauri::State<'_, Arc<
     // what is installed lives in `<engine_dir>/.gw_engine.json`, written by
     // the pipeline's engine stage (the flat Windows `bin/` included).
     let (engine_edition, engine_pin) = installed_engine_fields(version.engine.as_ref(), version.manifest.as_ref(), existing.as_ref());
+    // Release date from the cached release list (index), else what the entry had.
+    let published_at = config_guard
+      .versions
+      .iter()
+      .find(|v| v.path == version.path || v.name == version.name)
+      .and_then(|v| v.published_at.clone())
+      .or_else(|| existing.as_ref().and_then(|v| v.published_at.clone()));
 
     config_guard.installed_versions.insert(
       version.path.clone(),
@@ -396,10 +469,18 @@ pub async fn add_installed_version_from_config(app_config: tauri::State<'_, Arc<
           .or_else(|| existing.as_ref().and_then(|v| v.exe_path.clone())),
         engine_edition,
         engine_pin,
-        installed_updates: existing.map(|v| v.installed_updates).unwrap_or_default(),
+        installed_updates: existing.as_ref().map(|v| v.installed_updates.clone()).unwrap_or_default(),
         is_local: false,
+        origin: VersionOrigin::Catalog,
+        published_at,
       },
     );
+
+    // A repair keeps the original install date; a fresh install records it.
+    let stats = config_guard.stats_mut(&version.name);
+    if existing.is_none() || stats.installed_at.is_none() {
+      stats.installed_at = Some(now_rfc3339());
+    }
 
     if let Some(ver) = config_guard.progress_download.get_mut(&version.name) {
       ver.is_downloaded = true;
@@ -409,13 +490,18 @@ pub async fn add_installed_version_from_config(app_config: tauri::State<'_, Arc<
       log_full_error(&e);
       e.to_string()
     })?;
+    emit_version_stats_changed(&app, &config_guard);
   }
 
   Ok(())
 }
 
 #[tauri::command]
-pub async fn add_installed_version_from_local_path(app_config: tauri::State<'_, Arc<Mutex<AppConfig>>>, path: String) -> Result<(), String> {
+pub async fn add_installed_version_from_local_path(
+  app: tauri::AppHandle,
+  app_config: tauri::State<'_, Arc<Mutex<AppConfig>>>,
+  path: String,
+) -> Result<(), String> {
   let p = Path::new(&path);
   let base_name = match p.file_name() {
     Some(name) => name.to_string_lossy().to_string(),
@@ -437,6 +523,8 @@ pub async fn add_installed_version_from_local_path(app_config: tauri::State<'_, 
     is_local: true,
     engine_edition: None,
     engine_pin: None,
+    origin: VersionOrigin::Manual,
+    published_at: None,
   };
 
   {
@@ -444,6 +532,7 @@ pub async fn add_installed_version_from_local_path(app_config: tauri::State<'_, 
 
     let version_name = version.name.clone();
     config_guard.installed_versions.insert(version.path.clone(), version);
+    config_guard.stats_mut(&version_name).installed_at = Some(now_rfc3339());
 
     if let Some(ver) = config_guard.progress_download.get_mut(&version_name) {
       ver.is_downloaded = true;
@@ -453,6 +542,7 @@ pub async fn add_installed_version_from_local_path(app_config: tauri::State<'_, 
       log_full_error(&e);
       e.to_string()
     })?;
+    emit_version_stats_changed(&app, &config_guard);
   }
 
   Ok(())
@@ -460,6 +550,7 @@ pub async fn add_installed_version_from_local_path(app_config: tauri::State<'_, 
 
 #[tauri::command]
 pub async fn add_installed_version_from_ui(
+  app: tauri::AppHandle,
   app_config: tauri::State<'_, Arc<Mutex<AppConfig>>>,
   name: String,
   path: String,
@@ -488,6 +579,8 @@ pub async fn add_installed_version_from_ui(
     is_local: true,
     engine_edition: None,
     engine_pin: None,
+    origin: VersionOrigin::Manual,
+    published_at: None,
   };
 
   {
@@ -495,6 +588,7 @@ pub async fn add_installed_version_from_ui(
 
     let version_name = version.name.clone();
     config_guard.installed_versions.insert(version.path.clone(), version);
+    config_guard.stats_mut(&version_name).installed_at = Some(now_rfc3339());
 
     if let Some(ver) = config_guard.progress_download.get_mut(&version_name) {
       ver.is_downloaded = true;
@@ -504,6 +598,7 @@ pub async fn add_installed_version_from_ui(
       log_full_error(&e);
       e.to_string()
     })?;
+    emit_version_stats_changed(&app, &config_guard);
   }
 
   Ok(())
