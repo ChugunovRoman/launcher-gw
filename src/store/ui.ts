@@ -1,7 +1,9 @@
 import { writable } from "svelte/store";
 
-/** Hero art of the launcher (served by the backend via get_launcher_bg, falls back to the bundled art). */
-export const launcherBgUrl = writable<string>("/static/ui/art/hero-1.jpg");
+/** Hero art of the launcher (served by the backend via get_launcher_bg); "" — none (the view falls back). */
+export const launcherBgUrl = writable<string>("");
+/** The first, cached attempt is over: until then the home shows no art at all instead of flashing a fallback. */
+export const launcherBgReady = writable<boolean>(false);
 
 function persisted(key: string, init: boolean) {
   let start = init;

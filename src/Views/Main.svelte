@@ -2,7 +2,7 @@
   // Home (concept B4 "Launch console"): art scene with the version title, the "Before launch" problem stack,
   // changes / news / community on the right. The launch itself lives in the dock (Components/Shell/Dock.svelte).
   import { _ } from "svelte-i18n";
-  import { launcherBgUrl } from "../store/ui";
+  import { launcherBgUrl, launcherBgReady } from "../store/ui";
   import { selectedVersion } from "../store/upload";
   import { UiButton } from "../ui";
   import ProblemStack from "../Components/Home/ProblemStack.svelte";
@@ -52,7 +52,7 @@
 </script>
 
 <div class="home">
-  <div class="art" style:background-image="url('{$launcherBgUrl || bannerUrl || FALLBACK_ART}')"></div>
+  <div class="art" style:background-image={$launcherBgUrl || $launcherBgReady ? `url('${$launcherBgUrl || bannerUrl || FALLBACK_ART}')` : undefined}></div>
   <div class="shade"></div>
 
   <div class="grid">

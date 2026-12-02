@@ -75,8 +75,9 @@ export function initMedia() {
   let cachedLang: string | null | undefined;
   derived([configReady, startupState, locale], ([$r, $s, $l]) => ({ ready: $r, settled: $s.providers.status !== "pending", lang: $l })).subscribe(
     ({ ready, settled, lang }) => {
-      if (!ready || !lang) return;
-      if (!settled) {
+      if (!lang) return;
+      // The cached copy needs no config: it does not wait for the bootstrap, which can take seconds.
+      if (!ready || !settled) {
         if (lang !== cachedLang) {
           cachedLang = lang;
           void loadMedia(false, true);

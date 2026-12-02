@@ -52,7 +52,7 @@
   import { selectedVersion } from "./store/upload";
   import { setAddonUpdates } from "./store/addons";
   import { checkAddonUpdates } from "./lib/addons";
-  import { launcherBgUrl, sidebarCollapsed } from "./store/ui";
+  import { launcherBgUrl, launcherBgReady, sidebarCollapsed } from "./store/ui";
 
   // view id -> component. Dev tools (pack/unpack/releases/tokens) also open inside the "dev" hub.
   const views: Record<string, any> = {
@@ -86,10 +86,9 @@
   let bgBytes: Uint8Array | null = null;
   let bgFromNetwork = false;
 
-  // Background art: the copy of the last session at once, without waiting for the providers.
-  $effect(() => {
-    if ($configReady) void loadBackground(true);
-  });
+  // Background art: the copy of the last session right away — it needs neither the config nor the providers, so it
+  // does not wait for the bootstrap (local versions, game status, ...), which can take seconds.
+  void loadBackground(true).finally(() => launcherBgReady.set(true));
   // Then the real one once the providers answer (an etag match costs no download); again after a failure.
   $effect(() => {
     if ($startupState.providers.status === "ok" && (!bgRevalidated || bgLoadFailed)) {
