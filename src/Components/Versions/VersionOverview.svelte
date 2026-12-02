@@ -5,7 +5,7 @@
   import { _, locale } from "svelte-i18n";
   import { onMount } from "svelte";
   import { ChevronLeft, ChevronRight, X, Maximize2 } from "lucide-svelte";
-  import { Cover } from "../../ui";
+  import { Cover, ZoomPan } from "../../ui";
   import Markdown from "../Home/Markdown.svelte";
   import { fmtBytes, formatInstalledDate } from "../../lib/versionActions";
   import { formatDate, formatDateTime } from "../../lib/news";
@@ -137,7 +137,11 @@
   <div class="lb" role="dialog" aria-modal="true" tabindex="-1" onclick={() => (lightbox = null)} onkeydown={(e) => (onKey(e), e.stopPropagation())}>
     <button class="nav l" onclick={(e) => (e.stopPropagation(), step(-1))} aria-label={$_("ui.common.prev")}><ChevronLeft size={28} /></button>
     <div class="frame" role="presentation" onclick={(e) => e.stopPropagation()}>
-      <Cover kind={items[lightbox].kind} path={items[lightbox].path} seed={items[lightbox].seed} class="img" />
+      {#key lightbox}
+        <ZoomPan>
+          <Cover kind={items[lightbox].kind} path={items[lightbox].path} seed={items[lightbox].seed} class="img" />
+        </ZoomPan>
+      {/key}
       <span class="count">{lightbox + 1} / {items.length}</span>
     </div>
     <button class="nav r" onclick={(e) => (e.stopPropagation(), step(1))} aria-label={$_("ui.common.next")}><ChevronRight size={28} /></button>

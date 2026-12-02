@@ -9,4 +9,5 @@ export { default as PageHeader } from "./PageHeader.svelte";
 export { default as Toggle } from "./Toggle.svelte";
 export { default as EmptyState } from "./EmptyState.svelte";
 export { default as Cover } from "./Cover.svelte";
+export { default as ZoomPan } from "./ZoomPan.svelte";
 export type { TabItem } from "./Tabs.svelte";

@@ -16,7 +16,9 @@
       "prev": "Previous",
       "next": "Next",
       "clear": "Clear",
-      "ms": "{value} ms"
+      "ms": "{value} ms",
+      "zoomHint": "Mouse wheel to zoom, hold the left button to pan, double click to reset",
+      "zoomLevel": "{value} %"
     },
     "nav": {
       "group": {

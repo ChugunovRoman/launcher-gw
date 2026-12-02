@@ -1,9 +1,10 @@
 <script lang="ts">
   // The screenshots of an addon page (AP-B1): the main frame with ‹ ›, a strip of thumbnails, a full-screen lightbox
-  // (←/→, Esc). Images come only through the backend (`AddonImage` → addons_get_media).
+  // (←/→, Esc; wheel zoom and drag in `ZoomPan`). Images come only through the backend (`AddonImage` → addons_get_media).
   import { _ } from "svelte-i18n";
   import { ChevronLeft, ChevronRight, X } from "lucide-svelte";
   import AddonImage from "../AddonImage.svelte";
+  import { ZoomPan } from "../../../ui";
 
   let {
     id,
@@ -71,7 +72,9 @@
     {/if}
     <div class="big-frame" onclick={(e) => e.stopPropagation()}>
       {#key current}
-        <AddonImage {id} {rev} path={current} {versionName} {source} style="max-width: 88vw; max-height: 84vh; min-width: 320px; min-height: 180px; object-fit: contain;" />
+        <ZoomPan>
+          <AddonImage {id} {rev} path={current} {versionName} {source} style="display: block; max-width: 88vw; max-height: 84vh; min-width: 320px; min-height: 180px; object-fit: contain;" />
+        </ZoomPan>
       {/key}
     </div>
     <span class="count big-count">{index + 1} / {shots.length}</span>
