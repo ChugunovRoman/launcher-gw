@@ -20,6 +20,8 @@ export const routeParams = writable<RouteParams>({});
 const backStack = writable<Entry[]>([]);
 const forwardStack = writable<Entry[]>([]);
 export const canGoBack = derived(backStack, (h) => h.length > 0);
+/** The page "back" leads to (null when the history is empty). */
+export const backTarget = derived(backStack, (h): Readonly<Entry> | null => h[h.length - 1] ?? null);
 export const canGoForward = derived(forwardStack, (h) => h.length > 0);
 
 /** Direction of the last transition, for the view animation. */

@@ -8,10 +8,10 @@
   import { PageHeader, UiButton, Alert, Badge, EmptyState } from "../ui";
   import ImageSlot from "../Components/Dev/ImageSlot.svelte";
   import { bytesToBase64 } from "../Components/Dev/mediaPublish.svelte";
-  import { routeParams, goBack, canGoBack, navigate, openSection } from "../store/menu";
+  import { routeParams, goBack, backTarget, navigate, openSection } from "../store/menu";
   import { localVersions } from "../store/main";
   import { mainVersion } from "../store/upload";
-  import { localMedia, saveLocalMedia, primeIndexImage, type VersionMedia } from "../lib/media";
+  import { localMedia, localMediaReady, saveLocalMedia, primeIndexImage, forgetIndexImage, type VersionMedia } from "../lib/media";
   import { prepareImage, type ImageKind, type PreparedImage } from "../lib/imageCompress";
   import { canEditLocalMedia } from "../lib/versionActions";
   import { errorText } from "../lib/errorCodes";
@@ -20,6 +20,8 @@
 
   const NEW_PREFIX = "local/_new/";
   const TAGLINE_MAX = 200;
+  /** Same limit as the backend (local_media.rs MAX_SCREENSHOTS). */
+  const SHOTS_MAX = 40;
 
   let name = $derived<string>($routeParams.name ?? "");
   let version = $derived($localVersions.get(name) ?? [...$localVersions.values()].find((v) => v.name === name));
@@ -48,8 +50,20 @@
   let dirty = $derived(key(draft) !== base);
   let empty = $derived(!draft.cover && !draft.banner && !draft.screenshots.length && !draft.description.trim() && !draft.tagline.trim());
 
-  // The saved media of the version fills the form (again when it arrives late, unless the player already edits).
+  /** Forgets the new images (their previews are object URLs held by the image cache). */
+  function dropPending() {
+    for (const [path, img] of pending) {
+      forgetIndexImage(path);
+      URL.revokeObjectURL(img.previewUrl);
+    }
+    pending = new Map();
+  }
+  $effect(() => () => untrack(dropPending));
+
+  // The saved media of the version fills the form once it is read from disk (the form is shown only then, so a save
+  // never drops images the player has not seen); again when it changes, unless the player already edits.
   $effect(() => {
+    if (!$localMediaReady) return;
     const saved = $localMedia.get(name);
     const n = name;
     untrack(() => {
@@ -57,7 +71,7 @@
       seededFor = n;
       draft = toDraft(saved);
       base = key(draft);
-      pending = new Map();
+      dropPending();
     });
   });
 
@@ -92,8 +106,9 @@
     draft = toDraft(undefined);
   }
 
+  /** To the page of the version: "back" when the editor was opened from it, else straight there. */
   function back() {
-    if ($canGoBack) goBack();
+    if ($backTarget?.view === "version" && $backTarget.params.name === name) goBack();
     else openSection("version", { name });
   }
 
@@ -117,7 +132,7 @@
       );
       draft = toDraft(saved ?? undefined);
       base = key(draft);
-      pending = new Map();
+      dropPending();
       back();
     } catch (e) {
       error = $_("ui.versions.media.saveFailed", { values: { error: errorText(e) } });
@@ -149,6 +164,8 @@
 
   {#if !version || !editable}
     <EmptyState icon={ImageIcon} title={$_("ui.versions.media.notEditableTitle")} text={$_("ui.versions.media.notEditable")} />
+  {:else if !$localMediaReady}
+    <p class="hint">{$_("ui.common.loading")}</p>
   {:else}
     {#if error}<Alert tone="error" compact text={error} onclose={() => (error = "")} />{/if}
 
@@ -201,14 +218,16 @@
             </div>
           </div>
         {/each}
-        <div class="shot">
-          <ImageSlot
-            kind="shot"
-            multiple
-            label={$_("ui.versions.media.addShots")}
-            busy={busySlot === "shots"}
-            onpick={(f) => pick("screenshot", "shots", f, (p) => draft.screenshots.push(...p))} />
-        </div>
+        {#if draft.screenshots.length < SHOTS_MAX}
+          <div class="shot">
+            <ImageSlot
+              kind="shot"
+              multiple
+              label={$_("ui.versions.media.addShots")}
+              busy={busySlot === "shots"}
+              onpick={(f) => pick("screenshot", "shots", f.slice(0, SHOTS_MAX - draft.screenshots.length), (p) => draft.screenshots.push(...p))} />
+          </div>
+        {/if}
       </div>
     </div>
 

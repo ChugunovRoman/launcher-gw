@@ -75,12 +75,24 @@
       uiScale = $appConfig.ui_scale ?? UI_SCALE_DEFAULT;
     }
   });
-  $effect(() => () => clearTimeout(uiScaleTimer));
+  // Leaving the page with a value still waiting for the slider to rest: apply it now, the slider already shows it.
+  $effect(() => () => {
+    if (uiScaleTimer === undefined) return;
+    clearTimeout(uiScaleTimer);
+    uiScaleTimer = undefined;
+    void applyUiScale(uiScale);
+  });
 
   function setUiScale(v: number, now = false) {
     uiScale = v;
     clearTimeout(uiScaleTimer);
-    uiScaleTimer = setTimeout(() => void applyUiScale(v), now ? 0 : UI_SCALE_APPLY_DELAY_MS);
+    uiScaleTimer = setTimeout(
+      () => {
+        uiScaleTimer = undefined;
+        void applyUiScale(v);
+      },
+      now ? 0 : UI_SCALE_APPLY_DELAY_MS,
+    );
   }
   async function applyUiScale(v: number) {
     try {

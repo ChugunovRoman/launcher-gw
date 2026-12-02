@@ -51,12 +51,17 @@ export const mediaOf = derived(
       name ? ($l.get(name) ?? $m.get(name)) : undefined,
 );
 
+/** The first `get_local_media` answered (or failed): the local media editor waits for it before it lets the player edit. */
+export const localMediaReady = writable(false);
+
 export async function loadLocalMedia() {
   try {
     const all = await invoke<Record<string, VersionMedia>>("get_local_media");
     localMedia.set(new Map(Object.entries(all)));
   } catch (e) {
     console.error("get_local_media:", e);
+  } finally {
+    localMediaReady.set(true);
   }
 }
 
@@ -81,7 +86,9 @@ export async function saveLocalMedia(name: string, media: LocalMediaInput, image
   return saved;
 }
 
+/** Sequence of the network loads (a newer one wins) and the language the last applied one was for. */
 let loadSeq = 0;
+let networkLang: string | null = null;
 
 /**
  * `cached` — only the copies on disk, no network and no provider needed: the first paint on start, so the art of
@@ -89,7 +96,7 @@ let loadSeq = 0;
  */
 export async function loadMedia(force = false, cached = false) {
   const lang = get(locale) ?? "ru";
-  const seq = ++loadSeq;
+  const seq = cached ? loadSeq : ++loadSeq;
   if (!cached) mediaState.set("loading");
   const [media, news] = await Promise.all([
     invoke<Record<string, VersionMedia>>("get_version_media", { lang, force, cached }).catch((e) => {
@@ -101,7 +108,14 @@ export async function loadMedia(force = false, cached = false) {
       return null;
     }),
   ]);
-  if (seq !== loadSeq) return; // a newer load (network after cache, language switch) wins
+  if (cached) {
+    // The disk copy is the first paint only: useless once the network answer for this language is on screen, or
+    // when the language changed meanwhile. A network load merely in flight does not stop it.
+    if (networkLang === lang || (get(locale) ?? "ru") !== lang) return;
+  } else {
+    if (seq !== loadSeq) return; // a newer network load (language switch) wins
+    networkLang = lang;
+  }
   if (media) versionMedia.set(new Map(Object.entries(media)));
   if (news) newsItems.set(news);
   if (!cached) mediaState.set("ok");
@@ -192,6 +206,11 @@ export function indexImage(path: string): Promise<string | null> {
  */
 export function primeIndexImage(path: string, url: string) {
   images.set(path, Promise.resolve(url));
+}
+
+/** Drops a primed image from the cache (its object URL is revoked by the owner). */
+export function forgetIndexImage(path: string) {
+  images.delete(path);
 }
 
 /** A store with the `data:` URL of `path` (null while loading or without a path). */

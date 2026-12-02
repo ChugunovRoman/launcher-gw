@@ -25,7 +25,8 @@ async fn current_provider_id(service: &tauri::State<'_, Arc<Mutex<Service>>>) ->
 }
 
 /// Providers whose cached copy of the index files is read on start, best first: the current one, the saved choice,
-/// then the rest. The service is not waited for: right on start it may be busy with the provider checks.
+/// then the rest. Neither the service nor the config is waited for: right on start they may be busy (provider checks,
+/// the bootstrap), and the order is only a preference — every provider's copy is tried anyway.
 async fn cache_provider_order(app: &tauri::AppHandle, service: &tauri::State<'_, Arc<Mutex<Service>>>) -> Vec<String> {
   let mut ids: Vec<String> = Vec::new();
   if let Ok(guard) = service.try_lock() {
@@ -34,8 +35,10 @@ async fn cache_provider_order(app: &tauri::AppHandle, service: &tauri::State<'_,
     }
   }
   if let Some(cfg) = app.try_state::<Arc<Mutex<AppConfig>>>() {
-    if let Some(saved) = cfg.lock().await.selected_provider_id.clone() {
-      ids.push(saved);
+    if let Ok(guard) = cfg.try_lock() {
+      if let Some(saved) = guard.selected_provider_id.clone() {
+        ids.push(saved);
+      }
     }
   }
   ids.extend([GITHUB_PID.to_string(), GITLAB_PID.to_string()]);

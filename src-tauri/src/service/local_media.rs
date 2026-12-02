@@ -141,8 +141,8 @@ pub fn load_image(root: &Path, path: &str) -> Option<String> {
 /// Saves the media of `name` and returns it as the view sees it. Every image the input names must be a kept image of
 /// this version or one of `images`; files no longer named are removed; nothing left — the folder goes.
 pub fn save(root: &Path, name: &str, input: LocalMediaInput, images: Vec<NewImage>) -> Result<Option<VersionMedia>> {
-  let name = name.trim();
-  ensure!(!name.is_empty() && name.chars().count() <= 200, "bad version name");
+  // The name is kept as is (not trimmed): the view looks the media up by the exact version name.
+  ensure!(!name.trim().is_empty() && name.chars().count() <= 200, "bad version name");
   ensure!(input.screenshots.len() <= MAX_SCREENSHOTS, "too many screenshots");
   let key = key_of(name);
   let dir = root.join(&key);
@@ -209,7 +209,7 @@ pub fn save(root: &Path, name: &str, input: LocalMediaInput, images: Vec<NewImag
 
 /// Drops the media of `name` (the version was removed from the launcher).
 pub fn remove(root: &Path, name: &str) {
-  let dir: PathBuf = root.join(key_of(name.trim()));
+  let dir: PathBuf = root.join(key_of(name));
   match std::fs::remove_dir_all(&dir) {
     Ok(()) => log::info!("local_media: removed the media of '{}'", name),
     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
