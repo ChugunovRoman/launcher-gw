@@ -26,74 +26,73 @@
   .select-group {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 2px;
     width: 100%;
   }
-
   .item {
     display: flex;
+    align-items: center;
     gap: 10px;
+    padding: 2px 6px;
+    border-bottom: 1px solid var(--c-line-soft);
+  }
+  .item:hover {
+    background: var(--c-hover);
   }
   .icon {
     margin-left: auto;
+    color: var(--c-text-3);
+    display: inline-flex;
   }
   .icon:hover {
     cursor: pointer;
+    color: var(--c-red-hi);
   }
   .item-label {
     -webkit-app-region: no-drag;
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: 10px;
     cursor: pointer;
-    padding: 4px 0;
-    transition: opacity 0.2s;
+    padding: 6px 0;
   }
-
-  .item-label:hover {
-    opacity: 0.8;
-  }
-
-  /* Стилизация под ваши чекбоксы */
   .radio-wrapper input[type="radio"] {
     -webkit-app-region: no-drag;
     appearance: none;
-    width: 20px;
-    height: 20px;
-    border: 2px solid white;
+    width: 16px;
+    height: 16px;
+    margin: 0;
+    border: 1px solid var(--c-line-2);
     border-radius: 50%;
-    background: rgba(30, 30, 30, 0.8);
+    background: #0f1112;
     outline: none;
     cursor: pointer;
     position: relative;
-    transition: background 0.2s ease;
     display: block;
   }
-
   .radio-wrapper input[type="radio"]::after {
     content: "";
     position: absolute;
     top: 50%;
     left: 50%;
-    width: 10px;
-    height: 10px;
+    width: 8px;
+    height: 8px;
     border-radius: 50%;
-    background: #007acc; /* Ваш синий цвет */
+    background: var(--c-amber-hi);
     opacity: 0;
-    transform: translate(-50%, -50%) scale(0.8);
-    transition:
-      opacity 0.25s ease,
-      transform 0.25s ease;
+    transform: translate(-50%, -50%) scale(0.6);
+    transition: opacity var(--t-fast), transform var(--t-fast);
   }
-
+  .radio-wrapper input[type="radio"]:checked {
+    border-color: var(--c-amber);
+  }
   .radio-wrapper input[type="radio"]:checked::after {
     opacity: 1;
     transform: translate(-50%, -50%) scale(1);
   }
-
   .label-text {
-    color: white;
-    font-size: 0.95rem;
+    color: var(--c-text);
+    font-size: var(--fs-md);
     user-select: none;
   }
 </style>

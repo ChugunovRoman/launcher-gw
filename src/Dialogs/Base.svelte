@@ -52,43 +52,76 @@
   dialog {
     padding: 0;
     border: none;
-    border-radius: 12px;
     background: transparent;
     width: 90%;
+    color: var(--c-text);
+    overflow: visible;
   }
 
   dialog::backdrop {
-    background: rgba(0, 0, 0, 0.6);
-    backdrop-filter: blur(2px);
+    background: var(--c-overlay);
+    backdrop-filter: blur(3px);
   }
 
   .modal-content {
-    background: rgba(46, 39, 63, 0.8);
-    padding: 20px;
-    border-radius: 12px;
-    box-shadow: 0 15px 35px rgba(0, 0, 0, 0.2);
+    --_cut: 12px;
+    position: relative;
+    isolation: isolate;
+    padding: 18px 20px 16px;
+    background: var(--c-line-2);
+    clip-path: polygon(var(--_cut) 0, 100% 0, 100% calc(100% - var(--_cut)), calc(100% - var(--_cut)) 100%, 0 100%, 0 var(--_cut));
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
+    max-height: 86vh;
+    overflow-y: auto;
+  }
+  .modal-content::before {
+    content: "";
+    position: absolute;
+    inset: 1px;
+    z-index: -1;
+    background:
+      linear-gradient(180deg, rgba(255, 255, 255, 0.02), rgba(0, 0, 0, 0.2)),
+      var(--c-panel-solid);
+    clip-path: polygon(11.6px 0, 100% 0, 100% calc(100% - 11.6px), calc(100% - 11.6px) 100%, 0 100%, 0 11.6px);
   }
 
   header {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    margin-bottom: 15px;
-    font-weight: bold;
+    gap: 12px;
+    margin-bottom: 14px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--c-line);
+    font-family: var(--f-head);
+    font-weight: 500;
+    font-size: var(--fs-lg);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
   }
 
   .close-btn {
-    background: none;
-    border: none;
-    font-size: 1.5rem;
+    display: inline-flex;
+    padding: 4px;
     cursor: pointer;
-    color: white;
+    color: var(--c-text-3);
+  }
+  .close-btn:hover {
+    color: var(--c-text);
+  }
+
+  main {
+    font-size: var(--fs-md);
+    color: var(--c-text-2);
+    line-height: 1.5;
   }
 
   footer {
     display: flex;
     justify-content: flex-end;
     gap: 10px;
-    margin-top: 15px;
+    margin-top: 16px;
+    padding-top: 12px;
+    border-top: 1px solid var(--c-line-soft);
   }
 </style>

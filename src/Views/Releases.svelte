@@ -1,11 +1,15 @@
-<!-- ReleasesView.svelte -->
+<!-- Releases page of the development hub (concept DV-D1 "Workbench"): list -> detail.
+     Every release is a workplace where a patch goes through three steps: Collect -> Upload -> Index.
+     The handlers below are the ones of the former single-page view, unchanged; the markup is split
+     into Components/Dev/{ReleaseList,CollectStep,UploadStep}.svelte. -->
 <script lang="ts">
   import { _ } from "svelte-i18n";
   import { invoke } from "@tauri-apps/api/core";
   import { get } from "svelte/store";
   import { join } from "@tauri-apps/api/path";
-  import { configReady } from "../store/main";
-  import { factionFieldKey } from "../lib/factionSettings";
+  import { writeText } from "@tauri-apps/plugin-clipboard-manager";
+  import { RefreshCw, Plus, Fingerprint, Cpu, Copy, X, Check, ArrowRight, LoaderCircle } from "lucide-svelte";
+  import { configReady, radioApiProvider } from "../store/main";
   import { showUploading, inProcess, versions, logText, releaseName, releasePath, totalFiles, uploadedFiles, uploadFilesMap } from "../store/upload";
   import { loadVersions } from "../lib/versions";
   import { choosePath } from "../utils/path";
@@ -22,14 +26,22 @@
     type PatchUploadState,
   } from "../store/patchUpload";
   import { openEnginePublish } from "../lib/enginePublish";
-  import { PATCH_UPLOAD_STAGES, PATCH_STAGE_LABEL_KEYS, PATCH_HINT_KEYS } from "../lib/patchUpload";
-  import { hasErrorCode, translateBackendError, translateEngineWarning } from "../lib/errorCodes";
-
-  import Progress from "../Components/Progress.svelte";
-  import Button from "../Components/Button.svelte";
-  import Spin from "../Components/Spin.svelte";
-  import PatchUploadStatus from "../Components/PatchUploadStatus.svelte";
+  import { PATCH_STAGE_LABEL_KEYS } from "../lib/patchUpload";
   import { parseBytes } from "../utils/dwn";
+
+  import { UiButton, ProgressBar, Alert, Badge, EmptyState } from "../ui";
+  import DevHead from "../Components/Dev/DevHead.svelte";
+  import Field from "../Components/Dev/Field.svelte";
+  import ReleaseList from "../Components/Dev/ReleaseList.svelte";
+  import CollectStep from "../Components/Dev/CollectStep.svelte";
+  import UploadStep from "../Components/Dev/UploadStep.svelte";
+  import {
+    unpublishedReleases,
+    releasesFocus,
+    devTabRequest,
+    tokenMasks,
+    tokenMasksLoaded,
+  } from "../Components/Dev/devState";
 
   // 5.18: Use version name (or special string key) instead of numeric index
   // so that expanding a card survives a list replacement (e.g. after refresh).
@@ -39,8 +51,8 @@
   let listError = $state("");
   let createError = $state("");
   // 5.21 / Q4: releases that exist on the provider but are missing from the
-  // published index — i.e. not visible to players yet.
-  let unpublished = $state<Set<string>>(new Set());
+  // published index — i.e. not visible to players yet. Kept in the shared store
+  // `unpublishedReleases` (also feeds the badge of the hub submenu).
   // Two-step confirmation for the forced index re-publish (it can shrink the
   // index, so it must not fire on a single stray click).
   let forceConfirm = $state(false);
@@ -469,7 +481,7 @@
   async function fetchUnpublished() {
     try {
       const names = await invoke<string[]>("get_unpublished_releases");
-      unpublished = new Set(names);
+      unpublishedReleases.set(new Set(names));
     } catch (e) {
       console.error("get_unpublished_releases failed:", e);
       listError = errText(e);
@@ -659,1006 +671,640 @@
       });
     }
   });
+
+  // ---------------- page state of the list -> detail layout (DV-D1) ----------------
+
+  // Active step of the "New patch" wizard of the selected release.
+  let step = $state<1 | 2 | 3>(1);
+  let autoSelected = false;
+  let shaCopied = $state<string | null>(null);
+
+  /// Opens an item in the detail pane: a release name or "__add__" / "__republish__" / "__uploading__".
+  function selectRelease(name: string) {
+    expandedName = name;
+    if (name.startsWith("__")) return;
+    const s = getPatchUpload(name);
+    step = (s && s.status !== "idle") || patchResult ? 2 : 1;
+  }
+
+  // Requests from other hub pages / the background jobs block.
+  $effect(() => {
+    const focus = $releasesFocus;
+    if (!focus) return;
+    releasesFocus.set(null);
+    autoSelected = true;
+    selectRelease(focus);
+  });
+
+  // First visit: open the first release so the page is never an empty detail pane.
+  $effect(() => {
+    if (autoSelected || expandedName !== null || $versions.length === 0) return;
+    autoSelected = true;
+    selectRelease([...$versions].sort((a, b) => a.name.localeCompare(b.name))[0].name);
+  });
+
+  let current = $derived(
+    expandedName && !expandedName.startsWith("__") ? ($versions.find((v) => v.name === expandedName) ?? null) : null,
+  );
+  let ups = $derived(current ? readUploadState($patchUploads, current.name) : null);
+  let noToken = $derived($tokenMasksLoaded && !$tokenMasks[$radioApiProvider]);
+  let unpublishedNames = $derived($unpublishedReleases ? [...$unpublishedReleases] : []);
+
+  async function copySha(name: string) {
+    const m = shaResults.get(name);
+    if (!m) return;
+    try {
+      await writeText(shaResultJson(m));
+      shaCopied = name;
+      setTimeout(() => (shaCopied = null), 1500);
+    } catch (e) {
+      console.error("copy manifest failed:", e);
+    }
+  }
+
+  function closeSha(name: string) {
+    const next = new Map(shaResults);
+    next.delete(name);
+    shaResults = next;
+  }
+
+  function modeLabel(mode: CollectMode | null): string {
+    return mode === "folder" ? $_("app.releases.patch.mode.folder") : $_("app.releases.patch.mode.git");
+  }
+
+  function step1Sub(): string {
+    if (collectingPatch) return $_("ui.dev.rel.step1Running");
+    if (patchError) return $_("ui.dev.rel.stepFailed");
+    if (patchResult) return $_("ui.dev.rel.step1Done", { values: { changed: patchResult.changed, deleted: patchResult.deleted } });
+    return $_("ui.dev.rel.step1Idle");
+  }
+
+  function step2Sub(s: PatchUploadState): string {
+    if (isPatchUploadActive(s)) {
+      return $_("ui.dev.rel.step2Running", { values: { stage: s.currentStage ? $_(PATCH_STAGE_LABEL_KEYS[s.currentStage]) : "" } });
+    }
+    if (s.status === "done") return $_("app.releases.patch.uploaded");
+    if (s.status === "failed") return $_("app.releases.patch.headerFailed");
+    if (s.status === "cancelled") return $_("app.releases.patch.cancelled");
+    return $_("ui.dev.rel.step2Idle");
+  }
 </script>
 
-<div class="releases-view">
-  <h2>{$_("app.labels.releases")}</h2>
+<div class="releases-page">
+  <DevHead title={$_("ui.dev.tab.releases")}>
+    {#snippet actions()}
+      <UiButton icon={RefreshCw} onclick={handleRefresh} loading={refreshing}>
+        {refreshing ? $_("app.releases.refreshing") : $_("ui.dev.rel.refresh")}
+      </UiButton>
+      <UiButton icon={Plus} onclick={() => selectRelease("__add__")}>{$_("ui.dev.rel.newRelease")}</UiButton>
+    {/snippet}
+  </DevHead>
 
-  <div class="releases-scroll">
-    <!-- Элемент для добавления нового релиза -->
-    <div class="release-item add-item">
-      <div class="header" role="button" tabindex="0" onclick={() => toggleExpand("__add__")}>
-        <span class="plus-icon">+</span>
-        <span class="placeholder-text">{$_("app.releases.add")}</span>
-      </div>
-      {#if expandedName === "__add__"}
-        <div class="expanded-content">
-          <div class="one-row">
-            <div class="input-group">
-              <label class="input-label">{$_("app.releases.name")}</label>
-              <input type="text" bind:value={$releaseName} placeholder={$_("app.releases.name")} class="release-input" />
-            </div>
-          </div>
-          <div class="input-group">
-            <label class="input-label">{$_("app.releases.path")}</label>
-            <div class="input-row">
-              <input type="text" readonly bind:value={$releasePath} placeholder={$_("app.releases.path")} class="release-input" />
-              <button type="button" onclick={chooseNewReleasePath} class="choose-btn">
-                {$_("app.releases.browse")}
-              </button>
-            </div>
-          </div>
-          <button type="button" onclick={handleCreateRelease} class="create-btn">
-            {$_("app.releases.create")}
-          </button>
-        </div>
+  {#if noToken || listError || createError}
+    <div class="alerts">
+      {#if noToken}
+        <Alert tone="error" compact text={$_("ui.dev.rel.noToken", { values: { provider: $_(`app.servers.${$radioApiProvider}`, { default: $radioApiProvider }) } })}>
+          {#snippet actions()}
+            <UiButton size="sm" onclick={() => devTabRequest.set("tokens")}>{$_("ui.dev.tab.tokens")}</UiButton>
+          {/snippet}
+        </Alert>
       {/if}
-    </div>
-
-    {#if createError}
-      <div class="release-item">
-        <div class="expanded-content">
-          <span class="repo-status error">{createError}</span>
-        </div>
-      </div>
-    {/if}
-
-    <!-- Refresh button (dev-only, already gated by allowPackMod in MenuBar) -->
-    <div class="release-item add-item">
-      <div class="header" role="button" tabindex="0" onclick={handleRefresh}>
-        {#if refreshing}
-          <Spin size={16} />
-          <span class="placeholder-text">{$_("app.releases.refreshing")}</span>
-        {:else}
-          <span class="placeholder-text">{$_("app.releases.refresh")}</span>
-        {/if}
-      </div>
       {#if listError}
-        <div class="expanded-content">
-          <span class="repo-status error">{$_("app.releases.refreshFailed")}: {listError}</span>
-        </div>
+        <Alert tone="warn" compact text={`${$_("app.releases.refreshFailed")}: ${listError}`}>
+          {#snippet actions()}
+            <UiButton size="sm" onclick={handleRefresh} loading={refreshing}>{$_("ui.common.retry")}</UiButton>
+          {/snippet}
+        </Alert>
+      {/if}
+      {#if createError}
+        <Alert tone="error" compact text={createError} onclose={() => (createError = "")} />
       {/if}
     </div>
+  {/if}
 
-    <!-- Элемент сбора патча из git-репозиториев игры -->
-    <div class="release-item patch-item">
-      <div class="header" role="button" tabindex="0" onclick={() => toggleExpand("__republish__")}>
-        <span class="plus-icon">↻</span>
-        <span class="placeholder-text">{$_("app.releases.republishIndex")}</span>
-      </div>
-      {#if expandedName === "__republish__"}
-        <div class="expanded-content" onclick={(e) => e.stopPropagation()}>
-          <button type="button" class="create-btn" disabled={republishingIndex} onclick={handlePreviewIndex}>
-            {#if republishingIndex}
-              <Spin size={14} />
-            {:else}
-              {$_("app.releases.republishIndex")}
-            {/if}
-          </button>
+  <div class="body">
+    <ReleaseList
+      selected={expandedName}
+      unpublished={$unpublishedReleases}
+      {readUploadState}
+      onselect={selectRelease}
+      oncontinue={handleContinueUploading}
+      oncancel={handleCancelUploading}
+      onnew={() => selectRelease("__add__")} />
 
-          <!-- Forced publish: skips the "index must not shrink" safety check.
-               Needed after a release was deleted, otherwise every automatic
-               publish keeps failing.  Two clicks to confirm. -->
-          <button
-            type="button"
-            class="create-btn"
-            style="margin-top: 0.5rem;"
-            disabled={forcePublishing}
-            title={$_("app.releases.forceRepublishHint")}
-            onclick={handleForceRepublish}>
-            {#if forcePublishing}
-              <Spin size={14} />
-            {:else if forceConfirm}
-              {$_("app.releases.forceRepublishConfirm")}
-            {:else}
-              {$_("app.releases.forceRepublish")}
-            {/if}
-          </button>
+    <section class="detail">
+      {#if expandedName === "__add__"}
+        <!-- New release: name + folder produced by the Pack page. -->
+        <div class="pane">
+          <h2 class="ptitle">{$_("ui.dev.rel.newRelease")}</h2>
+          <Field label={$_("app.releases.name")}>
+            <input type="text" bind:value={$releaseName} placeholder={$_("app.releases.name")} class="ui-input" />
+          </Field>
+          <Field label={$_("app.releases.path")}>
+            <input type="text" readonly value={$releasePath} placeholder={$_("app.releases.path")} class="ui-input" title={$releasePath} />
+            <UiButton onclick={chooseNewReleasePath}>{$_("app.releases.browse")}</UiButton>
+          </Field>
+          <p class="pdesc">
+            {$_("ui.dev.rel.newHint")}
+            <button class="ui-link" onclick={() => devTabRequest.set("pack")}>{$_("ui.dev.rel.toPack")}</button>
+          </p>
+          <div class="row">
+            <UiButton variant="primary" onclick={handleCreateRelease} disabled={!$releaseName.trim() || !$releasePath.trim()}>
+              {$_("app.releases.create")}
+            </UiButton>
+          </div>
+        </div>
+      {:else if expandedName === "__republish__"}
+        <!-- Release index: preview (editable) -> commit; forced re-publish with a two-click confirmation. -->
+        <div class="pane index">
+          <h2 class="ptitle">{$_("ui.dev.rel.indexTitle")}</h2>
+          <p class="pdesc">{$_("ui.dev.rel.indexDesc")}</p>
+          {#if unpublishedNames.length > 0}
+            <Alert
+              tone="warn"
+              compact
+              title={$_("ui.dev.rel.unpublishedCount", { values: { count: unpublishedNames.length } })}
+              text={unpublishedNames.join(", ")} />
+          {/if}
+          <div class="row">
+            <UiButton onclick={handlePreviewIndex} loading={republishingIndex}>{$_("ui.dev.rel.preview")}</UiButton>
+            <!-- Forced publish: skips the "index must not shrink" safety check.
+                 Needed after a release was deleted, otherwise every automatic
+                 publish keeps failing.  Two clicks to confirm. -->
+            <UiButton variant="outline-danger" title={$_("app.releases.forceRepublishHint")} loading={forcePublishing} onclick={handleForceRepublish}>
+              {forceConfirm ? $_("app.releases.forceRepublishConfirm") : $_("app.releases.forceRepublish")}
+            </UiButton>
+          </div>
+          <p class="hint">{$_("app.releases.forceRepublishHint")}</p>
 
           {#if indexPreviewJson}
-            <label class="input-label" style="margin-top: 0.75rem;">index.json</label>
-            <textarea
-              class="index-preview-textarea"
-              rows="20"
-              bind:value={indexPreviewJson}
-            ></textarea>
-            <div class="input-row" style="margin-top: 0.5rem;">
-              <button type="button" class="create-btn" disabled={indexCommitting || indexCommitted} onclick={handleCommitIndex}>
-                {#if indexCommitting}
-                  <Spin size={14} />
-                {:else if indexCommitted}
-                  ✓
-                {:else}
-                  {$_("app.releases.commitIndex")}
-                {/if}
-              </button>
+            <span class="lbl">index.json</span>
+            <textarea class="ui-input json" bind:value={indexPreviewJson} spellcheck="false"></textarea>
+            <div class="row">
+              <UiButton variant="primary" disabled={indexCommitted} loading={indexCommitting} onclick={handleCommitIndex} icon={indexCommitted ? Check : undefined}>
+                {indexCommitted ? $_("ui.dev.rel.committed") : $_("app.releases.commitIndex")}
+              </UiButton>
             </div>
           {/if}
 
-          {#if republishIndexMsg}
-            <div class="patch-summary" class:error-text={republishIndexMsg === "err"}>
-              {#if republishIndexMsg === "ok"}
-                <span class="status-icon">✓</span>
-                {$_("app.releases.republishIndexOk")}
-              {:else}
-                {$_("app.releases.republishIndexErr")}
-              {/if}
-            </div>
+          {#if republishIndexMsg === "ok"}
+            <Alert tone="ok" compact text={$_("app.releases.republishIndexOk")} />
+          {:else if republishIndexMsg === "err"}
+            <Alert tone="error" compact text={$_("app.releases.republishIndexErr")} />
           {/if}
         </div>
-      {/if}
-    </div>
-
-    <div class="release-item patch-item">
-      <div class="header" role="button" tabindex="0" onclick={() => toggleExpand("__collect__")}>
-        <span class="plus-icon">±</span>
-        <span class="placeholder-text">{$_("app.releases.patch.collectTitle")}</span>
-      </div>
-      {#if expandedName === "__collect__"}
-        <div class="expanded-content">
-          <div class="input-group">
-            <label class="input-label">{$_("app.releases.patch.source")}</label>
-            <div class="input-row">
-              <input type="text" readonly bind:value={patchSourcePath} placeholder={$_("app.releases.patch.source")} class="release-input" />
-              <button type="button" onclick={choosePatchSourcePath} class="choose-btn">
-                {$_("app.releases.browse")}
-              </button>
-            </div>
-            {#if patchSourceMode}
-              <div class="patch-mode-badge" class:folder-mode={patchSourceMode === "folder"}>
-                {patchSourceMode === "folder" ? $_("app.releases.patch.mode.folder") : $_("app.releases.patch.mode.git")}
+      {:else if expandedName === "__uploading__"}
+        {#if $showUploading}
+          <!-- Release upload: per-file progress, log, stop / continue. -->
+          <div class="pane">
+            <h2 class="ptitle">{$inProcess ? $_("app.releases.uploading") : $_("app.releases.stoped")}</h2>
+            <p class="pdesc"><b>{$releaseName}</b> · {$_("app.releases.uploaded")}{$uploadedFiles} / {$totalFiles}</p>
+            <ProgressBar value={$totalFiles > 0 ? ($uploadedFiles / $totalFiles) * 100 : $inProcess ? null : 0} height={5} />
+            {#if !$inProcess}
+              <div class="row">
+                <UiButton variant="primary" onclick={handleContinueUploading}>{$_("app.releases.continue")}</UiButton>
+                <UiButton onclick={handleCancelUploading}>{$_("ui.dev.rel.stop")}</UiButton>
+              </div>
+            {/if}
+            {#if $uploadFilesMap.size > 0}
+              <div class="files">
+                {#each $uploadFilesMap as [name, progress]}
+                  <div class="fline">
+                    <span class="fname ui-mono" title={String(name)}>{name}</span>
+                    <ProgressBar value={progress.progress} height={3} />
+                    <span class="ui-mono fsize">
+                      {parseBytes(progress.file_uploaded_size)[0]}
+                      {$_(`app.common.${parseBytes(progress.file_uploaded_size)[1]}`)} / {parseBytes(progress.file_total_size)[0]}
+                      {$_(`app.common.${parseBytes(progress.file_total_size)[1]}`)}
+                    </span>
+                    <span class="ui-mono fsize">{progress.speedValue} {progress.sfxValue}</span>
+                  </div>
+                {/each}
+              </div>
+            {/if}
+            {#if $logText.length > 0}
+              <div class="log ui-mono">
+                {#each $logText as text}
+                  <span>{text}</span>
+                {/each}
               </div>
             {/if}
           </div>
-          <div class="input-group">
-            <label class="input-label">{$_("app.releases.patch.excludePatterns")}</label>
-            <textarea class="exclude-textarea" bind:value={patchExcludeText} placeholder={$_("app.releases.patch.excludePatterns")} rows="6"
-            ></textarea>
-            <button type="button" onclick={resetExcludePatterns} class="reset-btn">
-              {$_("app.releases.patch.resetDefaults")}
-            </button>
-          </div>
-          <button type="button" onclick={handleCollectPatch} class="create-btn" disabled={collectingPatch}>
-            {#if collectingPatch}
-              <Spin size={14} />
-            {:else}
-              {$_("app.releases.patch.collect")}
-            {/if}
-          </button>
-
-          {#if collectingPatch && $patchCollectProgress}
-            {@const cp = $patchCollectProgress}
-            <div class="patch-report collect-progress">
-              <span>{$_(`app.releases.patch.collectStage.${cp.stage === "fe_fragment" ? "feFragment" : cp.stage}`)}</span>
-              {#if cp.repos_total > 0 && cp.repo}
-                <span
-                  >{$_("app.releases.patch.collectProgress", {
-                    values: { done: Math.min(cp.repos_done + 1, cp.repos_total), total: cp.repos_total, repo: cp.repo },
-                  })}</span>
-              {/if}
-              {#if cp.stage === "copy" && cp.files_total > 0}
-                <span>{$_("app.releases.patch.collectFiles", { values: { done: cp.files_done, total: cp.files_total } })}</span>
-              {/if}
-            </div>
-          {/if}
-
-          {#if patchError}
-            <div class="patch-summary error-text">{patchError}</div>
-          {/if}
-
-          {#if patchResult}
-            <div class="patch-summary">
-              <span class="status-icon">✓</span>
-              <span>{$_("app.releases.patch.done")}</span>
-            </div>
-            <div class="patch-report">
-              <span>{$_("app.releases.patch.changed")}{patchResult.changed}</span>
-              <span>{$_("app.releases.patch.deleted")}{patchResult.deleted}</span>
-              <span>
-                {$_("app.releases.patch.modeLabel")}
-                {patchResult.collect_mode === "folder" ? $_("app.releases.patch.mode.folder") : $_("app.releases.patch.mode.git")}
-              </span>
-              <span class="patch-dir">{$_("app.releases.patch.patchDir")}{patchResult.patch_dir}</span>
-            </div>
-
-            <!-- Save-break detector: the patch carries level/spawn files, so
-                 players' old saves stop working after installing it. Shown
-                 before upload so such a patch is never published unnoticed.
-                 Capped at the first 20 markers — enough to see the cause. -->
-            {#if patchResult.breaks_saves}
-              <div class="patch-save-break">
-                <span>{$_("app.patches.saveBreakDevWarning")}</span>
-                <ul>
-                  {#each patchResult.save_breaking_files.slice(0, 20) as file}
-                    <li>{file}</li>
-                  {/each}
-                  {#if patchResult.save_breaking_files.length > 20}
-                    <li>… +{patchResult.save_breaking_files.length - 20}</li>
-                  {/if}
-                </ul>
-              </div>
-            {/if}
-            <div class="patch-repos">
-              <span class="patch-repos-title">{$_("app.releases.patch.reposReport")}</span>
-              {#each patchResult.repos as repo}
-                <div class="repo-row">
-                  <span class="repo-path">{repo.repo_rel_path || "(root)"}</span>
-                  <span class={repoStatusClass(repo.status)}>
-                    {#if repo.status === "collected"}
-                      {$_("app.releases.patch.statusCollected")}: {repo.changed}+/{repo.deleted}-
-                    {:else if repo.status === "no_tags"}
-                      {$_("app.releases.patch.statusNoTags")}
-                    {:else if repo.status === "no_changes"}
-                      {$_("app.releases.patch.statusNoChanges")}
-                    {:else}
-                      {$_("app.releases.patch.statusError")}{repo.message ? `: ${repo.message}` : ""}
-                    {/if}
-                  </span>
-                </div>
-              {/each}
-            </div>
-
-            <!-- Faction editor settings carried by the patch: the developer
-                 reviews the changed props and can drop any of them before
-                 uploading. -->
-            <div class="patch-repos">
-              {#if patchResult.fe_updated_fields.length === 0}
-                <span class="repo-status skipped">{$_("app.releases.fePatchNone")}</span>
-              {:else}
-                <span class="patch-repos-title">{$_("app.releases.fePatchTitle")}</span>
-                <div class="patch-report">
-                  <span
-                    >{$_("app.releases.fePatchSummary", {
-                      values: { fields: patchResult.fe_updated_fields.length, entries: patchResult.fe_fragment_entries },
-                    })}</span>
-                </div>
-                <div class="fe-fields">
-                  {#each patchResult.fe_updated_fields as field}
-                    <label class="fe-field-row">
-                      <input type="checkbox" checked={feSelectedFields.has(field)} onchange={() => toggleFeField(field)} />
-                      <span>{$_(factionFieldKey(field), { default: field })}</span>
-                    </label>
-                  {/each}
-                </div>
-                <button type="button" onclick={handleShowFeFragment} class="reset-btn">
-                  {$_("app.releases.fePatchShowFragment")}
-                </button>
-              {/if}
-            </div>
-          {/if}
-        </div>
-      {/if}
-    </div>
-
-    {#if $showUploading}
-      <div class="release-item uplaod-item" onclick={() => toggleExpand("__uploading__")}>
-        <div class="header" role="button" tabindex="0">
-          <span class="plus-icon">
-            {#if $inProcess}
-              <Spin size={16} />
-            {:else}
-              <svg width="20" height="20" viewBox="0 0 48 48" xmlns="http://www.w3.org/2000/svg">
-                <path d="M24 5L44 43H4L24 5Z" fill="none" stroke="rgba(233, 236, 61, 1)" stroke-width="4" stroke-linejoin="round" />
-                <circle cx="24" cy="34" r="3" fill="rgba(233, 236, 61, 1)" />
-                <rect x="22" y="18" width="4" height="10" fill="rgba(233, 236, 61, 1)" rx="2" />
-              </svg>
-            {/if}
-          </span>
-          {#if $inProcess}
-            <span class="placeholder-text">{$_("app.releases.uploading")}, {$_("app.releases.uploaded")}</span>
-          {:else}
-            <span class="placeholder-text">{$_("app.releases.stoped")} ({$releaseName})</span>
-          {/if}
-          {#if !$inProcess}
-            <button type="button" onclick={handleCancelUploading} class="continue-btn" style="margin-right: 0.5rem;">
-              {$_("app.releases.stop")}
-            </button>
-            <button type="button" onclick={handleContinueUploading} class="continue-btn">
-              {$_("app.releases.continue")}
-            </button>
-          {/if}
-        </div>
-        {#if expandedName === "__uploading__"}
-          <div class="expanded-content">
-            {#each $uploadFilesMap as [name, progress], i}
-              <div class="file-row">
-                <span>{name}</span>
-
-                <Progress height={12} maxWidth="1fr - 300px" progress={progress.progress} showPercents={false} />
-
-                <span style="justify-self: end;"
-                  >{parseBytes(progress.file_uploaded_size)[0]}
-                  {$_(`app.common.${parseBytes(progress.file_uploaded_size)[1]}`)} / {parseBytes(progress.file_total_size)[0]}
-                  {$_(`app.common.${parseBytes(progress.file_total_size)[1]}`)}</span>
-
-                <span style="justify-self: end;">{progress.speedValue} {progress.sfxValue}</span>
-              </div>
-            {/each}
-            {#each $logText as text, i}
-              <span class="log-text">{text}</span>
-            {/each}
-          </div>
+        {:else}
+          <EmptyState title={$_("ui.dev.rel.noUpload")} />
         {/if}
-      </div>
-    {/if}
-
-    <!-- Список существующих релизов -->
-    <!-- Key on path+name: either alone can collide (GitLab subgroups may
-         share a display name, GitHub descriptions may share a path), and a
-         duplicate key throws and takes the whole view down. -->
-    {#each $versions as version (version.path + '|' + version.name)}
-      {@const ups = readUploadState($patchUploads, version.name)}
-      <div class="release-item" onclick={() => toggleExpand(version.name)}>
-        <div class="header">
-          <span class="version-name">{version.name}</span>
-          {#if unpublished.has(version.name)}
-            <span class="not-published-badge" title={$_("app.releases.notPublishedHint")}>
-              {$_("app.releases.notPublished")}
-            </span>
-          {/if}
-          {#if isPatchUploadActive(ups)}
-            <span class="patch-header-status">
-              <Spin size={14} />
-              {$_("app.releases.patch.headerStatus", {
-                values: { stage: ups.currentStage ? $_(PATCH_STAGE_LABEL_KEYS[ups.currentStage]) : "" },
-              })}
-            </span>
-          {:else if ups.status === "failed"}
-            <span class="patch-failed-badge" title={ups.error?.message ?? ""}>
-              {$_("app.releases.patch.headerFailed")}
-            </span>
-          {/if}
-        </div>
-        {#if expandedName === version.name}
-          <div class="expanded-content installed-status">
-            <span class="status-icon">✓</span>
-            <span class="status-text">{$_("app.releases.installed")}</span>
-            <button
-              type="button"
-              class="get-sha-btn"
-              disabled={shaBusy === version.name}
-              title={$_("app.releases.getShaHint")}
-              onclick={(e) => {
-                e.stopPropagation();
-                handleGetSha(version.name);
-              }}>
-              {#if shaBusy === version.name}
-                <Spin size={14} />
-              {:else}
-                {$_("app.releases.getSha")}
+      {:else if current && ups}
+        {@const name = current.name}
+        <!-- Release detail: header with release-level actions, then the "New patch" wizard. -->
+        <div class="rhead">
+          <div class="rt">
+            <div class="rname">
+              <h2>{name}</h2>
+              {#if $unpublishedReleases?.has(name)}
+                <Badge tone="red" title={$_("app.releases.notPublishedHint")}>{$_("app.releases.notPublished")}</Badge>
+              {:else if $unpublishedReleases}
+                <Badge tone="green">{$_("ui.dev.rel.inIndex")}</Badge>
               {/if}
-            </button>
+            </div>
+            <div class="rsub" title={current.path}>
+              {current.path} · {$_("ui.dev.rel.provider", { values: { provider: $_(`app.servers.${$radioApiProvider}`, { default: $radioApiProvider }) } })}
+            </div>
+          </div>
+          <div class="ract">
+            <UiButton icon={Fingerprint} title={$_("app.releases.getShaHint")} loading={shaBusy === name} onclick={() => handleGetSha(name)}>
+              {$_("app.releases.getSha")}
+            </UiButton>
             <!-- Engine publish (xray-16 -> engine_1 of this release): a
                  release-level action, not a step of the patch form. -->
-            <button
-              type="button"
-              class="get-sha-btn"
-              onclick={(e) => {
-                e.stopPropagation();
-                openEnginePublish(version.name);
-              }}>
-              {$_("app.enginePublish.button")}
-            </button>
+            <UiButton icon={Cpu} onclick={() => openEnginePublish(name)}>{$_("app.enginePublish.button")}</UiButton>
           </div>
-          {#if shaErrors.has(version.name)}
-            <div class="expanded-content"><span class="repo-status error">{shaErrors.get(version.name)}</span></div>
-          {/if}
-          {#if shaResults.has(version.name)}
-            <div class="expanded-content" onclick={(e) => e.stopPropagation()}>
-              <!-- svelte-ignore a11y_label_has_associated_control -->
-              <label class="input-label" style="margin-bottom: 0.4rem;">{$_("app.releases.getShaResult")}</label>
-              <textarea class="index-preview-textarea" rows="16" readonly value={shaResultJson(shaResults.get(version.name)!)}></textarea>
-            </div>
-          {/if}
-          <div class="expanded-content patch-upload-section" onclick={(e) => e.stopPropagation()}>
-            <span class="patch-repos-title">{$_("app.releases.patch.addTitle")}</span>
-            <div class="input-group">
-              <label class="input-label">{$_("app.releases.patch.dir")}</label>
-              <div class="input-row">
-                <input type="text" readonly value={ups.uploadPath} placeholder={$_("app.releases.patch.dir")} class="release-input" />
-                <button
-                  type="button"
-                  onclick={(e) => choosePatchUploadPath(e, version.name)}
-                  class="choose-btn"
-                  disabled={isPatchUploadActive(ups)}>
-                  {$_("app.releases.browse")}
-                </button>
-              </div>
-            </div>
-            <div class="input-group">
-              <label class="input-label">{$_("app.releases.patch.name")}</label>
-              <div class="input-row">
-                <input
-                  type="text"
-                  value={ups.uploadName}
-                  disabled={isPatchUploadActive(ups)}
-                  oninput={(e) =>
-                    updateUploadState(version.name, (s) => {
-                      s.uploadName = (e.target as HTMLInputElement).value;
-                    })}
-                  placeholder={$_("app.releases.patch.name")}
-                  class="release-input" />
-              </div>
-            </div>
-            <div class="input-group">
-              <label class="input-label">{$_("app.releases.patch.engineVersion")}</label>
-              <div class="input-row">
-                <input
-                  type="text"
-                  value={ups.engineVersion}
-                  disabled={isPatchUploadActive(ups)}
-                  oninput={(e) =>
-                    updateUploadState(version.name, (s) => {
-                      s.engineVersion = (e.target as HTMLInputElement).value;
-                    })}
-                  placeholder={$_("app.releases.patch.engineVersionHint")}
-                  class="release-input" />
-                <button
-                  type="button"
-                  class="choose-btn"
-                  disabled={isPatchUploadActive(ups) || ups.engineDetecting || !ups.uploadPath.trim()}
-                  onclick={(e) => {
-                    e.stopPropagation();
-                    detectPatchEngine(version.name);
-                  }}>
-                  {#if ups.engineDetecting}
-                    <Spin size={14} />
-                  {:else}
-                    {$_("app.engineDetect.button")}
-                  {/if}
-                </button>
-              </div>
-              {#if ups.engineDetection}
-                <div class="engine-detect-line">
-                  {#if ups.engineDetection.version}
-                    {$_("app.engineDetect.detected", { values: { version: ups.engineDetection.version } })}
-                    {#if ups.engineDetection.published}
-                      <span class="repo-status collected">{$_("app.engineDetect.published")}</span>
-                    {:else}
-                      <span class="repo-status error">{$_("app.engineDetect.notPublished")}</span>
-                    {/if}
-                  {:else}
-                    <span class="repo-status error">{$_("app.engineDetect.notReleaseBuild")}</span>
-                  {/if}
-                  {#if ups.engineDetection.commit}
-                    <span class="engine-detect-commit">{$_("app.engineDetect.commit", { values: { commit: ups.engineDetection.commit.slice(0, 12) } })}</span>
-                  {/if}
-                </div>
-              {:else if ups.engineDetectError}
-                <div class="engine-detect-line">
-                  {#if hasErrorCode(ups.engineDetectError, "ENGINE_BINARY_NOT_FOUND")}
-                    {$_("app.engineDetect.noEngine")}
-                  {:else}
-                    <span class="repo-status error">{$_("app.engineDetect.failed")}: {translateBackendError(ups.engineDetectError, $_)}</span>
-                  {/if}
-                </div>
-              {/if}
-              {#each ups.engineWarnings as w}
-                <div class="engine-detect-line repo-status error" title={w.message}>{translateEngineWarning(w, $_)}</div>
-              {/each}
-            </div>
-            <div class="input-row patch-actions">
-              <button
-                type="button"
-                onclick={(e) => handleUploadPatch(e, version.name)}
-                class="create-btn"
-                disabled={isPatchUploadActive(ups) || !ups.uploadName.trim() || !ups.uploadPath.trim()}>
-                {#if isPatchUploadActive(ups)}
-                  <Spin size={14} />
-                {:else}
-                  {$_("app.releases.patch.add")}
-                {/if}
-              </button>
-              {#if isPatchUploadActive(ups)}
-                <button
-                  type="button"
-                  onclick={(e) => handleCancelPatchUpload(e, version.name)}
-                  class="continue-btn"
-                  disabled={!canCancelPatchUpload(ups)}
-                  title={canCancelPatchUpload(ups) || ups.status === "cancelling" ? "" : $_("app.releases.patch.cancelDisabledHint")}>
-                  {#if ups.status === "cancelling"}
-                    {$_("app.releases.patch.cancelling")}
-                  {:else}
-                    {$_("app.releases.stop")}
-                  {/if}
-                </button>
-              {/if}
-            </div>
+        </div>
 
-            {#if ups.actionError}
-              <div class="patch-summary error-text">{ups.actionError}</div>
-            {/if}
-
-            <PatchUploadStatus
-              state={ups}
-              stageOrder={PATCH_UPLOAD_STAGES}
-              stageLabelKeys={PATCH_STAGE_LABEL_KEYS}
-              hintKeys={PATCH_HINT_KEYS} />
+        {#if shaErrors.has(name)}
+          <Alert tone="error" compact text={shaErrors.get(name)} />
+        {/if}
+        {#if shaResults.has(name)}
+          <div class="sha">
+            <div class="sha-head">
+              <span class="lbl">{$_("app.releases.getShaResult")}</span>
+              <UiButton size="sm" icon={shaCopied === name ? Check : Copy} onclick={() => copySha(name)}>
+                {shaCopied === name ? $_("ui.dev.rel.copied") : $_("ui.dev.rel.copy")}
+              </UiButton>
+              <UiButton size="sm" variant="ghost" icon={X} onclick={() => closeSha(name)} title={$_("ui.common.close")} />
+            </div>
+            <textarea class="ui-input json short" readonly value={shaResultJson(shaResults.get(name)!)}></textarea>
           </div>
         {/if}
-      </div>
-    {/each}
+
+        <div class="wizard-head">
+          <h3 class="ui-caption">{$_("ui.dev.rel.newPatch")}</h3>
+          {#if patchSourceMode}<span class="mode">{$_("app.releases.patch.modeLabel")} {modeLabel(patchSourceMode)}</span>{/if}
+        </div>
+
+        <div class="stepper">
+          <button class="stp" class:on={step === 1} class:ok={!!patchResult} class:bad={!!patchError} onclick={() => (step = 1)}>
+            <span class="num">
+              {#if collectingPatch}<span class="sp"><LoaderCircle size={13} /></span>{:else if patchResult}<Check size={13} />{:else}1{/if}
+            </span>
+            <span class="tx"><b>1. {$_("ui.dev.rel.step1")}</b><small>{step1Sub()}</small></span>
+          </button>
+          <button
+            class="stp"
+            class:on={step === 2}
+            class:ok={ups.status === "done"}
+            class:bad={ups.status === "failed"}
+            onclick={() => (step = 2)}>
+            <span class="num">
+              {#if isPatchUploadActive(ups)}<span class="sp"><LoaderCircle size={13} /></span>{:else if ups.status === "done"}<Check size={13} />{:else}2{/if}
+            </span>
+            <span class="tx"><b>2. {$_("ui.dev.rel.step2")}</b><small>{step2Sub(ups)}</small></span>
+          </button>
+          <button class="stp" class:on={step === 3} onclick={() => (step = 3)}>
+            <span class="num">{#if ups.status === "done"}<ArrowRight size={13} />{:else}3{/if}</span>
+            <span class="tx">
+              <b>3. {$_("ui.dev.rel.step3")}</b>
+              <small>{ups.status === "done" ? $_("ui.dev.rel.step3Now") : $_("ui.dev.rel.step3Sub")}</small>
+            </span>
+          </button>
+        </div>
+
+        {#if patchResult?.breaks_saves && step !== 1}
+          <Alert tone="error" compact text={$_("app.patches.saveBreakDevWarning")}>
+            {#snippet actions()}
+              <button class="ui-link" onclick={() => (step = 1)}>{$_("ui.dev.rel.list")}</button>
+            {/snippet}
+          </Alert>
+        {/if}
+
+        <div class="stepbody">
+          {#if step === 1}
+            <CollectStep
+              sourcePath={patchSourcePath}
+              sourceMode={patchSourceMode}
+              bind:excludeText={patchExcludeText}
+              collecting={collectingPatch}
+              result={patchResult}
+              error={patchError}
+              feSelected={feSelectedFields}
+              onchoose={choosePatchSourcePath}
+              onreset={resetExcludePatterns}
+              oncollect={handleCollectPatch}
+              ontoggle={toggleFeField}
+              onshowFragment={handleShowFeFragment} />
+            {#if patchResult}
+              <div class="next">
+                <UiButton onclick={() => (step = 2)}>{$_("ui.dev.rel.toStep2")} <ArrowRight size={14} /></UiButton>
+              </div>
+            {/if}
+          {:else if step === 2}
+            <UploadStep
+              {ups}
+              canCancel={canCancelPatchUpload(ups)}
+              onchoose={(e) => choosePatchUploadPath(e, name)}
+              onname={(value) =>
+                updateUploadState(name, (s) => {
+                  s.uploadName = value;
+                })}
+              onengine={(value) =>
+                updateUploadState(name, (s) => {
+                  s.engineVersion = value;
+                })}
+              ondetect={() => detectPatchEngine(name)}
+              onupload={(e) => handleUploadPatch(e, name)}
+              oncancel={(e) => handleCancelPatchUpload(e, name)} />
+            <Alert tone="info" compact text={$_("app.releases.patch.hint.indexPublishManual")}>
+              {#snippet actions()}
+                <button class="ui-link" onclick={() => (step = 3)}>{$_("ui.dev.rel.step3")}</button>
+              {/snippet}
+            </Alert>
+          {:else}
+            <div class="pane">
+              <Alert tone="info" title={$_("ui.dev.rel.step3Title")} text={$_("app.releases.patch.hint.indexPublishManual")} />
+              <div class="row">
+                <UiButton variant="primary" onclick={() => selectRelease("__republish__")}>
+                  {$_("ui.dev.rel.openIndex")}
+                  <ArrowRight size={14} />
+                </UiButton>
+              </div>
+            </div>
+          {/if}
+        </div>
+      {:else}
+        <EmptyState title={$_("ui.dev.rel.pickTitle")} text={$_("ui.dev.rel.pickText")} />
+      {/if}
+    </section>
   </div>
 </div>
 
 <style>
-  h2 {
-    margin-bottom: 4rem;
-  }
-
-  .releases-view {
+  .releases-page {
+    height: 100%;
     display: flex;
     flex-direction: column;
-    height: 100%;
-    padding: 1.5rem;
-    margin: 0 auto;
-    font-family: system-ui, sans-serif;
+    min-height: 0;
   }
-
-  .file-row {
-    display: grid;
-    grid-template-columns: 120px 1fr 140px 100px;
+  .alerts {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 20px 0;
   }
-
-  .releases-scroll {
+  .body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    margin-top: 10px;
+    border-top: 1px solid var(--c-line);
+  }
+  .detail {
+    flex: 1;
+    min-width: 0;
     overflow-y: auto;
-    -webkit-app-region: no-drag;
-    height: calc(100vh - 220px);
-    padding-right: 20px;
+    padding: 14px 20px 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
   }
-  .releases-scroll::-webkit-scrollbar {
-    width: 12px;
+  .pane {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
   }
-  .releases-scroll::-webkit-scrollbar-track {
-    background: transparent;
+  .ptitle,
+  .rname h2 {
+    margin: 0;
+    font-family: var(--f-head);
+    font-weight: 600;
+    font-size: var(--fs-xl);
+    letter-spacing: 0.03em;
+    color: var(--c-text);
   }
-  .releases-scroll::-webkit-scrollbar-thumb {
-    background-color: rgba(61, 93, 236, 0.8);
-    border-radius: 6px;
-    border: 3px solid transparent;
-    background-clip: content-box;
+  .pdesc {
+    margin: 0;
+    font-size: var(--fs-sm);
+    color: var(--c-text-2);
   }
-  .releases-scroll::-webkit-scrollbar-thumb:hover {
-    background-color: rgba(61, 93, 236, 1);
+  .hint {
+    margin: -4px 0 0;
+    font-size: var(--fs-xs);
+    color: var(--c-text-3);
   }
-  .releases-scroll::-webkit-scrollbar-button {
-    display: none;
+  .lbl {
+    font-size: var(--fs-sm);
+    color: var(--c-text-2);
   }
-
-  .release-item {
-    -webkit-app-region: no-drag;
-    background-color: rgba(40, 40, 40, 0.6);
-    border-radius: 6px;
-    margin-bottom: 1rem;
+  .row {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+  .json {
+    width: 100%;
+    min-height: 280px;
+    height: 46vh;
+    padding: 8px 10px;
+    font-family: var(--f-mono);
+    font-size: var(--fs-sm);
+    resize: vertical;
+    user-select: text;
+  }
+  .json.short {
+    min-height: 160px;
+    height: 220px;
+  }
+  .rhead {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .rt {
+    min-width: 0;
+    flex: 1;
+  }
+  .rname {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .rsub {
+    font-size: var(--fs-sm);
+    color: var(--c-text-3);
     overflow: hidden;
-    cursor: pointer;
-    transition: background-color 0.2s ease;
-  }
-  .release-item:hover {
-    background-color: rgba(50, 50, 50, 0.7);
-  }
-
-  .header {
-    display: flex;
-    align-items: center;
-    padding: 1rem 1.25rem;
-    gap: 0.75rem;
-  }
-
-  .plus-icon {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 24px;
-    height: 24px;
-    font-size: 1.25rem;
-    color: #4caf50;
-    font-weight: bold;
-  }
-
-  .placeholder-text {
-    color: #aaa;
-    font-style: italic;
-  }
-
-  .version-name {
-    color: white;
-    font-weight: 500;
-  }
-
-  .not-published-badge {
-    margin-left: 0.5rem;
-    padding: 1px 6px;
-    font-size: 0.72rem;
-    color: #ffca28;
-    border: 1px solid rgba(255, 193, 7, 0.6);
-    border-radius: 4px;
+    text-overflow: ellipsis;
     white-space: nowrap;
   }
-
-  .expanded-content {
-    padding: 1rem 1.25rem 1.25rem;
-    border-top: 1px solid rgba(255, 255, 255, 0.1);
-    overflow-y: auto;
-    max-height: 500px;
-  }
-  .expanded-content::-webkit-scrollbar {
-    width: 12px;
-  }
-  .expanded-content::-webkit-scrollbar-track {
-    background: transparent;
-  }
-  .expanded-content::-webkit-scrollbar-thumb {
-    background-color: rgba(61, 93, 236, 0.8);
-    border-radius: 6px;
-    border: 3px solid transparent;
-    background-clip: content-box;
-  }
-  .expanded-content::-webkit-scrollbar-thumb:hover {
-    background-color: rgba(61, 93, 236, 1);
-  }
-  .expanded-content::-webkit-scrollbar-button {
-    display: none;
-  }
-
-  .installed-status {
+  .ract {
     display: flex;
-    align-items: center;
-    gap: 0.5rem;
+    gap: 8px;
+    flex: none;
   }
-
-  .get-sha-btn {
-    -webkit-app-region: no-drag;
-    margin-left: auto;
-    padding: 0.3rem 1rem;
-    color: #fff;
-    background-color: rgba(61, 93, 236, 0.8);
-    border: none;
-    border-radius: 3px;
-    cursor: pointer;
-    font-size: 0.8rem;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-  }
-  .get-sha-btn:hover {
-    background-color: rgba(61, 93, 236, 1);
-  }
-  .get-sha-btn:disabled {
-    opacity: 0.6;
-    cursor: wait;
-  }
-  /* Only the first header button is pushed to the right edge. */
-  .get-sha-btn + .get-sha-btn {
-    margin-left: 0;
-  }
-
-  /* Engine pin of the patch form: detection result and warnings. */
-  .engine-detect-line {
-    margin-top: 0.4rem;
-    color: #ccc;
-    font-size: 0.85rem;
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.5rem;
-  }
-  .engine-detect-commit {
-    color: #888;
-    font-family: monospace;
-  }
-
-  .status-icon {
-    color: #4caf50;
-    font-size: 1.2rem;
-  }
-
-  .status-text {
-    color: #4caf50;
-    font-weight: 500;
-  }
-
-  .log-text {
-    display: block;
-    color: white;
-    text-align: left;
-    font-size: 0.8rem;
-    color: #aaa;
-    font-family: monospace;
-  }
-
-  .input-group {
-    margin-bottom: 1.25rem;
-  }
-  .one-row {
-    display: grid;
-    grid-template-columns: 1fr 300px;
-  }
-
-  .input-label {
-    display: block;
-    margin-bottom: 0.5rem;
-    color: #fff;
-    font-weight: 500;
-  }
-  .input-row {
-    display: flex;
-    gap: 0.75rem;
-  }
-
-  .release-input {
-    -webkit-app-region: no-drag;
-    flex: 1;
-    padding: 0.5rem;
-    border: 1px solid #555;
-    border-radius: 4px;
-    background-color: rgba(255, 255, 255, 0.8);
-    width: 95%;
-  }
-  .release-input:focus {
-    background-color: rgba(255, 255, 255, 1);
-    outline: none;
-  }
-
-  .choose-btn {
-    -webkit-app-region: no-drag;
-    padding: 0.5rem 1rem;
-    color: #fff;
-    background-color: rgba(61, 93, 236, 0.8);
-    border: none;
-    border-radius: 3px;
-    cursor: pointer;
-    transition: background-color 0.15s ease;
-  }
-  .choose-btn:hover {
-    background-color: rgba(61, 93, 236, 1);
-  }
-
-  .create-btn {
-    -webkit-app-region: no-drag;
-    padding: 0.6rem 1.5rem;
-    color: white;
-    background-color: rgba(76, 175, 80, 0.8);
-    border: none;
-    border-radius: 4px;
-    cursor: pointer;
-    font-weight: 500;
-    transition: background-color 0.15s ease;
-  }
-  .create-btn:hover {
-    background-color: rgba(76, 175, 80, 1);
-  }
-
-  .continue-btn {
-    -webkit-app-region: no-drag;
-    padding: 0.3rem 1rem;
-    color: white;
-    background-color: rgba(76, 175, 80, 0.8);
-    border: none;
-    border-radius: 4px;
-    cursor: pointer;
-    transition: background-color 0.15s ease;
-    margin-left: auto;
-  }
-
-  .continue-btn:hover {
-    background-color: rgba(76, 175, 80, 1);
-  }
-
-  .patch-summary {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    margin-top: 1rem;
-    color: #4caf50;
-    font-weight: 500;
-  }
-
-  .error-text {
-    color: #f44336;
-    font-weight: 500;
-  }
-
-  .patch-report {
+  .sha {
     display: flex;
     flex-direction: column;
-    gap: 0.35rem;
-    margin-top: 0.5rem;
-    color: #ddd;
-    font-size: 0.9rem;
+    gap: 6px;
+    padding: 10px;
+    border: 1px solid var(--c-line);
+    background: rgba(0, 0, 0, 0.2);
   }
-
-  .patch-dir {
-    color: #aaa;
-    font-family: monospace;
-    font-size: 0.8rem;
+  .sha-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
   }
-
-  /* Automatic collect mode under the source path: git vs folder copy. */
-  .patch-mode-badge {
-    margin-top: 0.35rem;
-    font-size: 0.85rem;
-    color: #8bc34a;
+  .sha-head .lbl {
+    flex: 1;
+    min-width: 0;
   }
-
-  .patch-mode-badge.folder-mode {
-    color: #ffb74d;
+  .wizard-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-top: 4px;
   }
-
-  .patch-repos {
-    margin-top: 1rem;
+  .mode {
+    font-size: var(--fs-xs);
+    color: var(--c-text-3);
+    text-align: right;
   }
-
-  /* Save-break warning in the collect report: red and loud — this is the one
-     thing in the report the developer must not scroll past. */
-  .patch-save-break {
-    margin-top: 0.75rem;
-    padding: 0.6rem 0.75rem;
-    border: 1px solid #f44336;
-    border-radius: 6px;
-    color: #ff8a80;
-    font-size: 0.85rem;
-  }
-  .patch-save-break ul {
-    margin: 0.4rem 0 0 1.2rem;
-    padding: 0;
-    font-family: monospace;
-    font-size: 0.8rem;
-    color: #ddd;
-  }
-
-  .patch-repos-title {
-    display: block;
-    margin-bottom: 0.5rem;
-    color: #fff;
-    font-weight: 500;
-  }
-
-  .repo-row {
+  .stepper {
     display: grid;
-    grid-template-columns: 220px 1fr;
-    gap: 0.75rem;
-    margin-bottom: 0.25rem;
-    font-size: 0.85rem;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    border: 1px solid var(--c-line);
   }
-
-  .repo-path {
-    color: #aaa;
-    font-family: monospace;
+  .stp {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 10px;
+    background: rgba(0, 0, 0, 0.2);
+    border: none;
+    border-right: 1px solid var(--c-line);
+    color: var(--c-text-2);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    min-width: 0;
+  }
+  .stp:last-child {
+    border-right: none;
+  }
+  .stp:hover {
+    background: var(--c-hover);
+  }
+  .stp.on {
+    background: var(--c-active-row);
+    color: var(--c-text);
+  }
+  .stp.on::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: -1px;
+    height: 2px;
+    background: var(--c-amber);
+  }
+  .num {
+    flex: none;
+    width: 22px;
+    height: 22px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid var(--c-line-2);
+    font-size: var(--fs-sm);
+  }
+  .stp.ok .num {
+    border-color: rgba(92, 184, 92, 0.5);
+    color: var(--c-green);
+  }
+  .stp.bad .num {
+    border-color: var(--c-red-line);
+    color: var(--c-red-hi);
+  }
+  .tx {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .tx b {
+    font-weight: 600;
+    font-size: var(--fs-md);
+    white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
-
-  .repo-status.collected {
-    color: #4caf50;
-  }
-
-  .repo-status.skipped {
-    color: #999;
-    font-style: italic;
-  }
-
-  .repo-status.error {
-    color: #f44336;
-  }
-
-  .fe-fields {
-    display: flex;
-    flex-direction: column;
-    gap: 0.2rem;
-    margin-top: 0.5rem;
-  }
-
-  .fe-field-row {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    color: #ddd;
-    font-size: 0.85rem;
-    cursor: pointer;
-  }
-
-  .patch-upload-section {
-    display: flex;
-    flex-direction: column;
-    gap: 0.75rem;
-  }
-
-  .patch-actions {
-    gap: 0.5rem;
-  }
-
-  .create-btn:disabled,
-  .continue-btn:disabled,
-  .choose-btn:disabled {
-    opacity: 0.6;
-    cursor: not-allowed;
-  }
-
-  .patch-header-status {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.4rem;
-    margin-left: 0.5rem;
-    color: #ddd;
-    font-size: 0.8rem;
-  }
-
-  .patch-failed-badge {
-    margin-left: 0.5rem;
-    padding: 1px 6px;
-    font-size: 0.72rem;
-    color: #f44336;
-    border: 1px solid rgba(244, 67, 54, 0.6);
-    border-radius: 4px;
+  .tx small {
+    font-size: var(--fs-xs);
+    color: var(--c-text-3);
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
-
-  .collect-progress {
-    font-size: 0.85rem;
+  .stp.bad small {
+    color: var(--c-red-hi);
   }
-
-  .exclude-textarea {
-    -webkit-app-region: no-drag;
-    width: 100%;
-    padding: 0.5rem;
-    border: 1px solid #555;
-    border-radius: 4px;
-    background-color: rgba(255, 255, 255, 0.8);
-    font-family: monospace;
-    font-size: 0.8rem;
-    resize: vertical;
-    box-sizing: border-box;
+  .sp {
+    display: inline-flex;
+    animation: rel-spin 1s linear infinite;
   }
-  .exclude-textarea:focus {
-    background-color: rgba(255, 255, 255, 1);
-    outline: none;
+  @keyframes rel-spin {
+    to {
+      transform: rotate(360deg);
+    }
   }
-  .index-preview-textarea {
-    -webkit-app-region: no-drag;
-    width: 100%;
-    padding: 0.5rem;
-    border: 1px solid #555;
-    border-radius: 4px;
-    background-color: rgba(255, 255, 255, 0.05);
-    color: #ddd;
-    font-family: monospace;
-    font-size: 0.75rem;
-    resize: vertical;
-    box-sizing: border-box;
+  .stepbody {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
   }
-  .index-preview-textarea::-webkit-scrollbar {
-    width: 12px;
+  .next {
+    display: flex;
+    justify-content: flex-end;
   }
-  .index-preview-textarea::-webkit-scrollbar-track {
-    background: transparent;
+  .files {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 8px 10px;
+    border: 1px solid var(--c-line);
+    background: rgba(0, 0, 0, 0.2);
   }
-  .index-preview-textarea::-webkit-scrollbar-thumb {
-    background-color: rgba(61, 93, 236, 0.8);
-    border-radius: 6px;
-    border: 3px solid transparent;
-    background-clip: content-box;
+  .fline {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 100px auto auto;
+    gap: 8px;
+    align-items: center;
   }
-  .index-preview-textarea::-webkit-scrollbar-thumb:hover {
-    background-color: rgba(61, 93, 236, 1);
+  .fname {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--c-text-2);
   }
-  .index-preview-textarea::-webkit-scrollbar-button {
-    display: none;
+  .fsize {
+    white-space: nowrap;
+    color: var(--c-text-3);
+    font-size: var(--fs-xs);
   }
-
-  .reset-btn {
-    -webkit-app-region: no-drag;
-    margin-top: 0.4rem;
-    padding: 0.3rem 0.8rem;
-    color: #fff;
-    background-color: rgba(120, 120, 120, 0.6);
-    border: none;
-    border-radius: 3px;
-    cursor: pointer;
-    font-size: 0.8rem;
-    transition: background-color 0.15s ease;
-    align-self: flex-start;
-  }
-  .reset-btn:hover {
-    background-color: rgba(120, 120, 120, 0.9);
+  .log {
+    display: flex;
+    flex-direction: column;
+    max-height: 260px;
+    overflow-y: auto;
+    padding: 8px 10px;
+    background: rgba(0, 0, 0, 0.35);
+    border: 1px solid var(--c-line);
+    color: var(--c-text-2);
+    user-select: text;
+    word-break: break-all;
   }
 </style>

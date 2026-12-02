@@ -4,7 +4,7 @@
   import DOMPurify from "dompurify";
   import { showDlgPatchNotes, patchNotesData } from "../store/main";
   import Modal from "./Base.svelte";
-  import Button from "../Components/Button.svelte";
+  import { UiButton } from "../ui";
 
   /// Converts GitHub blob URLs to raw URLs so <img> tags get actual image data
   /// instead of an HTML page.  e.g.:
@@ -30,9 +30,9 @@
   }
 </script>
 
-<Modal bind:showModal={$showDlgPatchNotes} onClose={handleClose} maxWidth="90%">
+<Modal bind:showModal={$showDlgPatchNotes} onClose={handleClose} maxWidth="min(90%, 980px)">
   {#snippet header()}
-    <span class="modal-title">{$_("app.patches.notes")}</span>
+    <span class="ui-caption">{$_("app.patches.notes")}</span>
   {/snippet}
 
   <div class="patch-notes-body">
@@ -47,134 +47,108 @@
   </div>
 
   {#snippet footer()}
-    <Button onclick={() => ($showDlgPatchNotes = false)}>OK</Button>
+    <UiButton onclick={() => ($showDlgPatchNotes = false)}>{$_("app.dlg.ok")}</UiButton>
   {/snippet}
 </Modal>
 
 <style>
-  .modal-title {
-    color: #fff;
-    font-size: 1.3rem;
-    flex: 1;
-    text-align: center;
-  }
   .patch-notes-body {
-    min-height: 60vh;
+    min-height: 40vh;
     max-height: 70vh;
     overflow-y: auto;
     text-align: left;
-  }
-  .patch-notes-body::-webkit-scrollbar {
-    width: 12px;
-  }
-  .patch-notes-body::-webkit-scrollbar-track {
-    background: transparent;
-  }
-  .patch-notes-body::-webkit-scrollbar-thumb {
-    background-color: rgba(61, 93, 236, 0.8);
-    border-radius: 6px;
-    border: 3px solid transparent;
-    background-clip: content-box;
-  }
-  .patch-notes-body::-webkit-scrollbar-thumb:hover {
-    background-color: rgba(61, 93, 236, 1);
-  }
-  .patch-notes-body::-webkit-scrollbar-button {
-    display: none;
+    padding-right: 6px;
   }
   .patch-name-title {
-    color: #4caf50;
-    margin: 0 0 1rem;
-    font-size: 1.1rem;
-    text-align: left;
+    margin: 0 0 12px;
+    font-family: var(--f-head);
+    font-weight: 500;
+    font-size: var(--fs-xl);
+    letter-spacing: 0.04em;
+    color: var(--c-blue);
   }
   .no-notes {
-    color: #999;
+    color: var(--c-text-3);
     font-style: italic;
     margin: 0;
-    text-align: left;
   }
 
-  /* Markdown rendered content (dark theme) */
+  /* Markdown rendered content */
   .markdown-body {
-    color: #ddd;
-    font-family: system-ui, sans-serif;
-    font-size: 0.9rem;
+    color: var(--c-text-2);
+    font-family: var(--f-body);
+    font-size: var(--fs-md);
     line-height: 1.6;
-    text-align: left;
   }
   .markdown-body :global(h1),
   .markdown-body :global(h2),
   .markdown-body :global(h3),
   .markdown-body :global(h4) {
-    color: #fff;
-    margin-top: 1.2rem;
-    margin-bottom: 0.5rem;
+    color: var(--c-text);
+    font-family: var(--f-head);
+    font-weight: 500;
+    letter-spacing: 0.04em;
+    margin: 1.1rem 0 0.5rem;
   }
-  .markdown-body :global(h1) { font-size: 1.4rem; }
+  .markdown-body :global(h1) { font-size: 1.35rem; }
   .markdown-body :global(h2) { font-size: 1.2rem; }
   .markdown-body :global(h3) { font-size: 1.05rem; }
   .markdown-body :global(h4) { font-size: 0.95rem; }
-
   .markdown-body :global(p) {
     margin: 0.5rem 0;
   }
-
   .markdown-body :global(ul),
   .markdown-body :global(ol) {
-    padding-left: 1.5rem;
+    padding-left: 1.4rem;
     margin: 0.5rem 0;
   }
   .markdown-body :global(li) {
     margin: 0.25rem 0;
   }
-
+  .markdown-body :global(li::marker) {
+    color: var(--c-amber);
+  }
   .markdown-body :global(code) {
-    font-family: Consolas, Monaco, "Courier New", monospace;
+    font-family: var(--f-mono);
     background: rgba(0, 0, 0, 0.35);
-    padding: 0.15em 0.4em;
-    border-radius: 3px;
+    padding: 0.1em 0.4em;
     font-size: 0.85em;
   }
   .markdown-body :global(pre) {
     background: rgba(0, 0, 0, 0.35);
+    border: 1px solid var(--c-line);
     padding: 0.75rem 1rem;
-    border-radius: 6px;
     overflow-x: auto;
     margin: 0.75rem 0;
   }
   .markdown-body :global(pre code) {
     background: none;
     padding: 0;
-    border-radius: 0;
   }
-
   .markdown-body :global(a) {
-    color: #6db3f2;
+    color: var(--c-blue);
     text-decoration: underline;
   }
   .markdown-body :global(a:hover) {
-    color: #90c8ff;
+    color: var(--c-amber-hi);
   }
-
   .markdown-body :global(blockquote) {
-    border-left: 3px solid rgba(255, 255, 255, 0.3);
+    border-left: 3px solid var(--c-amber-line);
     margin: 0.75rem 0;
     padding: 0.25rem 1rem;
-    color: #aaa;
-    font-style: italic;
+    color: var(--c-text-3);
   }
-
   .markdown-body :global(hr) {
     border: none;
-    border-top: 1px solid rgba(255, 255, 255, 0.15);
+    border-top: 1px solid var(--c-line-soft);
     margin: 1rem 0;
   }
-
   .markdown-body :global(strong) {
-    color: #fff;
+    color: var(--c-text);
   }
-
+  .markdown-body :global(img) {
+    max-width: 100%;
+  }
   .markdown-body :global(table) {
     border-collapse: collapse;
     margin: 0.75rem 0;
@@ -182,12 +156,12 @@
   }
   .markdown-body :global(th),
   .markdown-body :global(td) {
-    border: 1px solid rgba(255, 255, 255, 0.15);
+    border: 1px solid var(--c-line);
     padding: 0.4rem 0.75rem;
     text-align: left;
   }
   .markdown-body :global(th) {
-    color: #fff;
-    background: rgba(255, 255, 255, 0.05);
+    color: var(--c-text);
+    background: rgba(255, 255, 255, 0.04);
   }
 </style>

@@ -6,7 +6,7 @@
   // The answer: id -> agree; null — the operation is cancelled.
   import { _ } from "svelte-i18n";
   import Modal from "../../Dialogs/Base.svelte";
-  import Button from "../Button.svelte";
+  import { UiButton } from "../../ui";
   import type { ConsentMode, InstalledView } from "../../lib/addons";
 
   let {
@@ -60,7 +60,7 @@
       {#each request.addons as a (a.id)}
         <li>
           {#if request.mode === "firstList"}
-            <label class="row">
+            <label class="row ui-check">
               <input type="checkbox" bind:checked={checked[a.id]} />
               <span><b>{a.name}</b> <span class="mono">{a.id} {a.version ?? ""}</span></span>
             </label>
@@ -77,29 +77,53 @@
 
   {#snippet footer()}
     {#if request?.mode === "firstList"}
-      <Button size="slim" onclick={() => answer({ ...checked })}>{$_("app.addons.consent.continue")}</Button>
+      <UiButton size="sm" variant="primary" onclick={() => answer({ ...checked })}>{$_("app.addons.consent.continue")}</UiButton>
     {:else if request}
-      <Button size="slim" isYellow={true} onclick={() => answer({ [request.addons[0].id]: true })}>{$_("app.addons.consent.allow")}</Button>
-      <Button size="slim" onclick={() => answer({ [request.addons[0].id]: false })}>{$_("app.addons.consent.withoutPlugin")}</Button>
+      <UiButton size="sm" variant="primary" onclick={() => answer({ [request.addons[0].id]: true })}>{$_("app.addons.consent.allow")}</UiButton>
+      <UiButton size="sm" onclick={() => answer({ [request.addons[0].id]: false })}>{$_("app.addons.consent.withoutPlugin")}</UiButton>
     {/if}
-    <Button size="slim" onclick={() => answer(null)}>{$_("app.addons.cancel")}</Button>
+    <UiButton size="sm" onclick={() => answer(null)}>{$_("app.addons.cancel")}</UiButton>
   {/snippet}
 </Modal>
 
 <style>
-  .title,
+  .title {
+    font-family: var(--f-head);
+    font-weight: 500;
+    font-size: var(--fs-lg);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--c-text);
+  }
   p,
-  li,
   span,
-  div {
-    color: white;
+  div,
+  label,
+  b,
+  li {
+    color: var(--c-text);
+  }
+  p {
+    margin: 0 0 8px 0;
+    text-align: left;
+    word-break: break-word;
+  }
+  .mono {
+    font-family: var(--f-mono);
+    font-size: var(--fs-sm);
+    word-break: break-all;
+  }
+  .small {
+    font-size: var(--fs-sm);
+  }
+  .muted {
+    color: var(--c-text-2);
   }
   p {
     margin: 0 0 10px 0;
-    text-align: left;
   }
   .risk {
-    color: #f5c858;
+    color: var(--c-amber-hi);
   }
   .list {
     text-align: left;
@@ -115,16 +139,5 @@
     align-items: center;
     gap: 8px;
     cursor: pointer;
-  }
-  .mono {
-    font-family: monospace;
-    font-size: 0.85em;
-  }
-  .muted {
-    opacity: 0.7;
-  }
-  .small {
-    font-size: 0.85em;
-    word-break: break-all;
   }
 </style>

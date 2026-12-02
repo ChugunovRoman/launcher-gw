@@ -3,13 +3,26 @@
   setupGlobalErrorHandlers();
 
   import "normalize.css";
-  import { fly } from "svelte/transition";
-  import { quintOut } from "svelte/easing";
+  import "@fontsource/inter/cyrillic-400.css";
+  import "@fontsource/inter/cyrillic-500.css";
+  import "@fontsource/inter/cyrillic-600.css";
+  import "@fontsource/inter/latin-400.css";
+  import "@fontsource/inter/latin-500.css";
+  import "@fontsource/inter/latin-600.css";
+  import "@fontsource/oswald/cyrillic-500.css";
+  import "@fontsource/oswald/cyrillic-600.css";
+  import "@fontsource/oswald/latin-500.css";
+  import "@fontsource/oswald/latin-600.css";
+  import "./ui/tokens.css";
 
-  import Header from "./Components/Header.svelte";
-  import MenuBar from "./Components/MenuBar.svelte";
-  import LinksBar from "./Components/LinksBar.svelte";
+  import { fade, fly } from "svelte/transition";
+  import { cubicOut } from "svelte/easing";
+  import { invoke } from "@tauri-apps/api/core";
+  import { _ } from "svelte-i18n";
 
+  import Titlebar from "./Components/Shell/Titlebar.svelte";
+  import Sidebar from "./Components/Shell/Sidebar.svelte";
+  import Dock from "./Components/Shell/Dock.svelte";
   import Dialogs from "./Dialogs/index.svelte";
 
   import MainView from "./Views/Main.svelte";
@@ -20,77 +33,61 @@
   import RunParamsView from "./Views/RunParams.svelte";
   import KeybindingsView from "./Views/Keybindings.svelte";
   import VersionsView from "./Views/Versions.svelte";
+  import VersionPageView from "./Views/VersionPage.svelte";
   import TokensView from "./Views/Tokens.svelte";
   import FactionSettingsView from "./Views/FactionSettings.svelte";
   import SlotsView from "./Views/Slots.svelte";
   import MergeView from "./Views/Merge.svelte";
   import AddonsView from "./Views/Addons.svelte";
+  import AddonPageView from "./Views/AddonPage.svelte";
   import AddonAuthorView from "./Views/AddonAuthor.svelte";
-  import { onMount } from "svelte";
-  import { invoke } from "@tauri-apps/api/core";
+  import DevView from "./Views/Dev.svelte";
+  import NewsView from "./Views/News.svelte";
+  import { initStartup } from "./lib/startup";
 
   import { configReady, startupState, configLoadError } from "./store/main";
-  import { _ } from "svelte-i18n";
-  import { currentView, previousView } from "./store/menu";
+  import { currentView, routeParams, navDirection } from "./store/menu";
   import { selectedVersion } from "./store/upload";
   import { setAddonUpdates } from "./store/addons";
   import { checkAddonUpdates } from "./lib/addons";
+  import { launcherBgUrl, sidebarCollapsed } from "./store/ui";
 
-  let bgUrl = "/static/bg.jpg";
-  let flyOffset: number = 500;
-  let bgLoadFailed = false;
-  const VIEW_ORDER: string[] = [
-    "home",
-    "runParams",
-    "keybindings",
-    "versions",
-    "factionSettings",
-    "addons",
-    "addonAuthor",
-    "slots",
-    "merge",
-    "pack",
-    "unpack",
-    "releases",
-    "tokens",
-    "settings",
-  ];
-
-  // Маппинг view -> компонент
+  // view id -> component. Dev tools (pack/unpack/releases/tokens) also open inside the "dev" hub.
   const views: Record<string, any> = {
     home: MainView,
     runParams: RunParamsView,
     keybindings: KeybindingsView,
     versions: VersionsView,
+    version: VersionPageView,
     factionSettings: FactionSettingsView,
     addons: AddonsView,
+    addon: AddonPageView,
     addonAuthor: AddonAuthorView,
     slots: SlotsView,
     merge: MergeView,
-    pack: PackView,
-    unpack: UnpackView,
-    releases: ReleasesView,
-    tokens: TokensView,
+    dev: DevView,
+    pack: DevView,
+    unpack: DevView,
+    releases: DevView,
+    tokens: DevView,
     settings: SettingsView,
+    news: NewsView,
   };
 
-  // Background: load once local config is ready (etag match serves from disk).
+  initStartup();
+
+  let bgLoadFailed = false;
+
+  // Background art: load once local config is ready (etag match serves from disk).
   $effect(() => {
-    if ($configReady) {
-      loadBackground();
-    }
+    if ($configReady) loadBackground();
+  });
+  // Retry once providers are confirmed reachable — the first attempt may fail on a dead provider.
+  $effect(() => {
+    if ($startupState.providers.status === "ok" && bgLoadFailed) loadBackground();
   });
 
-  // Retry once providers are confirmed reachable — the initial attempt may
-  // have failed because the saved provider was still down.
-  $effect(() => {
-    if ($startupState.providers.status === "ok" && bgLoadFailed) {
-      loadBackground();
-    }
-  });
-
-  // The updates of the installed addons (11 §8.8): once per version chosen for launching, in the background, after
-  // the start state is known; an error (no catalog, offline, no game) only leaves the badge off.
+  // Addon updates (11 §8.8): once per version chosen for launching, in the background.
   const addonUpdatesChecked = new Set<string>();
   $effect(() => {
     const version = $selectedVersion;
@@ -101,35 +98,11 @@
       .catch((e) => console.info("addons: update check", e));
   });
 
-  // Обработчик выбора view
-  function handleSelect(view: string) {
-    currentView.select(view);
-  }
-  function getDirection(): "forward" | "backward" {
-    if (!$previousView) return "forward";
-
-    const currentIndex = VIEW_ORDER.indexOf($currentView);
-    const prevIndex = VIEW_ORDER.indexOf($previousView);
-
-    if (currentIndex > prevIndex) return "forward"; // вперёд → снизу
-    if (currentIndex < prevIndex) return "backward"; // назад → сверху
-    return "forward";
-  }
-  function getFlyParams() {
-    const dir = getDirection();
-    return {
-      duration: 500,
-      easing: quintOut,
-      y: dir === "forward" ? flyOffset : -flyOffset,
-      opacity: 0.8,
-    };
-  }
-
   async function loadBackground() {
     try {
       const bytes = await invoke<number[]>("get_launcher_bg");
       const blob = new Blob([new Uint8Array(bytes)], { type: "image/jpeg" });
-      bgUrl = URL.createObjectURL(blob);
+      launcherBgUrl.set(URL.createObjectURL(blob));
       bgLoadFailed = false;
     } catch (err) {
       console.error("Failed to load background:", err);
@@ -137,142 +110,74 @@
     }
   }
 
-  onMount(() => {
-    flyOffset = Math.round(window.innerHeight);
-
-    const handleResize = () => {
-      flyOffset = Math.round(window.innerHeight);
-    };
-    window.addEventListener("resize", handleResize);
-
-    return () => {
-      window.removeEventListener("resize", handleResize);
-    };
-  });
+  let viewKey = $derived(`${$currentView}:${JSON.stringify($routeParams)}`);
+  let isHome = $derived($currentView === "home");
+  let dy = $derived($navDirection === "back" ? -12 : 12);
 </script>
 
-<main class="container">
-  <!-- svelte-ignore element_invalid_self_closing_tag -->
-  <div class="bgimg" style="background-image: url({bgUrl})" />
-  <Header />
+<div class="app ui-metal">
+  <Titlebar />
   {#if $configLoadError}
     <div class="config-error-banner">
       {$_("app.dlg.configLoadError")}{$configLoadError}
     </div>
   {/if}
-  <div class="appbody">
-    <div class="menubar">
-      <MenuBar onSelect={handleSelect} />
-    </div>
-    <div class="main" data-tauri-drag-region>
-      {#each [$currentView] as view (view)}
-        <div in:fly={getFlyParams()} style="width: 100%; height: 100%;">
-          <svelte:component this={views[view]} />
-        </div>
-      {/each}
-    </div>
-    <div class="bar">
-      <LinksBar />
+  <div class="body">
+    <Sidebar bind:collapsed={$sidebarCollapsed} />
+    <div class="column">
+      <main class="content">
+        {#key viewKey}
+          <div class="view" in:fly={{ y: dy, duration: 180, easing: cubicOut }} out:fade={{ duration: 60 }}>
+            <svelte:component this={views[$currentView] ?? MainView} />
+          </div>
+        {/key}
+      </main>
+      <Dock compact={!isHome} />
     </div>
   </div>
-
   <Dialogs />
-</main>
+</div>
 
 <style>
-  :root {
-    font-family: Inter, Avenir, Helvetica, Arial, sans-serif;
-    font-size: 16px;
-    line-height: 24px;
-    font-weight: 400;
-
-    color: #f6f6f6;
-    background-color: #f6f6f6;
-
-    width: 100vw;
+  :global(#app) {
     height: 100vh;
-
-    font-synthesis: none;
-    text-rendering: optimizeLegibility;
-    -webkit-font-smoothing: antialiased;
-    -moz-osx-font-smoothing: grayscale;
-    -webkit-text-size-adjust: 100%;
     overflow: hidden;
     user-select: none;
   }
-
-  :global(body) {
+  .app {
     height: 100%;
+    display: flex;
+    flex-direction: column;
+    text-align: left;
   }
-  :global(#app) {
-    height: 100%;
+  .body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
   }
-
-  .container {
-    margin: 0;
-    display: grid;
-    grid-template-rows: 42px 1fr;
-    justify-content: center;
-    text-align: center;
-    height: 100%;
+  .column {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
   }
-  .bgimg {
-    position: absolute;
-    top: 0px;
-    left: 0px;
-    width: 100vw;
-    height: 100vh;
-    background-repeat: no-repeat;
-    background-position: center center;
-    background-size: cover;
-    transition: background-image 0.5s ease;
-    z-index: -1;
-  }
-
-  .appbody {
-    display: grid;
-    grid-template-columns: 80px 1fr 80px;
-  }
-  .main {
-    -webkit-app-region: drag;
+  .content {
     position: relative;
-    /* overflow: auto;
-    height: 95vh; */
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
   }
-  .main::-webkit-scrollbar {
-    width: 12px;
+  .view {
+    position: absolute;
+    inset: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
   }
-  .main::-webkit-scrollbar-track {
-    background: transparent;
-  }
-  .main::-webkit-scrollbar-thumb {
-    background-color: rgba(61, 93, 236, 0.8);
-    border-radius: 6px;
-    border: 3px solid transparent;
-    background-clip: content-box;
-  }
-  .main::-webkit-scrollbar-thumb:hover {
-    background-color: rgba(61, 93, 236, 1);
-  }
-  .main::-webkit-scrollbar-button {
-    display: none;
-  }
-  .bar {
-    /* background-color: rgba(0, 0, 0, 0.5); */
-  }
-
   .config-error-banner {
     background-color: rgba(200, 60, 60, 0.85);
     color: #fff;
     padding: 8px 16px;
-    font-size: 0.85rem;
+    font-size: var(--fs-sm);
     text-align: center;
-    z-index: 100;
-  }
-
-  @media (max-width: 1920px) and (max-height: 1080px) {
-    .container {
-      background-size: 1920px 1080px;
-    }
   }
 </style>

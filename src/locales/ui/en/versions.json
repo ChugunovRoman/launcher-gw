@@ -1,0 +1,173 @@
+{
+  "ui": {
+    "versions": {
+      "title": "Versions",
+      "subtitle": "{total, plural, one {# version} other {# versions}} · {installed} installed",
+      "refresh": "Refresh list",
+      "refreshFailed": "Could not refresh the version list",
+      "addVersion": "Add version",
+      "addManually": "Add manually",
+      "addHint": "Point to a folder with an already installed game",
+      "search": "Search by name",
+      "filter": {
+        "all": "All",
+        "installed": "Installed",
+        "available": "Available"
+      },
+      "legend": {
+        "title": "Patches:",
+        "installed": "installed",
+        "missing": "not downloaded",
+        "installing": "installing"
+      },
+      "chain": {
+        "title": "Patches installed: {installed}, not downloaded: {missing}"
+      },
+      "attention": {
+        "title": "Needs attention · {n}",
+        "patches": "{n, plural, one {# patch not downloaded} other {# patches not downloaded}}",
+        "download": "Download",
+        "paused": "download paused at {pct}%",
+        "failed": "download failed at {pct}%",
+        "more": "and {n} more",
+        "collapse": "Collapse",
+        "expand": "Show what needs attention"
+      },
+      "empty": {
+        "noListTitle": "Version list unavailable",
+        "notFound": "Nothing found for “{q}”",
+        "resetSearch": "Reset search",
+        "installedHint": "Download a version from the available list or add an already installed game.",
+        "showAvailable": "Show available",
+        "noAvailable": "Every version in the list is already installed"
+      },
+      "busy": {
+        "patch": "Installing patch",
+        "verify": "Checking files",
+        "repair": "Repairing",
+        "move": "Moving",
+        "engine": "Engine operation"
+      },
+      "tile": {
+        "selected": "Selected",
+        "installed": "Installed",
+        "upToDate": "Up to date",
+        "notInstalled": "Not installed",
+        "installing": "Installing",
+        "interrupted": "Download interrupted",
+        "downloading": "Downloading {pct}%",
+        "paused": "Paused",
+        "downloadError": "Download error",
+        "errorAt": "Download failed at {pct}%",
+        "files": "{done} of {total} files",
+        "patchesMissing": "{n, plural, one {# patch missing} other {# patches missing}}",
+        "nearLauncher": "Next to launcher",
+        "manual": "Manual",
+        "play": "Play",
+        "download": "Download",
+        "openHint": "Click — version page"
+      },
+      "nav": {
+        "overview": "Overview",
+        "patches": "Patches",
+        "engine": "Engine",
+        "maintenance": "Maintenance",
+        "addons": "Addons",
+        "install": "Install"
+      },
+      "page": {
+        "overline": "Version",
+        "engineShort": "engine",
+        "onDisk": "on disk",
+        "addonsLink": "Version addons",
+        "addonsCount": "{n, plural, one {# addon installed} other {# addons installed}}",
+        "addonsNone": "No addons",
+        "addonsAfterInstall": "Addons can be added after installation",
+        "gameFolder": "Game folder",
+        "more": "More",
+        "notFound": "Version not found",
+        "toList": "Back to versions"
+      },
+      "overview": {
+        "descriptionPlaceholder": "The description will appear once the developers add it.",
+        "fullscreen": "Open full screen",
+        "source": "Source",
+        "origin": {
+          "catalog": "Release catalog",
+          "main": "Launcher folder",
+          "manual": "Added manually"
+        },
+        "lastPatch": "Last patch",
+        "patchesInstalled": "Patches installed"
+      },
+      "patches": {
+        "notChecked": "Updates have not been checked yet",
+        "checkedNow": "Checked just now",
+        "checkedAgo": "Checked {n} min ago",
+        "checkAgain": "Check again",
+        "orderHint": "Installed in order — only the next one is available",
+        "availableN": "Available · {n}",
+        "installedN": "Installed · {n}",
+        "total": "total {size}",
+        "notes": "Notes",
+        "applySettings": "Apply patch settings",
+        "noneInstalled": "No patches installed yet",
+        "showAll": "Show all ({n})"
+      },
+      "engine": {
+        "symbols": "Debug symbols",
+        "symbolsYes": "downloaded",
+        "symbolsNo": "no",
+        "noneOnDisk": "No other editions on disk"
+      },
+      "maint": {
+        "notChecked": "The check has not been run yet",
+        "showAllFiles": "Show all ({n})",
+        "folders": "Folders and management",
+        "logs": "Logs",
+        "crashReports": "Crash reports",
+        "moveHint": "Move the game to another folder",
+        "deleteHint": "Delete the version from disk",
+        "closeGame": "Close the game to move or delete the version"
+      },
+      "dl": {
+        "params": "Install settings",
+        "title": "Download",
+        "sizeDownload": "Download",
+        "sizeDisk": "On disk",
+        "sizeTotal": "Total needed",
+        "browse": "Browse",
+        "spaceHint": "Free space is checked when the download starts",
+        "locked": "Settings are locked while downloading. Cancel the download to change them.",
+        "idle": "Choose the folders on the left and start the download. It can be paused and resumed later.",
+        "pause": "Pause",
+        "cancel": "Cancel download",
+        "cancelConfirm": "Really cancel?",
+        "cancelHint": "Cancelling deletes the downloaded files",
+        "queue": "File queue",
+        "expand": "Show ({n})",
+        "collapse": "Collapse",
+        "filter": {
+          "all": "All",
+          "active": "Active",
+          "errors": "Errors"
+        }
+      },
+      "addons": {
+        "hint": "Addons installed into this version",
+        "all": "All addons",
+        "reload": "Refresh",
+        "loadFailed": "Could not get the addon list",
+        "none": "No addons in this version",
+        "openCatalog": "Open catalog",
+        "enabled": "Enabled",
+        "disabled": "Disabled",
+        "update": "Update",
+        "catalogStatus": "Catalog: {status}",
+        "failed": "Failed to load in game",
+        "incompatible": "Incompatible with the version",
+        "consent": "Plugin awaits consent"
+      }
+    }
+  }
+}

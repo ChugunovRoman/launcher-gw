@@ -4,10 +4,12 @@
   // atom (the base and every addon of the conflict, from gw_merge) side by side, the fragment the player edits, the
   // preview (the fragment checked alone, the file merged with it), the save (the folder, merge\targets.ltx, the line of
   // appdata\addons.ltx — trust = local, enabled). The addons themselves are never changed.
+  // Shown as a sub-page of the "Merge" screen (was a modal): "Back" returns to the report.
   import { _ } from "svelte-i18n";
   import { untrack } from "svelte";
-  import Modal from "../../Dialogs/Base.svelte";
-  import Button from "../Button.svelte";
+  import { ArrowLeft, Eye, Save, ArrowDownToLine } from "lucide-svelte";
+  import { UiButton } from "../../ui";
+  import { Section, Callout } from "../../ui/settings";
   import { unavailableText, type AddonWarning } from "../../lib/addons";
   import { MERGE_CORE } from "../../lib/merge";
   import {
@@ -38,7 +40,6 @@
     onClosed: () => void;
   } = $props();
 
-  let show = $state(false);
   let loading = $state(false);
   let busy = $state(false);
   let error = $state("");
@@ -65,11 +66,9 @@
     if (r) {
       untrack(() => {
         closed = false;
-        show = true;
         load(r);
       });
     } else {
-      show = false;
       loadSeq++;
     }
   });
@@ -177,236 +176,318 @@
   function onClose() {
     if (closed) return;
     closed = true;
+    loadSeq++;
     onClosed();
   }
 
   function close() {
     if (busy) return;
-    show = false;
     onClose();
+  }
+
+  function onKey(e: KeyboardEvent) {
+    if (e.key === "Escape" && !(e.target instanceof HTMLTextAreaElement) && !(e.target instanceof HTMLInputElement)) close();
   }
 </script>
 
-<Modal bind:showModal={show} {onClose} maxWidth="1200px">
-  {#snippet header()}
-    <span class="title">{$_("app.merge.patchEditor.title", { values: { id: editor?.id ?? "" } })}</span>
-  {/snippet}
+<svelte:window onkeydown={onKey} />
 
-  {#if loading}
-    <p class="muted">{$_("app.merge.patchEditor.loading")}</p>
-  {/if}
-  {#if error}
-    <p class="error">{error}</p>
-  {/if}
+<div class="pe">
+  <div class="head">
+    <button class="back" disabled={busy} onclick={close}><ArrowLeft size={14} />{$_("ui.service.mg.backToReport")}</button>
+    <div class="titles">
+      <div class="over">{$_("ui.nav.merge")}</div>
+      <h1>{$_("app.merge.patchEditor.title", { values: { id: editor?.id ?? "" } })}</h1>
+      <div class="sub">{$_("app.merge.patchEditor.hint")}</div>
+    </div>
+  </div>
 
-  {#if editor}
-    <p class="small">{$_("app.merge.patchEditor.hint")}</p>
-    <p class="small">
-      {$_("app.merge.patchEditor.fileLine", { values: { file: editor.file, targets: editor.targets.join(", ") } })}
-      {#if editor.atom}<br />{$_("app.merge.patchEditor.atomLine", { values: { atom: editor.atom } })}{/if}
-    </p>
-    {#if editor.sides.length > 0}
-      <p class="small muted">{$_("app.merge.patchEditor.sides", { values: { list: editor.sides.join(", ") } })}</p>
-    {/if}
-    {#if editor.fragmentState}
-      {@const status = fragmentStatusText(editor.fragmentState, $_("app.merge.winnerCore"))}
-      <p class="small" class:notice={editor.fragmentState.status !== "ok"}>
-        {$_(status.key, { values: status.values, default: editor.fragmentState.status })}
-      </p>
-    {/if}
-    {#if editor.unavailable}
-      {@const notice = unavailableText(editor.unavailableReason, editor.unavailableDetail)}
-      <p class="notice small" title={editor.unavailableDetail}>{$_(notice.key, { values: notice.values })}</p>
-      <p class="muted small">{$_("app.merge.patchEditor.unavailable")}</p>
-    {/if}
-    {#if editor.gameTooOld}
-      <p class="error small">{$_("app.addons.errors.ADDONS_ERR_GAME_TOO_OLD")} {editor.gameTooOld}</p>
-    {/if}
-    {#if editor.ruleWinner}
-      <p class="notice small">{$_("app.merge.patchEditor.ruleWins", { values: { winner: editor.ruleWinner === MERGE_CORE ? $_("app.merge.winnerCore") : editor.ruleWinner } })}</p>
-    {/if}
+  <div class="scroll">
+    <div class="col">
+      {#if loading}
+        <div class="skel"></div>
+        <p class="dim">{$_("app.merge.patchEditor.loading")}</p>
+      {/if}
+      {#if error}
+        <Callout tone="error" text={error} />
+      {/if}
 
-    <label class="name-row">
-      <span class="small">{$_("app.merge.patchEditor.name")}</span>
-      <input class="input" type="text" maxlength="200" bind:value={name} disabled={busy} />
-    </label>
+      {#if editor}
+        <Section id="pe-info" title={$_("ui.service.mg.patchInfo")} filterable={false}>
+          <p class="line">
+            {$_("app.merge.patchEditor.fileLine", { values: { file: editor.file, targets: editor.targets.join(", ") } })}
+            {#if editor.atom}<br />{$_("app.merge.patchEditor.atomLine", { values: { atom: editor.atom } })}{/if}
+          </p>
+          {#if editor.sides.length > 0}
+            <p class="dim">{$_("app.merge.patchEditor.sides", { values: { list: editor.sides.join(", ") } })}</p>
+          {/if}
+          {#if editor.fragmentState}
+            {@const status = fragmentStatusText(editor.fragmentState, $_("app.merge.winnerCore"))}
+            <p class:warn={editor.fragmentState.status !== "ok"} class:ok={editor.fragmentState.status === "ok"}>
+              {$_(status.key, { values: status.values, default: editor.fragmentState.status })}
+            </p>
+          {/if}
+          {#if editor.unavailable}
+            {@const un = unavailableText(editor.unavailableReason, editor.unavailableDetail)}
+            <Callout tone="warn" title={$_(un.key, { values: un.values })} text={$_("app.merge.patchEditor.unavailable")} />
+          {/if}
+          {#if editor.gameTooOld}
+            <Callout tone="error" text={`${$_("app.addons.errors.ADDONS_ERR_GAME_TOO_OLD")} ${editor.gameTooOld}`} />
+          {/if}
+          {#if editor.ruleWinner}
+            <Callout
+              tone="warn"
+              text={$_("app.merge.patchEditor.ruleWins", { values: { winner: editor.ruleWinner === MERGE_CORE ? $_("app.merge.winnerCore") : editor.ruleWinner } })} />
+          {/if}
+          <label class="name-row">
+            <span class="lbl">{$_("app.merge.patchEditor.name")}</span>
+            <input class="ui-input" type="text" maxlength="200" bind:value={name} disabled={busy} />
+          </label>
+        </Section>
 
-    {#if editor.atom}
-      <h4>{$_("app.merge.patchEditor.variantsTitle")}</h4>
-      {#if editor.variantsError}
-        <p class="notice small">{variantsErrorText(editor.variantsError)}</p>
-      {:else if editor.variants}
-        {#if editor.variants.withoutBase}
-          <p class="muted small">{$_("app.merge.patchEditor.withoutBase")}</p>
-        {/if}
-        <div class="variants" style="grid-template-columns: repeat({Math.min(variants.length, 4)}, minmax(0, 1fr));">
-          {#each variants as v (v.owner)}
-            <div class="variant">
-              <div class="variant-head">
-                <span class="mono">{ownerLabel(v)}</span>
-                <Button size="slim" isDisabled={busy || !v.present} onclick={() => take(v)}>{$_("app.merge.patchEditor.take")}</Button>
+        {#if editor.atom}
+          <Section id="pe-variants" title={$_("app.merge.patchEditor.variantsTitle")} filterable={false}>
+            {#if editor.variantsError}
+              <p class="warn">{variantsErrorText(editor.variantsError)}</p>
+            {:else if editor.variants}
+              {#if editor.variants.withoutBase}
+                <p class="dim">{$_("app.merge.patchEditor.withoutBase")}</p>
+              {/if}
+              <div class="variants" style="grid-template-columns: repeat({Math.min(variants.length, 3)}, minmax(0, 1fr));">
+                {#each variants as v (v.owner)}
+                  <div class="variant">
+                    <div class="variant-head">
+                      <span class="mono">{ownerLabel(v)}</span>
+                      <UiButton size="sm" icon={ArrowDownToLine} disabled={busy || !v.present} onclick={() => take(v)}>{$_("app.merge.patchEditor.take")}</UiButton>
+                    </div>
+                    {#if v.present}
+                      <textarea class="code" rows="10" readonly value={v.text}></textarea>
+                    {:else}
+                      <p class="dim">{v.base ? $_("app.merge.patchEditor.noBaseAtom") : $_("app.merge.patchEditor.deleted")}</p>
+                    {/if}
+                  </div>
+                {/each}
               </div>
-              {#if v.present}
-                <textarea class="code" rows="10" readonly value={v.text}></textarea>
+            {/if}
+          </Section>
+        {/if}
+
+        <Section id="pe-fragment" title={$_("app.merge.patchEditor.fragmentTitle", { values: { file: editor.file } })} filterable={false}>
+          <p class="dim">{$_(`app.merge.patchEditor.fragmentHint.${editor.kind}`, { default: $_("app.merge.patchEditor.fragmentHint.other") })}</p>
+          <textarea class="code fragment" rows="14" spellcheck="false" bind:value={fragment} disabled={busy}></textarea>
+          {#if notice}
+            <p class="warn">{notice}</p>
+          {/if}
+        </Section>
+
+        {#if preview}
+          <Section id="pe-preview" title={$_("app.merge.patchEditor.previewTitle")} filterable={false}>
+            <div class="preview" class:preview-old={previewOld}>
+              {#if previewOld}
+                <p class="dim">{$_("app.merge.patchEditor.previewOld")}</p>
+              {/if}
+              {#if preview.fragmentChecked}
+                {#if preview.fragmentError}
+                  <p class="err">{$_("app.merge.patchEditor.fragmentBad", { values: { error: preview.fragmentError } })}</p>
+                {:else}
+                  <p class="ok">{$_("app.merge.patchEditor.fragmentOk")}</p>
+                {/if}
+              {/if}
+              {#if preview.state === "merged"}
+                <p>
+                  {$_("app.merge.patchEditor.mergedLine", {
+                    values: { status: $_(`app.merge.status.${preview.status}`, { default: preview.status }), unresolved: preview.unresolved },
+                  })}
+                </p>
+                {#if editor.atom}
+                  {#if !preview.atomFound}
+                    <p class="dim">{$_("app.merge.patchEditor.atomNoConflict", { values: { atom: editor.atom } })}</p>
+                  {:else if preview.atomResolvedBy === "patch"}
+                    <p class="ok">{$_("app.merge.patchEditor.atomByPatch", { values: { atom: editor.atom } })}</p>
+                  {:else}
+                    <p class="warn">
+                      {$_("app.merge.patchEditor.atomNotByPatch", {
+                        values: { atom: editor.atom, by: $_(`app.merge.resolvedBy.${preview.atomResolvedBy}`, { default: preview.atomResolvedBy }) },
+                      })}
+                    </p>
+                  {/if}
+                {/if}
+                {#if editor.kind === "script"}
+                  <p class:dim={preview.luaChecked} class:warn={!preview.luaChecked}>
+                    {preview.luaChecked ? $_("app.merge.patchEditor.luaChecked") : $_("app.merge.patchEditor.luaNotChecked")}
+                  </p>
+                {/if}
+                {#if preview.error}
+                  <p class="err">{preview.error}</p>
+                {/if}
+                {#each preview.conflicts as c}
+                  <p class="mono" class:warn={c.unresolved}>
+                    {c.atom} — {c.addons.join(", ")} → {c.winner === MERGE_CORE ? $_("app.merge.winnerCore") : c.winner} ({$_(`app.merge.resolvedBy.${c.resolvedBy}`, {
+                      default: c.resolvedBy,
+                    })})
+                  </p>
+                {/each}
+                <button class="ui-link small" onclick={() => (showMerged = !showMerged)}>
+                  {showMerged ? $_("app.merge.patchEditor.hideMerged") : $_("app.merge.patchEditor.showMerged")}
+                </button>
+                {#if showMerged}
+                  <textarea class="code" rows="14" readonly value={preview.merged}></textarea>
+                  {#if preview.mergedTruncated}
+                    <p class="dim">{$_("app.merge.patchEditor.mergedTruncated")}</p>
+                  {/if}
+                {/if}
+              {:else if preview.state === "failed"}
+                <p class="err">{$_("app.merge.patchEditor.previewStates.failed", { values: { error: preview.error } })}</p>
+              {:else if preview.state === "notMerged"}
+                <p class="warn">
+                  {$_(`app.merge.patchEditor.previewStates.notMerged.${preview.reason === "patchFile" ? "patchFile" : "fileRule"}`, {
+                    values: { winner: preview.error === MERGE_CORE ? $_("app.merge.winnerCore") : preview.error },
+                  })}
+                </p>
               {:else}
-                <p class="muted small">{v.base ? $_("app.merge.patchEditor.noBaseAtom") : $_("app.merge.patchEditor.deleted")}</p>
+                <p class="warn">{$_(`app.merge.patchEditor.previewStates.${preview.state}`, { values: { error: preview.error }, default: preview.state })}</p>
               {/if}
             </div>
-          {/each}
-        </div>
+          </Section>
+        {/if}
       {/if}
-    {/if}
+    </div>
+  </div>
 
-    <h4>{$_("app.merge.patchEditor.fragmentTitle", { values: { file: editor.file } })}</h4>
-    <p class="muted small">{$_(`app.merge.patchEditor.fragmentHint.${editor.kind}`, { default: $_("app.merge.patchEditor.fragmentHint.other") })}</p>
-    <textarea class="code fragment" rows="14" spellcheck="false" bind:value={fragment} disabled={busy}></textarea>
-    {#if notice}
-      <p class="notice small">{notice}</p>
-    {/if}
-
-    {#if preview}
-      <div class="preview" class:preview-old={previewOld}>
-        <h4>{$_("app.merge.patchEditor.previewTitle")}</h4>
-        {#if previewOld}
-          <p class="muted small">{$_("app.merge.patchEditor.previewOld")}</p>
-        {/if}
-        {#if preview.fragmentChecked}
-          {#if preview.fragmentError}
-            <p class="error small">{$_("app.merge.patchEditor.fragmentBad", { values: { error: preview.fragmentError } })}</p>
-          {:else}
-            <p class="ok small">{$_("app.merge.patchEditor.fragmentOk")}</p>
-          {/if}
-        {/if}
-        {#if preview.state === "merged"}
-          <p class="small">
-            {$_("app.merge.patchEditor.mergedLine", {
-              values: { status: $_(`app.merge.status.${preview.status}`, { default: preview.status }), unresolved: preview.unresolved },
-            })}
-          </p>
-          {#if editor.atom}
-            {#if !preview.atomFound}
-              <p class="muted small">{$_("app.merge.patchEditor.atomNoConflict", { values: { atom: editor.atom } })}</p>
-            {:else if preview.atomResolvedBy === "patch"}
-              <p class="ok small">{$_("app.merge.patchEditor.atomByPatch", { values: { atom: editor.atom } })}</p>
-            {:else}
-              <p class="notice small">
-                {$_("app.merge.patchEditor.atomNotByPatch", {
-                  values: { atom: editor.atom, by: $_(`app.merge.resolvedBy.${preview.atomResolvedBy}`, { default: preview.atomResolvedBy }) },
-                })}
-              </p>
-            {/if}
-          {/if}
-          {#if editor.kind === "script"}
-            <p class="small" class:muted={preview.luaChecked} class:notice={!preview.luaChecked}>
-              {preview.luaChecked ? $_("app.merge.patchEditor.luaChecked") : $_("app.merge.patchEditor.luaNotChecked")}
-            </p>
-          {/if}
-          {#if preview.error}
-            <p class="error small">{preview.error}</p>
-          {/if}
-          {#each preview.conflicts as c}
-            <p class="small mono" class:notice={c.unresolved}>
-              {c.atom} — {c.addons.join(", ")} → {c.winner === MERGE_CORE ? $_("app.merge.winnerCore") : c.winner} ({$_(`app.merge.resolvedBy.${c.resolvedBy}`, { default: c.resolvedBy })})
-            </p>
-          {/each}
-          <button class="link" onclick={() => (showMerged = !showMerged)}>
-            {showMerged ? $_("app.merge.patchEditor.hideMerged") : $_("app.merge.patchEditor.showMerged")}
-          </button>
-          {#if showMerged}
-            <textarea class="code" rows="14" readonly value={preview.merged}></textarea>
-            {#if preview.mergedTruncated}
-              <p class="muted small">{$_("app.merge.patchEditor.mergedTruncated")}</p>
-            {/if}
-          {/if}
-        {:else if preview.state === "failed"}
-          <p class="error small">{$_("app.merge.patchEditor.previewStates.failed", { values: { error: preview.error } })}</p>
-        {:else if preview.state === "notMerged"}
-          <p class="notice small">
-            {$_(`app.merge.patchEditor.previewStates.notMerged.${preview.reason === "patchFile" ? "patchFile" : "fileRule"}`, {
-              values: { winner: preview.error === MERGE_CORE ? $_("app.merge.winnerCore") : preview.error },
-            })}
-          </p>
-        {:else}
-          <p class="notice small">{$_(`app.merge.patchEditor.previewStates.${preview.state}`, { values: { error: preview.error }, default: preview.state })}</p>
-        {/if}
-      </div>
-    {/if}
-
-    {#if saved}
-      <p class="ok small">{$_("app.merge.patchEditor.saved", { values: { id: editor.id } })}</p>
-      {#each warnings as w}
-        <p class="notice small">{$_(w.id, { values: { addon: w.addon, detail: w.detail }, default: w.id })} {w.detail}</p>
-      {/each}
-    {/if}
-  {/if}
-
-  {#snippet footer()}
-    <Button size="slim" isDisabled={!editor || busy || loading || !fragment.trim()} onclick={runPreview}>{$_("app.merge.patchEditor.preview")}</Button>
-    <Button size="slim" isDisabled={!canSave} onclick={save}>{$_("app.merge.patchEditor.save")}</Button>
-    <Button size="slim" isDisabled={busy} onclick={close}>{$_("app.merge.patchEditor.close")}</Button>
-  {/snippet}
-</Modal>
+  <div class="bar">
+    <div class="status">
+      {#if saved && editor}
+        <span class="ok">{$_("app.merge.patchEditor.saved", { values: { id: editor.id } })}</span>
+        {#each warnings as w}
+          <span class="warn">{$_(w.id, { values: { addon: w.addon, detail: w.detail }, default: w.id })} {w.detail}</span>
+        {/each}
+      {:else}
+        <span class="dim">{$_("ui.service.mg.patchSaveHint")}</span>
+      {/if}
+    </div>
+    <UiButton size="sm" variant="ghost" disabled={busy} onclick={close}>{$_("app.merge.patchEditor.close")}</UiButton>
+    <UiButton size="sm" icon={Eye} disabled={!editor || busy || loading || !fragment.trim()} onclick={runPreview}>{$_("app.merge.patchEditor.preview")}</UiButton>
+    <UiButton size="sm" variant="primary" icon={Save} loading={busy && !!editor} disabled={!canSave} onclick={save}>{$_("app.merge.patchEditor.save")}</UiButton>
+  </div>
+</div>
 
 <style>
-  .title,
-  p,
-  span,
-  h4,
-  label {
-    color: white;
+  .pe {
+    height: 100%;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 18px 24px 12px;
+  }
+  .head,
+  .scroll,
+  .bar {
+    width: 100%;
+    max-width: 1440px;
+  }
+  .back {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    background: none;
+    border: none;
+    padding: 0;
+    font: inherit;
+    font-size: var(--fs-sm);
+    color: var(--c-text-2);
+    cursor: pointer;
+    margin-bottom: 6px;
+  }
+  .back:hover:not(:disabled) {
+    color: var(--c-amber-hi);
+  }
+  .over {
+    font-size: var(--fs-xs);
+    letter-spacing: 0.22em;
+    text-transform: uppercase;
+    color: var(--c-text-3);
+  }
+  h1 {
+    margin: 0;
+    font-family: var(--f-head);
+    font-weight: 600;
+    font-size: var(--fs-2xl);
+    line-height: 1.15;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+    color: var(--c-text);
+    overflow-wrap: anywhere;
+  }
+  .sub {
+    color: var(--c-text-2);
+  }
+  .scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding-right: 6px;
+  }
+  .col {
+    max-width: 1100px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding-bottom: 8px;
   }
   p {
-    margin: 0 0 8px 0;
-    text-align: left;
-    word-break: break-word;
+    margin: 4px 0;
+    font-size: var(--fs-sm);
+    color: var(--c-text-2);
+    overflow-wrap: anywhere;
   }
-  h4 {
-    margin: 12px 0 6px 0;
-    text-align: left;
+  .line {
+    color: var(--c-text);
+    font-size: var(--fs-md);
   }
-  .small {
-    font-size: 0.9em;
+  .dim {
+    color: var(--c-text-3);
   }
-  .muted {
-    opacity: 0.7;
+  .warn {
+    color: var(--c-yellow);
   }
-  .notice {
-    color: #f5c858;
-  }
-  .error {
-    color: #f55858;
+  .err {
+    color: var(--c-red-hi);
   }
   .ok {
-    color: #7bd88f;
+    color: var(--c-green);
   }
   .mono {
-    font-family: monospace;
+    font-family: var(--f-mono);
+    font-size: var(--fs-sm);
+  }
+  .small {
+    font-size: var(--fs-sm);
   }
   .name-row {
-    -webkit-app-region: no-drag;
     display: flex;
     align-items: center;
-    gap: 10px;
-    margin: 6px 0;
+    gap: 12px;
+    margin: 10px 0 4px;
   }
-  .input {
+  .name-row input {
     flex: 1;
-    padding: 0.3rem 0.5rem;
-    font-size: 0.95rem;
-    border: 1px solid #ccc;
-    border-radius: 4px;
-    background-color: rgba(255, 255, 255, 0.85);
-    color: black;
+    min-width: 0;
+  }
+  .lbl {
+    color: var(--c-text-2);
+    white-space: nowrap;
   }
   .variants {
     display: grid;
     gap: 8px;
+    margin-top: 6px;
   }
   .variant {
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 6px;
   }
   .variant-head {
     display: flex;
@@ -415,40 +496,55 @@
     gap: 6px;
   }
   .code {
-    -webkit-app-region: no-drag;
     width: 100%;
     box-sizing: border-box;
-    font-family: monospace;
-    font-size: 0.85em;
+    font-family: var(--f-mono);
+    font-size: var(--fs-sm);
     tab-size: 2;
     white-space: pre;
     overflow: auto;
     resize: vertical;
-    border: 1px solid #888;
-    border-radius: 4px;
-    background-color: rgba(0, 0, 0, 0.45);
-    color: white;
+    padding: 8px;
+    border: 1px solid var(--c-line-2);
+    background: #0d0f10;
+    color: var(--c-text);
+    outline: none;
+  }
+  .code:focus {
+    border-color: var(--c-amber);
   }
   .fragment {
-    background-color: rgba(0, 0, 0, 0.6);
+    margin-top: 6px;
+    background: #0a0b0c;
   }
   .preview {
-    margin-top: 10px;
-    padding: 8px 10px;
-    border-left: 3px solid rgba(123, 216, 143, 0.8);
-    background-color: rgba(0, 0, 0, 0.2);
+    padding: 4px 0 4px 10px;
+    border-left: 2px solid var(--c-green);
   }
   .preview-old {
-    border-left-color: rgba(120, 120, 120, 0.7);
+    border-left-color: var(--c-line-2);
   }
-  .link {
-    -webkit-app-region: no-drag;
-    background: none;
-    border: none;
-    padding: 0;
-    margin: 4px 0;
-    color: rgba(150, 170, 255, 1);
-    cursor: pointer;
-    font-size: 0.9em;
+  .skel {
+    height: 140px;
+    border: 1px solid var(--c-line);
+    background: linear-gradient(90deg, var(--c-panel) 0%, var(--c-panel-2) 50%, var(--c-panel) 100%);
+  }
+  .bar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 44px;
+    padding: 6px 12px;
+    background: var(--c-panel);
+    border: 1px solid var(--c-line);
+    flex: none;
+  }
+  .status {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-size: var(--fs-sm);
   }
 </style>

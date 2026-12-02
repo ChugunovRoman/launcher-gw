@@ -20,24 +20,15 @@
 
 <style>
   .opt {
-    display: grid;
-    grid-template-columns: 14vw 1fr;
-    margin-bottom: 14px;
-  }
-  .check {
-    grid-template-columns: 3vw 1fr;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 10px;
   }
   .opt > span {
-    justify-self: end;
-    padding-right: 14px;
-    align-self: center;
-    color: #fff;
+    color: var(--c-text-2);
+    font-size: var(--fs-md);
   }
-  .opt > div {
-    justify-self: start;
-    align-self: center;
-  }
-
   .checkbox-label {
     -webkit-app-region: no-drag;
     display: flex;
@@ -47,47 +38,43 @@
   .checkbox-label:hover {
     cursor: pointer;
   }
-
-  /* Скрыть стандартный чекбокс */
   .checkbox-label input[type="checkbox"] {
     -webkit-app-region: no-drag;
     appearance: none;
-    width: 20px;
-    height: 20px;
-    border: 2px solid white;
-    border-radius: 50%;
-    background: rgba(30, 30, 30, 0.8);
+    width: 16px;
+    height: 16px;
+    margin: 0;
+    border: 1px solid var(--c-line-2);
+    background: #0f1112;
     outline: none;
     cursor: pointer;
     position: relative;
-    transition: background 0.2s ease;
+    transition: background var(--t-fast), border-color var(--t-fast);
   }
-
-  /* Синий кружок внутри */
   .checkbox-label input[type="checkbox"]::after {
     content: "";
     position: absolute;
-    top: 50%;
-    left: 50%;
-    width: 10px;
-    height: 10px;
-    border-radius: 50%;
-    background: #007acc; /* Синий цвет */
+    left: 4px;
+    top: 1px;
+    width: 5px;
+    height: 9px;
+    border: solid var(--c-text-inv);
+    border-width: 0 2px 2px 0;
+    transform: rotate(45deg);
     opacity: 0;
-    transform: translate(-50%, -50%) scale(0.8);
-    transition:
-      opacity 0.25s ease,
-      transform 0.25s ease;
   }
-
-  /* Показываем кружок, когда чекбокс checked */
+  .checkbox-label input[type="checkbox"]:checked {
+    background: var(--c-amber);
+    border-color: var(--c-amber);
+  }
   .checkbox-label input[type="checkbox"]:checked::after {
     opacity: 1;
-    transform: translate(-50%, -50%) scale(1);
   }
-
-  /* Опционально: hover-эффект */
   .checkbox-label input[type="checkbox"]:hover {
-    background: rgba(40, 40, 40, 0.7);
+    border-color: var(--c-text-3);
+  }
+  .checkbox-label input[type="checkbox"]:disabled {
+    opacity: 0.45;
+    cursor: default;
   }
 </style>

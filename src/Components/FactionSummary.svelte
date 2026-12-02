@@ -2,27 +2,38 @@
   import { _ } from "svelte-i18n";
   import { factionWarningKey, factionMessageDetail } from "../lib/factionSettings";
 
-  let { manifest, warnings = [] } = $props<{ manifest: FactionBundleManifest; warnings?: string[] }>();
+  // Summary of a faction editor bundle as a key / value list (profile card, apply confirmation).
+  let {
+    manifest,
+    warnings = [],
+    meta = true,
+  }: { manifest: FactionBundleManifest; warnings?: string[]; meta?: boolean } = $props();
+
+  const yes = () => $_("ui.service.page.yes");
+  const no = () => $_("ui.service.page.no");
+  let s = $derived(manifest.summary);
 </script>
 
-<div class="summary">
-  {#if manifest.author}
-    <span>{$_("app.factionSettings.author")}: {manifest.author}</span>
+<dl class="summary">
+  {#if meta && manifest.author}
+    <div><dt>{$_("app.factionSettings.author")}</dt><dd>{manifest.author}</dd></div>
   {/if}
-  {#if manifest.created_at}
-    <span>{$_("app.factionSettings.createdAt")}: {new Date(manifest.created_at).toLocaleString()}</span>
+  {#if meta && manifest.created_at}
+    <div><dt>{$_("app.factionSettings.createdAt")}</dt><dd>{new Date(manifest.created_at).toLocaleString()}</dd></div>
   {/if}
-  <span>{$_("app.factionSettings.summary.factions")}: {manifest.summary.factions_created}/{manifest.summary.factions_total}</span>
-  {#if manifest.summary.custom_armament.length}
-    <span>{$_("app.factionSettings.summary.armament")}: {manifest.summary.custom_armament.join(", ")}</span>
-  {/if}
-  {#if manifest.summary.custom_squad_sizes.length}
-    <span>{$_("app.factionSettings.summary.squadSizes")}: {manifest.summary.custom_squad_sizes.join(", ")}</span>
-  {/if}
-  {#if manifest.summary.has_relations}<span>{$_("app.factionSettings.summary.relations")}</span>{/if}
-  {#if manifest.summary.has_population}<span>{$_("app.factionSettings.summary.population")}</span>{/if}
-  {#if manifest.summary.has_point_types}<span>{$_("app.factionSettings.summary.pointTypes")}</span>{/if}
-</div>
+  <div><dt>{$_("app.factionSettings.summary.factions")}</dt><dd class="v">{s.factions_created}/{s.factions_total}</dd></div>
+  <div>
+    <dt>{$_("app.factionSettings.summary.armament")}</dt>
+    <dd class:v={s.custom_armament.length > 0}>{s.custom_armament.length ? s.custom_armament.join(", ") : no()}</dd>
+  </div>
+  <div>
+    <dt>{$_("app.factionSettings.summary.squadSizes")}</dt>
+    <dd class:v={s.custom_squad_sizes.length > 0}>{s.custom_squad_sizes.length ? s.custom_squad_sizes.join(", ") : no()}</dd>
+  </div>
+  <div><dt>{$_("app.factionSettings.summary.relations")}</dt><dd class:v={s.has_relations}>{s.has_relations ? yes() : no()}</dd></div>
+  <div><dt>{$_("app.factionSettings.summary.population")}</dt><dd class:v={s.has_population}>{s.has_population ? yes() : no()}</dd></div>
+  <div><dt>{$_("app.factionSettings.summary.pointTypes")}</dt><dd class:v={s.has_point_types}>{s.has_point_types ? yes() : no()}</dd></div>
+</dl>
 
 {#if warnings.length}
   <ul class="warnings">
@@ -39,16 +50,36 @@
   .summary {
     display: flex;
     flex-direction: column;
-    gap: 4px;
-    font-size: 0.9em;
-    opacity: 0.85;
     margin: 10px 0;
-    color: white;
+    font-size: var(--fs-md);
+  }
+  .summary > div {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 4px 0;
+    border-bottom: 1px solid var(--c-line-soft);
+  }
+  .summary > div:last-child {
+    border-bottom: none;
+  }
+  dt {
+    color: var(--c-text-2);
+  }
+  dd {
+    margin: 0;
+    color: var(--c-text-3);
+    text-align: right;
+    overflow-wrap: anywhere;
+  }
+  dd.v {
+    color: var(--c-text);
+    font-weight: 600;
   }
   .warnings {
     margin: 0 0 10px 0;
     padding-left: 20px;
-    color: #f5c542;
-    font-size: 0.9em;
+    color: var(--c-yellow);
+    font-size: var(--fs-sm);
   }
 </style>

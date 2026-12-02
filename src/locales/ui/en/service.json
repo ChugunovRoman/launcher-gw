@@ -1,0 +1,161 @@
+{
+  "ui": {
+    "service": {
+      "over": {
+        "game": "Game setup · {version}",
+        "setup": "Game setup",
+        "launcher": "Launcher"
+      },
+      "page": {
+        "search": "Find a setting…",
+        "onlyChanged": "Changed only",
+        "noMatch": "Nothing found",
+        "was": "was: {value}",
+        "version": "Game version",
+        "refresh": "Refresh",
+        "on": "on",
+        "off": "off",
+        "yes": "yes",
+        "no": "no",
+        "changed": "Changed",
+        "changes": "Changes · {count}",
+        "resetSection": "Reset section"
+      },
+      "save": {
+        "unsaved": "Unsaved: {count}",
+        "clean": "All changes are saved",
+        "revert": "Discard changes",
+        "savedAt": "Saved · {time}"
+      },
+      "rp": {
+        "subtitle": "Written to user.ltx and alife.ltx of the version chosen in the dock",
+        "search": "Find a setting or key…",
+        "preset": "Preset",
+        "noPresets": "Presets arrive once the index is loaded",
+        "resetAlife": "Reset A-Life to preset",
+        "resetAlifeHint": "Set the A-Life sliders back to the values of the selected preset",
+        "asideHint": "Changes go to user.ltx and alife.ltx after “Save”.",
+        "argsHint": "space-separated keys; flags from “Loading” and “Debug” are added automatically",
+        "checksHint": "Makes loading slower",
+        "s": {
+          "args": "Launch arguments",
+          "screen": "Screen and renderer",
+          "lang": "Language and UI",
+          "camera": "Camera and scopes",
+          "loading": "Loading",
+          "debug": "Debug",
+          "cheats": "Cheats",
+          "alife": "A-Life"
+        },
+        "f": {
+          "args": "Extra arguments",
+          "resolution": "Screen resolution",
+          "renderer": "Renderer",
+          "fpsLimit": "FPS limit",
+          "lang": "Game language",
+          "fontLegacy": "Old X-Ray fonts",
+          "scope": "Scope type",
+          "noStaging": "Load textures straight to video memory",
+          "noPrefetch": "Disable caching",
+          "dbg": "Spawner",
+          "uidbg": "UI debug",
+          "checks": "Checks on game start",
+          "dbgsspwn": "debug_start_spawn",
+          "showFps": "Show FPS",
+          "showIds": "Show free IDs",
+          "godMode": "God mode",
+          "unlimitedAmmo": "Unlimited ammo",
+          "preset": "Preset"
+        }
+      },
+      "st": {
+        "subtitle": "Changes are saved immediately",
+        "servers": "Download server",
+        "paths": "Default folders",
+        "client": "Client",
+        "installHint": "New game versions are installed here",
+        "downloadHint": "Version archives are downloaded here",
+        "uuidHint": "Give it to the developers if they ask",
+        "allDown": "No connection to the download servers",
+        "launcher": "Launcher",
+        "version": "Version",
+        "langHint": "The interface language is switched in the window title bar.",
+        "saveTitle": "Saved automatically",
+        "saveText": "the server and folders are written to the launcher config right after you pick them"
+      },
+      "kb": {
+        "subtitle": "Control profiles for user.ltx of the selected version",
+        "search": "Find an action or key…",
+        "profile": "Profile",
+        "new": "New",
+        "create": "Create",
+        "cancel": "Cancel",
+        "basedOn": "based on “{name}”",
+        "import": "Import…",
+        "export": "Export…",
+        "toOther": "To another mod…",
+        "delete": "Delete",
+        "readOnly": "The default profile is read-only — create your own with “New”.",
+        "onlyConflicts": "Conflicts only ({count})",
+        "pressKey": "Press a key…",
+        "editHint": "Esc — cancel, Del — clear",
+        "alsoOn": "Also: {list}",
+        "nothing": "Nothing found",
+        "noConflicts": "No key conflicts",
+        "noProfile": "Control profiles are not loaded yet"
+      },
+      "fe": {
+        "subtitle": "Profiles of the in-game faction editor settings (.gwfe)",
+        "current": "Current settings",
+        "exportCurrent": "Export current…",
+        "importAndApply": "Import and apply…",
+        "importToList": "Import to list…",
+        "saved": "Saved profiles",
+        "profile": "Profile",
+        "noProfilesTitle": "No profiles",
+        "applyNote": "Applying replaces the current editor settings. A backup is saved first.",
+        "patchHint": "Settings shipped in patches are applied from the patch on the version page.",
+        "saveTitle": "Actions run immediately",
+        "saveText": "“Apply”, “Import and apply” and “Reset” ask for confirmation first"
+      },
+      "sl": {
+        "subtitle": "Appearance variants from the game and addons",
+        "game": "Game slots",
+        "addons": "Addon slots",
+        "notes": "Notes",
+        "colSlot": "Slot",
+        "colChoice": "Variant",
+        "colNote": "Notes",
+        "noGameSlots": "The game has no slots with variants",
+        "noAddonSlots": "Addons declare no slots of their own",
+        "saveTitle": "The choice is saved immediately",
+        "saveText": "to {path}, takes effect on the next game start"
+      },
+      "mg": {
+        "subtitle": "Report of the addon file merge of the last game start",
+        "report": "Report",
+        "files": "File conflicts",
+        "dltx": "DLTX / XMLOverride",
+        "dltxHint": "edits of the same places, for information only",
+        "rules": "Did not fire",
+        "noFileConflicts": "No files are given by several addons",
+        "noDltx": "No overlapping DLTX / XMLOverride edits",
+        "noPairs": "No priority rules",
+        "noData": "No merge data",
+        "toRunParams": "To launch parameters →",
+        "saveTitle": "Rules are written immediately",
+        "saveText": "to {path}, take effect on the next game start",
+        "backToReport": "Back to the report",
+        "patchInfo": "Patch",
+        "patchSaveHint": "Saving puts the patch into addons\\patch_… and enables it in addons.ltx",
+        "kpi": {
+          "files": "files",
+          "merged": "merged",
+          "fallback": "fallbacks",
+          "unresolved": "unresolved",
+          "stale": "stale patches"
+        }
+      }
+    }
+  }
+}

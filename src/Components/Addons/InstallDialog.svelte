@@ -7,8 +7,7 @@
   import { _ } from "svelte-i18n";
   import { untrack } from "svelte";
   import Modal from "../../Dialogs/Base.svelte";
-  import Button from "../Button.svelte";
-  import Progress from "../Progress.svelte";
+  import { UiButton, ProgressBar } from "../../ui";
   import CompatTag from "./CompatTag.svelte";
   import {
     addonsError,
@@ -263,85 +262,107 @@
           {$_("app.addons.plan.starting")}
         {/if}
       </p>
-      <Progress progress={percent} />
+      <ProgressBar value={percent} />
     {/if}
   </div>
 
   {#snippet footer()}
     {#if phase === "plan" && runnable.length > 0}
-      <Button size="slim" onclick={run}>{confirmLabel(request?.kind)}</Button>
+      <UiButton size="sm" variant="primary" onclick={run}>{confirmLabel(request?.kind)}</UiButton>
     {/if}
-    <Button size="slim" isDisabled={phase === "running"} onclick={close}>
+    <UiButton size="sm" disabled={phase === "running"} onclick={close}>
       {phase === "done" ? $_("app.dlg.ok") : $_("app.addons.cancel")}
-    </Button>
+    </UiButton>
   {/snippet}
 </Modal>
 
 <style>
-  .title,
+  .title {
+    font-family: var(--f-head);
+    font-weight: 500;
+    font-size: var(--fs-lg);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--c-text);
+  }
   p,
   span,
   div,
   b {
-    color: white;
+    color: var(--c-text);
+  }
+  p {
+    margin: 0 0 8px 0;
+    text-align: left;
+    word-break: break-word;
+  }
+  .tag {
+    display: inline-flex;
+    align-items: center;
+    height: 20px;
+    padding: 0 7px;
+    font-size: var(--fs-xs);
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    white-space: nowrap;
+    border: 1px solid var(--c-line-2);
+    color: var(--c-text-2);
+    background: rgba(0, 0, 0, 0.35);
+  }
+  .tag-warn {
+    border-color: var(--c-amber-line);
+    color: var(--c-amber-hi);
+    background: var(--c-amber-bg);
+  }
+  .tag-bad {
+    border-color: var(--c-red-line);
+    color: var(--c-red-hi);
+    background: var(--c-red-bg);
+  }
+  .mono {
+    font-family: var(--f-mono);
+    font-size: var(--fs-sm);
+    word-break: break-all;
+  }
+  .small {
+    font-size: var(--fs-sm);
+  }
+  .muted {
+    color: var(--c-text-2);
+  }
+  .notice {
+    color: var(--c-amber-hi);
+  }
+  .error {
+    color: var(--c-red-hi);
+  }
+  .ok {
+    color: var(--c-green);
   }
   .body {
     text-align: left;
     max-height: 60vh;
     overflow-y: auto;
-  }
-  p {
-    margin: 0 0 8px 0;
-    word-break: break-word;
+    padding-right: 6px;
   }
   .step {
-    padding: 6px 10px;
+    padding: 8px 12px;
     margin-bottom: 8px;
-    border-left: 3px solid rgba(61, 93, 236, 0.8);
-    background-color: rgba(0, 0, 0, 0.2);
+    border-left: 2px solid var(--c-amber);
+    background: var(--c-panel-2);
   }
   .head {
     display: flex;
     flex-wrap: wrap;
-    align-items: baseline;
+    align-items: center;
     gap: 8px;
   }
   .action {
-    opacity: 0.85;
-  }
-  .tag {
-    font-size: 0.8em;
-    padding: 1px 8px;
-    border-radius: 10px;
-    background-color: rgba(61, 93, 236, 0.6);
-  }
-  .tag-warn {
-    background-color: rgba(200, 150, 40, 0.7);
-  }
-  .tag-bad {
-    background-color: rgba(200, 70, 70, 0.75);
-  }
-  .mono {
-    font-family: monospace;
-    font-size: 0.9em;
-  }
-  .small {
-    font-size: 0.88em;
-  }
-  .muted {
-    opacity: 0.7;
-  }
-  .notice {
-    color: #f5c858;
-  }
-  .error {
-    color: #f55858;
-  }
-  .ok {
-    color: #7fd18b;
+    color: var(--c-text-2);
   }
   .total {
-    font-weight: bold;
+    font-weight: 600;
     margin-top: 10px;
   }
 </style>

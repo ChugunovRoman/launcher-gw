@@ -3,12 +3,11 @@
   import { onMount } from "svelte";
   import { get } from "svelte/store";
   import { open, save } from "@tauri-apps/plugin-dialog";
-  import { Upload, Download, Save, RotateCcw, Pencil, Trash2 } from "lucide-svelte";
+  import { Upload, Download, Save, RotateCcw, Pencil, Trash2, FileInput, Check } from "lucide-svelte";
 
-  import Scroll from "../Components/Scroll.svelte";
-  import Bg from "../Components/Bg.svelte";
-  import Button from "../Components/Button.svelte";
   import FactionSummary from "../Components/FactionSummary.svelte";
+  import { UiButton, EmptyState } from "../ui";
+  import { SettingsPage, Section, ProfileBar, Callout, VersionContext, type BarAction } from "../ui/settings";
 
   import { localVersions, appConfig } from "../store/main";
   import { selectedVersion as launchVersion } from "../store/upload";
@@ -217,188 +216,231 @@
     $showDlgFactionDelete = true;
   }
 
+  let noVersion = $derived(versionOptions.length === 0);
+  let barActions = $derived<BarAction[]>([
+    { id: "saveAs", label: $_("app.factionSettings.saveCurrentAs"), icon: Save, onclick: openSaveAsDialog, disabled: noVersion },
+    { id: "exportCurrent", label: $_("ui.service.fe.exportCurrent"), icon: Download, onclick: openExportCurrentDialog, disabled: noVersion },
+    { id: "importApply", label: $_("ui.service.fe.importAndApply"), icon: Upload, onclick: handleImportFile, disabled: noVersion },
+    { id: "reset", label: $_("app.factionSettings.resetDefault"), icon: RotateCcw, onclick: handleResetDefault, danger: true, disabled: noVersion },
+  ]);
+
+  const shortDate = (iso: string | undefined | null) => (iso ? new Date(iso).toLocaleDateString() : "—");
 </script>
 
-<div class="faction_view">
-  <h2>{$_("app.factionSettings.title")}</h2>
+<SettingsPage
+  over={$_("ui.service.over.setup")}
+  title={$_("ui.nav.factionSettings")}
+  subtitle={$_("ui.service.fe.subtitle")}
+  saveMode="immediate"
+  colWidth={1180}
+  saveTitle={$_("ui.service.fe.saveTitle")}
+  saveText={$_("ui.service.fe.saveText")}>
+  {#snippet actions()}
+    <VersionContext value={$factionVersionName} options={versionOptions} busy={$factionBusy} onchange={handleVersionChange} />
+  {/snippet}
 
-  <div class="version-row">
-    <span class="version-label">{$_("app.factionSettings.version")}</span>
-    <select
-      class="version-select"
-      disabled={$factionBusy || versionOptions.length === 0}
-      value={$factionVersionName}
-      onchange={(e) => handleVersionChange((e.currentTarget as HTMLSelectElement).value)}>
-      {#each versionOptions as name}
-        <option value={name}>{name}</option>
-      {/each}
-    </select>
-  </div>
+  {#snippet bar()}
+    <ProfileBar caption={$_("ui.service.fe.current")} actions={barActions} busy={$factionBusy} />
+  {/snippet}
 
-  {#if versionOptions.length === 0}
-    <p class="error">{$_("app.factionSettings.errors.FE_ERR_NO_VERSION")}</p>
+  {#if noVersion}
+    <Callout tone="error" text={$_("app.factionSettings.errors.FE_ERR_NO_VERSION")} />
   {/if}
-
-  <div class="toolbar">
-    <Button size="slim" isDisabled={$factionBusy} onclick={openSaveAsDialog}>
-      <Save size={16} style="vertical-align: -3px; margin-right: 6px;" />{$_("app.factionSettings.saveCurrentAs")}
-    </Button>
-    <Button size="slim" isDisabled={$factionBusy} onclick={handleImportFile}>
-      <Upload size={16} style="vertical-align: -3px; margin-right: 6px;" />{$_("app.factionSettings.importAndApply")}
-    </Button>
-    <Button size="slim" isDisabled={$factionBusy} onclick={handleImportProfile}>{$_("app.factionSettings.importToList")}</Button>
-    <Button size="slim" isDisabled={$factionBusy} onclick={openExportCurrentDialog}>
-      <Download size={16} style="vertical-align: -3px; margin-right: 6px;" />{$_("app.factionSettings.exportCurrent")}
-    </Button>
-    <Button size="slim" isRed isDisabled={$factionBusy} onclick={handleResetDefault}>
-      <RotateCcw size={16} style="vertical-align: -3px; margin-right: 6px;" />{$_("app.factionSettings.resetDefault")}
-    </Button>
-  </div>
-
   {#if $factionOpError}
-    <p class="error">{$factionOpError}</p>
+    <Callout tone="error" text={$factionOpError} onclose={() => ($factionOpError = "")} />
   {/if}
 
-  <div class="layout">
-    <Scroll value={320} style="flex: 1;">
+  <div class="cols">
+    <Section id="profiles" title={$_("ui.service.fe.saved")} count={$factionProfiles.length} filterable={false} flush>
+      {#snippet actions()}
+        <UiButton size="sm" icon={FileInput} disabled={$factionBusy} onclick={handleImportProfile}>{$_("ui.service.fe.importToList")}</UiButton>
+      {/snippet}
       {#if $factionProfiles.length === 0}
-        <p class="muted">{$_("app.factionSettings.noProfiles")}</p>
-      {/if}
-      {#each $factionProfiles as item (item.id)}
-        <Bg style={$factionSelectedId === item.id ? "outline: 2px solid rgba(61,93,236,0.9); cursor: pointer;" : "cursor: pointer;"}>
-          <div
-            role="button"
-            tabindex="0"
-            onclick={() => selectProfile(item.id)}
-            onkeydown={(e) => (e.key === "Enter" || e.key === " ") && selectProfile(item.id)}>
-            <div class="profile-name">{item.manifest.name}</div>
-            {#if item.manifest.author}
-              <div class="profile-meta">{item.manifest.author}</div>
-            {/if}
-            {#if item.manifest.created_at}
-              <div class="profile-meta">{new Date(item.manifest.created_at).toLocaleString()}</div>
-            {/if}
-          </div>
-        </Bg>
-      {/each}
-    </Scroll>
-
-    <div class="details">
-      {#if selected}
-        <Bg>
-          <div class="details-title">{selected.manifest.name}</div>
-          {#if selected.manifest.description}
-            <p>{selected.manifest.description}</p>
-          {/if}
-          <FactionSummary manifest={selected.manifest} />
-
-          <div class="actions">
-            <Button size="slim" isDisabled={$factionBusy} onclick={() => handleApplyProfile(selected!.id)}>{$_("app.factionSettings.apply")}</Button>
-            <Button size="slim" isDisabled={$factionBusy} onclick={() => handleExportProfile(selected!.id, selected!.manifest.name)}>
-              <Download size={14} style="vertical-align: -2px; margin-right: 4px;" />{$_("app.btn.export")}
-            </Button>
-            <Button
-              size="slim"
-              isDisabled={$factionBusy}
-              onclick={() => handleRenameProfile(selected!.id, selected!.manifest.name, selected!.manifest.description)}>
-              <Pencil size={14} style="vertical-align: -2px; margin-right: 4px;" />{$_("app.btn.rename")}
-            </Button>
-            <Button size="slim" isRed isDisabled={$factionBusy} onclick={() => handleDeleteProfile(selected!.id, selected!.manifest.name)}>
-              <Trash2 size={14} style="vertical-align: -2px; margin-right: 4px;" />{$_("app.factionSettings.delete")}
-            </Button>
-          </div>
-        </Bg>
+        <EmptyState title={$_("ui.service.fe.noProfilesTitle")} text={$_("app.factionSettings.noProfiles")}>
+          <UiButton size="sm" icon={Save} disabled={$factionBusy || noVersion} onclick={openSaveAsDialog}>{$_("app.factionSettings.saveCurrentAs")}</UiButton>
+          <UiButton size="sm" icon={FileInput} disabled={$factionBusy} onclick={handleImportProfile}>{$_("ui.service.fe.importToList")}</UiButton>
+        </EmptyState>
       {:else}
-        <p class="muted">{$_("app.factionSettings.selectProfile")}</p>
+        <div class="tbl" role="listbox">
+          <div class="th">
+            <span>{$_("app.factionSettings.name")}</span>
+            <span>{$_("app.factionSettings.author")}</span>
+            <span>{$_("app.factionSettings.createdAt")}</span>
+          </div>
+          {#each $factionProfiles as item (item.id)}
+            <button class="tr" class:sel={$factionSelectedId === item.id} role="option" aria-selected={$factionSelectedId === item.id} onclick={() => selectProfile(item.id)}>
+              <span class="nm">
+                <b>{item.manifest.name}</b>
+                {#if item.manifest.description}<small>{item.manifest.description}</small>{/if}
+              </span>
+              <span class="au">{item.manifest.author || "—"}</span>
+              <span class="dt">{shortDate(item.manifest.created_at)}</span>
+            </button>
+          {/each}
+        </div>
       {/if}
-    </div>
+      <p class="foot">{$_("ui.service.fe.patchHint")}</p>
+    </Section>
+
+    <Section id="profile" title={$_("ui.service.fe.profile")} filterable={false}>
+      {#if selected}
+        <div class="card">
+          <h2>{selected.manifest.name}</h2>
+          <p class="meta">
+            {$_("app.factionSettings.author")}: {selected.manifest.author || "—"}
+            {#if selected.manifest.created_at}· {$_("app.factionSettings.createdAt").toLowerCase()} {new Date(selected.manifest.created_at).toLocaleString()}{/if}
+          </p>
+          {#if selected.manifest.description}
+            <p class="desc">{selected.manifest.description}</p>
+          {/if}
+          <FactionSummary manifest={selected.manifest} meta={false} />
+          <p class="note">{$_("ui.service.fe.applyNote")}</p>
+          <div class="acts">
+            <UiButton size="sm" variant="primary" icon={Check} loading={$factionBusy} onclick={() => handleApplyProfile(selected!.id)}>{$_("app.factionSettings.apply")}</UiButton>
+            <UiButton size="sm" icon={Download} disabled={$factionBusy} onclick={() => handleExportProfile(selected!.id, selected!.manifest.name)}>{$_("app.btn.export")}</UiButton>
+            <UiButton
+              size="sm"
+              icon={Pencil}
+              disabled={$factionBusy}
+              onclick={() => handleRenameProfile(selected!.id, selected!.manifest.name, selected!.manifest.description)}>{$_("app.factionSettings.editMeta")}</UiButton>
+            <span class="sp"></span>
+            <UiButton size="sm" variant="outline-danger" icon={Trash2} disabled={$factionBusy} onclick={() => handleDeleteProfile(selected!.id, selected!.manifest.name)}
+              >{$_("app.factionSettings.delete")}</UiButton>
+          </div>
+        </div>
+      {:else}
+        <p class="empty">{$_("app.factionSettings.selectProfile")}</p>
+      {/if}
+    </Section>
   </div>
-</div>
+</SettingsPage>
 
 <style>
-  .faction_view {
-    padding: 1.5rem;
-    font-family: system-ui, sans-serif;
+  .cols {
+    display: grid;
+    grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+    gap: 12px;
+    align-items: start;
   }
-
-  h2,
-  p,
-  div {
-    color: white;
+  @container (max-width: 900px) {
+    .cols {
+      grid-template-columns: minmax(0, 1fr);
+    }
   }
-
-  h2 {
-    margin: 0 0 1.5rem 0;
-  }
-
-  .version-row {
+  .tbl {
     display: flex;
+    flex-direction: column;
+  }
+  .th,
+  .tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 120px 96px;
+    gap: 10px;
     align-items: center;
-    gap: 10px;
-    margin-bottom: 1rem;
+    padding: 6px 12px;
   }
-  .version-label {
-    opacity: 0.85;
+  .th {
+    font-family: var(--f-head);
+    font-size: var(--fs-xs);
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--c-text-3);
+    border-bottom: 1px solid var(--c-line);
   }
-  .version-select {
-    -webkit-app-region: no-drag;
-    padding: 0.4rem 0.6rem;
-    font-size: 1rem;
-    border: 1px solid #ccc;
-    border-radius: 4px;
-    background-color: rgba(255, 255, 255, 0.8);
-    min-width: 240px;
+  .tr {
+    position: relative;
+    min-height: 46px;
+    background: none;
+    border: none;
+    border-bottom: 1px solid var(--c-line-soft);
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
   }
-  .version-select:focus {
-    background-color: rgba(255, 255, 255, 1);
+  .tr:hover {
+    background: var(--c-hover);
   }
-  .version-select:disabled {
-    opacity: 0.6;
+  .tr.sel {
+    background: var(--c-active-row);
   }
-
-  .toolbar {
+  .tr.sel::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 3px;
+    background: var(--c-amber);
+  }
+  .nm {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .nm b {
+    font-weight: 600;
+    color: var(--c-text);
+    overflow-wrap: anywhere;
+  }
+  .nm small {
+    color: var(--c-text-3);
+    font-size: var(--fs-sm);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .au {
+    color: var(--c-text-2);
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .dt {
+    color: var(--c-text-3);
+    font-size: var(--fs-sm);
+  }
+  .foot {
+    margin: 0;
+    padding: 10px 12px;
+    font-size: var(--fs-sm);
+    color: var(--c-text-3);
+  }
+  .card h2 {
+    margin: 6px 0 4px;
+    font-family: var(--f-head);
+    font-weight: 600;
+    font-size: var(--fs-xl);
+    letter-spacing: 0.02em;
+    color: var(--c-text);
+    overflow-wrap: anywhere;
+  }
+  .meta {
+    margin: 0 0 8px;
+    color: var(--c-text-3);
+    font-size: var(--fs-sm);
+  }
+  .desc {
+    margin: 0;
+    color: var(--c-text-2);
+  }
+  .note {
+    margin: 4px 0 12px;
+    color: var(--c-text-3);
+    font-size: var(--fs-sm);
+  }
+  .acts {
     display: flex;
     flex-wrap: wrap;
-    gap: 10px;
-    margin-bottom: 1rem;
+    gap: 8px;
+    padding-bottom: 6px;
   }
-
-  .error {
-    color: #f55858;
-    margin-bottom: 1rem;
+  .sp {
+    flex: 1;
   }
-
-  .muted {
-    opacity: 0.7;
-  }
-
-  .layout {
-    display: flex;
-    gap: 20px;
-  }
-
-  .details {
-    flex: 1.4;
-  }
-
-  .profile-name {
-    font-weight: bold;
-  }
-  .profile-meta {
-    font-size: 0.85em;
-    opacity: 0.7;
-  }
-
-  .details-title {
-    font-weight: bold;
-    font-size: 1.1em;
-    margin-bottom: 6px;
-  }
-
-  .actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 10px;
-    margin-top: 10px;
+  .empty {
+    color: var(--c-text-3);
+    padding: 24px 0;
+    text-align: center;
   }
 </style>

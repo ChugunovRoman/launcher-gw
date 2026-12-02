@@ -7,8 +7,7 @@
   import { _ } from "svelte-i18n";
   import { untrack } from "svelte";
   import Modal from "../../Dialogs/Base.svelte";
-  import Button from "../Button.svelte";
-  import Progress from "../Progress.svelte";
+  import { UiButton, ProgressBar } from "../../ui";
   import CompatTag from "./CompatTag.svelte";
   import {
     addonsError,
@@ -206,7 +205,7 @@
         <div class="block">
           <p class="small">{$_("app.addons.local.inCatalog", { values: { version: plan.catalogVersion } })}</p>
           {#if phase === "plan"}
-            <Button size="slim" onclick={fromCatalog}>{$_("app.addons.local.installFromCatalog")}</Button>
+            <UiButton size="sm" onclick={fromCatalog}>{$_("app.addons.local.installFromCatalog")}</UiButton>
           {/if}
         </div>
       {/if}
@@ -222,7 +221,7 @@
               },
             })}
           </p>
-          <label class="check">
+          <label class="check ui-check">
             <input type="checkbox" bind:checked={confirmReplace} disabled={phase !== "plan"} />
             {$_("app.addons.local.confirmReplace")}
           </label>
@@ -239,7 +238,7 @@
           {$_("app.addons.plan.starting")}
         {/if}
       </p>
-      <Progress progress={percent} />
+      <ProgressBar value={percent} />
     {/if}
 
     {#if runError}
@@ -260,77 +259,85 @@
 
   {#snippet footer()}
     {#if phase === "plan" && plan}
-      <Button size="slim" isDisabled={!canRun} onclick={run}>
+      <UiButton size="sm" variant="primary" disabled={!canRun} onclick={run}>
         {plan.kind === "link" ? $_("app.addons.local.connect") : $_("app.addons.install")}
-      </Button>
+      </UiButton>
     {/if}
-    <Button size="slim" isDisabled={phase === "running"} onclick={close}>
+    <UiButton size="sm" disabled={phase === "running"} onclick={close}>
       {phase === "done" ? $_("app.dlg.ok") : $_("app.addons.cancel")}
-    </Button>
+    </UiButton>
   {/snippet}
 </Modal>
 
 <style>
-  .title,
+  .title {
+    font-family: var(--f-head);
+    font-weight: 500;
+    font-size: var(--fs-lg);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--c-text);
+  }
   p,
   span,
   div,
   label {
-    color: white;
+    color: var(--c-text);
+  }
+  p {
+    margin: 0 0 8px 0;
+    text-align: left;
+    word-break: break-word;
+  }
+  .mono {
+    font-family: var(--f-mono);
+    font-size: var(--fs-sm);
+    word-break: break-all;
+  }
+  .small {
+    font-size: var(--fs-sm);
+  }
+  .muted {
+    color: var(--c-text-2);
+  }
+  .notice {
+    color: var(--c-amber-hi);
+  }
+  .error {
+    color: var(--c-red-hi);
+  }
+  .ok {
+    color: var(--c-green);
   }
   .body {
     text-align: left;
     max-height: 60vh;
     overflow-y: auto;
-  }
-  p {
-    margin: 0 0 8px 0;
-    word-break: break-word;
+    padding-right: 6px;
   }
   .meta {
     display: grid;
     grid-template-columns: max-content 1fr;
     gap: 4px 14px;
-    font-size: 0.92em;
+    font-size: var(--fs-md);
     margin-bottom: 10px;
   }
   .key {
-    opacity: 0.7;
+    color: var(--c-text-3);
   }
   .block {
-    padding: 6px 10px;
+    padding: 8px 12px;
     margin-bottom: 8px;
-    border-left: 3px solid rgba(61, 93, 236, 0.8);
-    background-color: rgba(0, 0, 0, 0.2);
+    border-left: 2px solid var(--c-blue);
+    background: var(--c-panel-2);
   }
   .block-warn {
-    border-left-color: #f5c858;
+    border-left-color: var(--c-amber);
   }
   .check {
     display: flex;
     align-items: center;
     gap: 8px;
     cursor: pointer;
-    font-size: 0.92em;
-  }
-  .mono {
-    font-family: monospace;
-    font-size: 0.9em;
-    word-break: break-all;
-  }
-  .small {
-    font-size: 0.88em;
-  }
-  .muted {
-    opacity: 0.7;
-  }
-  .notice {
-    color: #f5c858;
-  }
-  .error {
-    color: #f55858;
-  }
-  .ok {
-    color: #7fd18b;
   }
 </style>

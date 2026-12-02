@@ -4,11 +4,10 @@
   import { _ } from "svelte-i18n";
   import { untrack } from "svelte";
   import { get } from "svelte/store";
-  import { RefreshCw } from "lucide-svelte";
+  import { RotateCcw, LayoutGrid } from "lucide-svelte";
 
-  import Scroll from "../Components/Scroll.svelte";
-  import Bg from "../Components/Bg.svelte";
-  import Button from "../Components/Button.svelte";
+  import { Badge, Toggle, UiButton, EmptyState } from "../ui";
+  import { SettingsPage, Section, Callout, VersionContext, type NavItem, type SaveStatus } from "../ui/settings";
 
   import { localVersions } from "../store/main";
   import { selectedVersion as launchVersion } from "../store/upload";
@@ -19,11 +18,15 @@
   let busy = $state(false);
   let opError = $state("");
   let showAll = $state(false);
-  let showWarnings = $state(false);
+  let warningsCollapsed = $state(true);
+  let lastSaved = $state<SaveStatus>(null);
 
   let versionOptions = $derived([...$localVersions.values()].map((v) => v.name).sort((a, b) => a.localeCompare(b)));
   let visibleSlots = $derived((slotsState?.slots ?? []).filter((s) => showAll || s.providers.length > 1));
   let hiddenCount = $derived((slotsState?.slots.length ?? 0) - visibleSlots.length);
+  // Front-end grouping by owner: slots of the game (core) and slots declared by addons.
+  let gameSlots = $derived(visibleSlots.filter((s) => s.owner === SLOT_CORE_PROVIDER));
+  let addonSlots = $derived(visibleSlots.filter((s) => s.owner !== SLOT_CORE_PROVIDER));
 
   // The version list arrives asynchronously: preselect the version chosen for launching, else the first one.
   $effect(() => {
@@ -64,6 +67,7 @@
     busy = true;
     try {
       slotsState = await setSlotChoice(slot.id, provider, versionName);
+      lastSaved = { tone: "ok", text: $_("ui.service.save.savedAt", { values: { time: new Date().toLocaleTimeString() } }) };
     } catch (e) {
       showError(e);
       // The select already shows the refused option: show what the file says again
@@ -85,249 +89,240 @@
     if (p.builtin) return p.name;
     return p.version ? `${p.name} (${p.id} ${p.version})` : `${p.name} (${p.id})`;
   }
+
+  let nav = $derived<NavItem[]>([
+    { id: "game", label: $_("ui.service.sl.game"), count: gameSlots.length, problem: gameSlots.some((s) => s.storedMissing) },
+    { id: "addons", label: $_("ui.service.sl.addons"), count: addonSlots.length, problem: addonSlots.some((s) => s.storedMissing) },
+    { id: "warnings", label: $_("ui.service.sl.notes"), count: slotsState?.warnings.length ?? 0, hidden: !slotsState?.warnings.length },
+  ]);
 </script>
 
-<div class="slots_view">
-  <h2>{$_("app.slots.title")}</h2>
+<SettingsPage
+  over={$_("ui.service.over.setup")}
+  title={$_("ui.nav.slots")}
+  subtitle={$_("ui.service.sl.subtitle")}
+  saveMode="auto"
+  nav={slotsState ? nav : []}
+  colWidth={980}
+  saveTitle={$_("ui.service.sl.saveTitle")}
+  saveText={slotsState ? $_("ui.service.sl.saveText", { values: { path: slotsState.addonsLtxPath } }) : undefined}
+  status={lastSaved}
+  loading={busy && !slotsState}>
+  {#snippet actions()}
+    <VersionContext value={versionName} options={versionOptions} {busy} onchange={(n) => (versionName = n)} onRefresh={() => load(versionName)} />
+  {/snippet}
 
-  <div class="version-row">
-    <span class="version-label">{$_("app.slots.version")}</span>
-    <select
-      class="version-select"
-      disabled={busy || versionOptions.length === 0}
-      value={versionName}
-      onchange={(e) => (versionName = (e.currentTarget as HTMLSelectElement).value)}>
-      {#each versionOptions as name}
-        <option value={name}>{name}</option>
-      {/each}
-    </select>
-    <Button size="slim" isDisabled={busy || !versionName} onclick={() => load(versionName)}>
-      <RefreshCw size={16} style="vertical-align: -3px; margin-right: 6px;" />{$_("app.slots.refresh")}
-    </Button>
-  </div>
+  {#snippet navFooter()}
+    <Toggle bind:checked={showAll} label={$_("app.slots.showAll")} />
+    {#if !showAll && hiddenCount > 0}
+      <span class="dim">{$_("app.slots.hiddenCount", { values: { count: hiddenCount } })}</span>
+    {/if}
+  {/snippet}
 
   {#if versionOptions.length === 0}
-    <p class="error">{$_("app.slots.errors.SLOTS_ERR_NO_VERSION")}</p>
+    <Callout tone="error" text={$_("app.slots.errors.SLOTS_ERR_NO_VERSION")} />
   {/if}
   {#if opError}
-    <p class="error">{opError}</p>
+    <Callout tone="error" text={opError} onclose={() => (opError = "")} />
   {/if}
 
   {#if slotsState}
-    <p class="muted">{$_("app.slots.hint", { values: { path: slotsState.addonsLtxPath } })}</p>
-    {#if slotsState.gameRunning}
-      <p class="notice">{$_("app.slots.gameRunning")}</p>
-    {/if}
     {#if slotsState.addonsLtxError}
-      <p class="error">{$_("app.slots.addonsLtxError", { values: { error: slotsState.addonsLtxError } })}</p>
-    {/if}
-    {#if !slotsState.catalogFound}
-      <p class="notice">{$_("app.slots.noCatalog")}</p>
+      <Callout tone="error" text={$_("app.slots.addonsLtxError", { values: { error: slotsState.addonsLtxError } })} />
     {/if}
     {#if slotsState.unknownChoices.length > 0}
-      <p class="notice">
-        {$_("app.slots.unknownChoices")}
-        {slotsState.unknownChoices.map((c) => `${c.slot} = ${c.provider}`).join(", ")}
-      </p>
+      <Callout tone="error" text={`${$_("app.slots.unknownChoices")} ${slotsState.unknownChoices.map((c) => `${c.slot} = ${c.provider}`).join(", ")}`} />
+    {/if}
+    {#if slotsState.gameRunning}
+      <Callout tone="info" text={$_("app.slots.gameRunning")} />
+    {/if}
+    {#if !slotsState.catalogFound}
+      <Callout tone="info" text={$_("app.slots.noCatalog")} />
     {/if}
 
-    <label class="toggle">
-      <input type="checkbox" bind:checked={showAll} />
-      {$_("app.slots.showAll")}
-      {#if !showAll && hiddenCount > 0}
-        <span class="muted">({$_("app.slots.hiddenCount", { values: { count: hiddenCount } })})</span>
+    <Section id="game" title={$_("ui.service.sl.game")} count={gameSlots.length} filterable={false} flush>
+      {#if gameSlots.length === 0}
+        <EmptyState icon={LayoutGrid} title={$_("ui.service.sl.noGameSlots")} text={visibleSlots.length === 0 ? $_("app.slots.empty") : undefined} />
+      {:else}
+        {@render table(gameSlots)}
       {/if}
-    </label>
+    </Section>
 
-    <Scroll value={380}>
-      {#if visibleSlots.length === 0}
-        <p class="muted">{$_("app.slots.empty")}</p>
+    <Section id="addons" title={$_("ui.service.sl.addons")} count={addonSlots.length} filterable={false} flush>
+      {#if addonSlots.length === 0}
+        <p class="none">{$_("ui.service.sl.noAddonSlots")}</p>
+      {:else}
+        {@render table(addonSlots)}
       {/if}
-      {#each visibleSlots as slot (slot.id)}
-        {@const current = selectedProvider(slot)}
-        <Bg>
-          <div class="slot-head">
-            <span class="slot-name">{slot.name}</span>
-            <span class="slot-id">{slot.id}</span>
+    </Section>
+
+    {#if slotsState.warnings.length > 0}
+      <Section
+        id="warnings"
+        title={$_("app.slots.warnings", { values: { count: slotsState.warnings.length } })}
+        collapsible
+        bind:collapsed={warningsCollapsed}
+        filterable={false}>
+        <ul class="warnings">
+          {#each slotsState.warnings as line}
+            <li>{line}</li>
+          {/each}
+        </ul>
+      </Section>
+    {/if}
+  {/if}
+</SettingsPage>
+
+{#snippet table(list: SlotView[])}
+  <div class="tbl">
+    <div class="th">
+      <span>{$_("ui.service.sl.colSlot")}</span>
+      <span>{$_("ui.service.sl.colChoice")}</span>
+      <span>{$_("ui.service.sl.colNote")}</span>
+    </div>
+    {#each list as slot (slot.id)}
+      {@const current = selectedProvider(slot)}
+      <div class="tr" class:bad={slot.storedMissing}>
+        <div class="slot">
+          <b>{slot.name}</b>
+          <code>{slot.id}</code>
+          <div class="tags">
             {#if slot.owner !== SLOT_CORE_PROVIDER}
-              <span class="tag">{$_("app.slots.tags.addonSlot", { values: { addon: slot.owner } })}</span>
+              <Badge tone="blue">{$_("app.slots.tags.addonSlot", { values: { addon: slot.owner } })}</Badge>
             {/if}
             {#if slot.chooseInGame}
-              <span class="tag">{$_("app.slots.tags.inGame")}</span>
+              <Badge>{$_("app.slots.tags.inGame")}</Badge>
             {:else if slot.saveBound}
-              <span class="tag">{$_("app.slots.tags.saveBound")}</span>
+              <Badge tone="amber">{$_("app.slots.tags.saveBound")}</Badge>
             {/if}
             {#if slot.restart}
-              <span class="tag">{$_("app.slots.tags.restart")}</span>
+              <Badge>{$_("app.slots.tags.restart")}</Badge>
             {/if}
           </div>
-
-          <div class="slot-row">
-            <select
-              class="provider-select"
-              disabled={busy || slot.chooseInGame || slotsState.addonsLtxError !== null}
-              value={slot.selected}
-              onchange={(e) => choose(slot, (e.currentTarget as HTMLSelectElement).value)}>
-              {#each slot.providers as provider (provider.id)}
-                <option value={provider.id}>{providerLabel(provider)}</option>
-              {/each}
-            </select>
-            {#if slot.storedMissing}
-              <Button size="slim" isDisabled={busy} onclick={() => choose(slot, SLOT_CORE_PROVIDER)}>{$_("app.slots.reset")}</Button>
-            {/if}
-          </div>
-
-          {#if slot.chooseInGame}
-            <p class="muted small">{$_("app.slots.worldHint")}</p>
-          {/if}
-          {#if slot.storedMissing}
-            <p class="notice small">{$_("app.slots.storedMissing", { values: { provider: slot.storedChoice ?? "" } })}</p>
-          {/if}
-          {#if current?.description}
-            <p class="small">{current.description}</p>
-          {/if}
-          {#if current && !current.hasFiles}
-            <p class="notice small">{$_("app.slots.noFiles")}</p>
-          {/if}
-          {#if slot.saveBound && !slot.chooseInGame}
-            <p class="muted small">{$_("app.slots.saveBoundHint")}</p>
-          {/if}
-          {#if slot.restart}
-            <p class="muted small">{$_("app.slots.restartHint")}</p>
-          {/if}
-        </Bg>
-      {/each}
-
-      {#if slotsState.warnings.length > 0}
-        <button class="link" onclick={() => (showWarnings = !showWarnings)}>
-          {$_("app.slots.warnings", { values: { count: slotsState.warnings.length } })}
-        </button>
-        {#if showWarnings}
-          <ul class="warnings">
-            {#each slotsState.warnings as line}
-              <li>{line}</li>
+        </div>
+        <div class="choice">
+          <select
+            class="ui-select"
+            disabled={busy || slot.chooseInGame || slotsState?.addonsLtxError !== null}
+            value={slot.selected}
+            onchange={(e) => choose(slot, (e.currentTarget as HTMLSelectElement).value)}>
+            {#each slot.providers as provider (provider.id)}
+              <option value={provider.id}>{providerLabel(provider)}</option>
             {/each}
-          </ul>
-        {/if}
-      {/if}
-    </Scroll>
-  {/if}
-</div>
+          </select>
+          {#if slot.storedMissing}
+            <UiButton size="sm" variant="outline-danger" icon={RotateCcw} disabled={busy} onclick={() => choose(slot, SLOT_CORE_PROVIDER)}>{$_("app.slots.reset")}</UiButton>
+          {/if}
+        </div>
+        <div class="notes">
+          {#if slot.chooseInGame}<p class="dim">{$_("app.slots.worldHint")}</p>{/if}
+          {#if slot.storedMissing}<p class="err">{$_("app.slots.storedMissing", { values: { provider: slot.storedChoice ?? "" } })}</p>{/if}
+          {#if current?.description}<p>{current.description}</p>{/if}
+          {#if current && !current.hasFiles}<p class="warn">{$_("app.slots.noFiles")}</p>{/if}
+          {#if slot.saveBound && !slot.chooseInGame}<p class="dim">{$_("app.slots.saveBoundHint")}</p>{/if}
+          {#if slot.restart}<p class="dim">{$_("app.slots.restartHint")}</p>{/if}
+        </div>
+      </div>
+    {/each}
+  </div>
+{/snippet}
 
 <style>
-  .slots_view {
-    padding: 1.5rem;
-    font-family: system-ui, sans-serif;
-  }
-
-  h2,
-  p,
-  div,
-  label,
-  li {
-    color: white;
-  }
-
-  h2 {
-    margin: 0 0 1.5rem 0;
-  }
-
-  .version-row {
+  .tbl {
     display: flex;
-    align-items: center;
-    gap: 10px;
-    margin-bottom: 1rem;
+    flex-direction: column;
   }
-  .version-label {
-    opacity: 0.85;
+  .th,
+  .tr {
+    display: grid;
+    grid-template-columns: minmax(180px, 1fr) minmax(220px, 300px) minmax(0, 1.2fr);
+    gap: 14px;
+    padding: 8px 12px;
   }
-  .version-select,
-  .provider-select {
-    -webkit-app-region: no-drag;
-    padding: 0.4rem 0.6rem;
-    font-size: 1rem;
-    border: 1px solid #ccc;
-    border-radius: 4px;
-    background-color: rgba(255, 255, 255, 0.8);
-    min-width: 240px;
+  .th {
+    font-family: var(--f-head);
+    font-size: var(--fs-xs);
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--c-text-3);
+    border-bottom: 1px solid var(--c-line);
   }
-  .provider-select {
-    min-width: 360px;
+  .tr {
+    position: relative;
+    align-items: start;
+    border-bottom: 1px solid var(--c-line-soft);
   }
-  .version-select:focus,
-  .provider-select:focus {
-    background-color: rgba(255, 255, 255, 1);
+  .tr:last-child {
+    border-bottom: none;
   }
-  .version-select:disabled,
-  .provider-select:disabled {
-    opacity: 0.6;
+  .tr.bad::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 3px;
+    background: var(--c-red);
   }
-
-  .error {
-    color: #f55858;
-    margin-bottom: 1rem;
-  }
-  .notice {
-    color: #f5c858;
-  }
-  .muted {
-    opacity: 0.7;
-  }
-  .small {
-    font-size: 0.9em;
-    margin: 6px 0 0 0;
-  }
-
-  .toggle {
-    -webkit-app-region: no-drag;
+  .slot {
     display: flex;
-    align-items: center;
-    gap: 8px;
-    margin: 0.5rem 0 1rem 0;
-    cursor: pointer;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
   }
-
-  .slot-head {
+  .slot b {
+    color: var(--c-text);
+    font-weight: 600;
+  }
+  code {
+    font-family: var(--f-mono);
+    font-size: var(--fs-xs);
+    color: var(--c-text-3);
+  }
+  .tags {
     display: flex;
     flex-wrap: wrap;
-    align-items: baseline;
-    gap: 8px;
-    margin-bottom: 8px;
+    gap: 4px;
+    margin-top: 2px;
   }
-  .slot-name {
-    font-weight: bold;
-  }
-  .slot-id {
-    font-family: monospace;
-    font-size: 0.85em;
-    opacity: 0.6;
-  }
-  .tag {
-    font-size: 0.8em;
-    padding: 1px 8px;
-    border-radius: 10px;
-    background-color: rgba(61, 93, 236, 0.6);
-  }
-
-  .slot-row {
+  .choice {
     display: flex;
-    align-items: center;
-    gap: 10px;
+    flex-direction: column;
+    gap: 6px;
+    align-items: flex-start;
   }
-
-  .link {
-    -webkit-app-region: no-drag;
-    background: none;
-    border: none;
-    padding: 0;
-    color: rgba(150, 170, 255, 1);
-    cursor: pointer;
-    font-size: 0.9em;
+  .choice select {
+    width: 100%;
+  }
+  .notes {
+    min-width: 0;
+    font-size: var(--fs-sm);
+    color: var(--c-text-2);
+  }
+  .notes p {
+    margin: 0 0 4px;
+    line-height: 1.35;
+  }
+  .dim {
+    color: var(--c-text-3);
+    font-size: var(--fs-sm);
+  }
+  .warn {
+    color: var(--c-yellow);
+  }
+  .err {
+    color: var(--c-red-hi);
+  }
+  .none {
+    margin: 0;
+    padding: 14px 12px;
+    color: var(--c-text-3);
   }
   .warnings {
-    font-family: monospace;
-    font-size: 0.8em;
-    opacity: 0.8;
-    padding-left: 1.2rem;
+    margin: 6px 0;
+    padding-left: 18px;
+    font-family: var(--f-mono);
+    font-size: var(--fs-sm);
+    color: var(--c-text-2);
   }
 </style>

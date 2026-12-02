@@ -12,60 +12,49 @@
     -webkit-app-region: no-drag;
     display: flex;
     align-items: center;
-    gap: 0.5rem;
-    backdrop-filter: blur(2px);
-    padding: 2px 8px;
-    margin-left: 10px;
+    gap: 8px;
+    padding: 2px 6px;
+    color: var(--c-text-2);
   }
   .checkbox-label:hover {
     cursor: pointer;
+    color: var(--c-text);
   }
-
   .radio-variant input[type="radio"] {
     -webkit-app-region: no-drag;
     appearance: none;
-    width: 20px;
-    height: 20px;
-    border: 10px solid #007acc;
+    width: 16px;
+    height: 16px;
+    margin: 0;
+    border: 1px solid var(--c-line-2);
     border-radius: 50%;
-    background: rgba(30, 30, 30, 0.8);
+    background: #0f1112;
     outline: none;
     cursor: pointer;
     position: relative;
-    transition: background 0.2s ease;
-    margin-left: 10px;
+    flex: none;
   }
-
-  /* Синий кружок внутри */
   .radio-variant input[type="radio"]::after {
     content: "";
     position: absolute;
     top: 50%;
     left: 50%;
-    width: 10px;
-    height: 10px;
+    width: 8px;
+    height: 8px;
     border-radius: 50%;
-    background: white; /* Синий цвет */
+    background: var(--c-amber-hi);
     opacity: 0;
-    transform: translate(-50%, -50%) scale(0.8);
-    transition:
-      opacity 0.25s ease,
-      transform 0.25s ease;
+    transform: translate(-50%, -50%) scale(0.6);
+    transition: opacity var(--t-fast), transform var(--t-fast);
   }
-
-  /* Показываем кружок, когда чекбокс checked */
+  .radio-variant input[type="radio"]:checked {
+    border-color: var(--c-amber);
+  }
   .radio-variant input[type="radio"]:checked::after {
     opacity: 1;
     transform: translate(-50%, -50%) scale(1);
   }
-
-  /* Опционально: hover-эффект */
-  .radio-variant input[type="radio"]:hover {
-    background: rgba(40, 40, 40, 0.7);
-  }
-
-  .radio-disabled input[type="radio"] {
-    background: rgba(40, 40, 40, 0.7);
-    border: 10px solid #3e515d;
+  .radio-disabled {
+    opacity: 0.45;
   }
 </style>

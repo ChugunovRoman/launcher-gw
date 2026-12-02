@@ -4,7 +4,7 @@
   // that need it refuse the removal (ADDONS_ERR_HAS_DEPENDENTS): the player may switch them off and remove.
   import { _ } from "svelte-i18n";
   import Modal from "../../Dialogs/Base.svelte";
-  import Button from "../Button.svelte";
+  import { UiButton } from "../../ui";
   import { addonsError, dependentsOf, ownsFolder, removeAddon, type AddonWarning, type InstalledView } from "../../lib/addons";
 
   let {
@@ -93,7 +93,7 @@
     {#if savesRisk}
       <p class="notice">{$_("app.addons.warnings.savesMayBreak")}</p>
     {/if}
-    <label class="row">
+    <label class="row ui-check">
       <input type="checkbox" bind:checked={removeSettings} disabled={busy} />
       <span>{$_("app.addons.remove.settings", { values: { id: addon.id } })}</span>
     </label>
@@ -107,26 +107,40 @@
 
   {#snippet footer()}
     {#if dependents.length > 0}
-      <Button size="slim" isRed={true} isDisabled={busy} onclick={() => run(true)}>{$_("app.addons.remove.disableAndRemove")}</Button>
+      <UiButton size="sm" variant="danger" disabled={busy} onclick={() => run(true)}>{$_("app.addons.remove.disableAndRemove")}</UiButton>
     {:else}
-      <Button size="slim" isRed={true} isDisabled={busy} onclick={() => run(false)}>
+      <UiButton size="sm" variant="danger" disabled={busy} onclick={() => run(false)}>
         {ownFolder ? $_("app.addons.remove.confirm") : $_("app.addons.remove.confirmUnlist")}
-      </Button>
+      </UiButton>
     {/if}
-    <Button size="slim" isDisabled={busy} onclick={cancel}>{$_("app.addons.cancel")}</Button>
+    <UiButton size="sm" disabled={busy} onclick={cancel}>{$_("app.addons.cancel")}</UiButton>
   {/snippet}
 </Modal>
 
 <style>
-  .title,
+  .title {
+    font-family: var(--f-head);
+    font-weight: 500;
+    font-size: var(--fs-lg);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--c-text);
+  }
   p,
-  span {
-    color: white;
+  span,
+  label {
+    color: var(--c-text);
   }
   p {
-    margin: 0 0 10px 0;
+    margin: 0 0 8px 0;
     text-align: left;
     word-break: break-word;
+  }
+  .notice {
+    color: var(--c-amber-hi);
+  }
+  .error {
+    color: var(--c-red-hi);
   }
   .row {
     display: flex;
@@ -134,11 +148,6 @@
     gap: 8px;
     cursor: pointer;
     text-align: left;
-  }
-  .notice {
-    color: #f5c858;
-  }
-  .error {
-    color: #f55858;
+    margin-bottom: 8px;
   }
 </style>

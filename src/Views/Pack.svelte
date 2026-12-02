@@ -1,7 +1,10 @@
 <script lang="ts">
+  // Pack the game into split archives + manifest.json (concept DV-D1p): form left, progress/result right.
+  // Progress lives in store/pack, so a running pack survives leaving the page.
   import { _ } from "svelte-i18n";
   import { invoke } from "@tauri-apps/api/core";
   import { onDestroy } from "svelte";
+  import { FolderOpen, ArrowRight, Check, Square, CircleDot } from "lucide-svelte";
 
   import {
     progress,
@@ -17,13 +20,15 @@
     status,
   } from "../store/pack";
   import { configReady } from "../store/main";
-  import { versions } from "../store/upload";
+  import { versions, releasePath } from "../store/upload";
   import { errorText, hasErrorCode, translateBackendError, translateEngineWarning } from "../lib/errorCodes";
   import { choosePath, chooseFilePath } from "../utils/path";
   import { DEFAULT_EXCLUDE_PATTERNS } from "../consts";
+  import { UiButton, ProgressBar, Alert } from "../ui";
+  import DevHead from "../Components/Dev/DevHead.svelte";
+  import Field from "../Components/Dev/Field.svelte";
+  import { releasesFocus, devTabRequest } from "../Components/Dev/devState";
 
-  import Progress from "../Components/Progress.svelte";
-  import Spin from "../Components/Spin.svelte";
   import { getInMb, parseBytes } from "../utils/dwn";
 
   let packPath = $state("");
@@ -190,327 +195,346 @@
   onDestroy(() => {
     for (const t of finishTimers) clearTimeout(t);
   });
+
+  // --- page actions (no new backend commands) ---
+  async function openTarget() {
+    if (!targetPath) return;
+    try {
+      await invoke("open_explorer", { path: targetPath });
+    } catch (e) {
+      console.error("open_explorer failed:", e);
+    }
+  }
+
+  /// "Create a release from this folder": prefill the new release form in Releases.
+  function createReleaseFromFolder() {
+    if (!targetPath) return;
+    releasePath.set(targetPath);
+    releasesFocus.set("__add__");
+    devTabRequest.set("releases");
+  }
+
+  const STAGES = [0, 1, 2];
+  function stageState(i: number): "done" | "running" | "pending" {
+    if ($success) return "done";
+    if (!$isInProcess) return "pending";
+    if (i < $status) return "done";
+    return i === $status ? "running" : "pending";
+  }
+
+  let warnCount = $derived(
+    $skippedFiles.length + packAddonWarnings.length + packReleaseWarnings.length + packEngineWarnings.length,
+  );
 </script>
 
-<div class="pack-view">
-  <h2>{$_("app.labels.pack")}</h2>
+<div class="pack-page">
+  <DevHead title={$_("ui.dev.tab.pack")} note={$_("ui.dev.pack.headNote")} />
 
-  <div class="input-group">
-    <label class="input-label">{$_("app.pack.source.placeholder")}</label>
-    <div class="input-row">
-      <input type="text" readonly bind:value={packPath} placeholder={$_("app.pack.source.placeholder")} class="uuid-input" />
-      <button type="button" onclick={chooseSrcPath} class="choose-btn">
-        {$_("app.pack.source.btn")}
-      </button>
-    </div>
-  </div>
+  <div class="grid">
+    <div class="form">
+      <h3 class="ui-caption">{$_("ui.dev.pack.sourceTitle")}</h3>
+      <Field label={$_("app.pack.source.placeholder")}>
+        <input type="text" readonly value={packPath} placeholder={$_("app.pack.source.placeholder")} class="ui-input" title={packPath} />
+        <UiButton onclick={chooseSrcPath} disabled={$isInProcess}>{$_("app.pack.source.btn")}</UiButton>
+      </Field>
+      <Field label={$_("app.pack.target.placeholder")}>
+        <input type="text" readonly value={targetPath} placeholder={$_("app.pack.target.placeholder")} class="ui-input" title={targetPath} />
+        <UiButton onclick={chooseTargetPath} disabled={$isInProcess}>{$_("app.pack.target.btn")}</UiButton>
+      </Field>
+      <Field label={$_("app.pack.exePath")}>
+        <input type="text" readonly value={exePath} placeholder={$_("app.pack.exePath")} class="ui-input" title={exePath} />
+        <UiButton onclick={chooseExePath} disabled={$isInProcess}>{$_("app.pack.source.btn")}</UiButton>
+      </Field>
 
-  <div class="input-group">
-    <label class="input-label">{$_("app.pack.target.placeholder")}</label>
-    <div class="input-row">
-      <input type="text" readonly bind:value={targetPath} placeholder={$_("app.pack.target.placeholder")} class="uuid-input" />
-      <button type="button" onclick={chooseTargetPath} class="choose-btn">
-        {$_("app.pack.target.btn")}
-      </button>
-    </div>
-  </div>
-
-  <div class="input-group">
-    <label class="input-label">{$_("app.pack.exePath")}</label>
-    <div class="input-row">
-      <input type="text" readonly bind:value={exePath} placeholder={$_("app.pack.exePath")} class="uuid-input" />
-      <button type="button" onclick={chooseExePath} class="choose-btn">
-        {$_("app.pack.source.btn")}
-      </button>
-    </div>
-  </div>
-
-  <div class="input-group">
-    <!-- svelte-ignore a11y_label_has_associated_control -->
-    <label class="input-label">{$_("app.pack.releaseName")}</label>
-    <div class="input-row">
-      <input
-        type="text"
-        list="pack-release-names"
-        bind:value={packReleaseName}
-        disabled={$isInProcess}
-        placeholder={$_("app.pack.releaseNameHint")}
-        class="uuid-input" />
-      <datalist id="pack-release-names">
-        {#each $versions as v (v.path + "|" + v.name)}
-          <option value={v.name}></option>
-        {/each}
-      </datalist>
-    </div>
-  </div>
-
-  <div class="input-group">
-    <label class="input-label">{$_("app.pack.engineVersion")}</label>
-    <div class="input-row">
-      <input
-        type="text"
-        bind:value={engineVersion}
-        disabled={$isInProcess}
-        placeholder={$_("app.pack.engineVersionHint")}
-        class="uuid-input" />
-      <button type="button" onclick={detectEngine} class="choose-btn" disabled={$isInProcess || engineDetecting || !packPath.trim()}>
-        {#if engineDetecting}
-          <Spin size={14} />
-        {:else}
+      <h3 class="ui-caption sec">{$_("ui.dev.pack.engineTitle")}</h3>
+      <div class="pair">
+        <Field grow label={$_("app.pack.releaseName")}>
+          <input
+            type="text"
+            list="pack-release-names"
+            bind:value={packReleaseName}
+            disabled={$isInProcess}
+            placeholder={$_("app.pack.releaseNameHint")}
+            class="ui-input" />
+          <datalist id="pack-release-names">
+            {#each $versions as v (v.path + "|" + v.name)}
+              <option value={v.name}></option>
+            {/each}
+          </datalist>
+        </Field>
+        <div class="chunk">
+          <Field label={$_("ui.dev.pack.chunkSize")}>
+            <input type="number" min="1" step="1" bind:value={chunkSize} placeholder={$_("app.pack.chunkSize")} title={$_("app.pack.chunkSize")} class="ui-input" />
+          </Field>
+        </div>
+      </div>
+      <Field label={$_("app.pack.engineVersion")}>
+        <input type="text" bind:value={engineVersion} disabled={$isInProcess} placeholder={$_("app.pack.engineVersionHint")} class="ui-input" />
+        <UiButton onclick={detectEngine} disabled={$isInProcess || !packPath.trim()} loading={engineDetecting}>
           {$_("app.engineDetect.button")}
-        {/if}
-      </button>
-    </div>
-    {#if engineDetection}
-      <div class="engine-detect-line">
-        {#if engineDetection.version}
-          {$_("app.engineDetect.detected", { values: { version: engineDetection.version } })}
-          {#if packReleaseName.trim()}
-            {#if engineDetection.published}
-              <span class="ok-text">{$_("app.engineDetect.published")}</span>
-            {:else}
-              <span class="pack-warning">{$_("app.engineDetect.notPublished")}</span>
+        </UiButton>
+      </Field>
+      {#if engineDetection}
+        <div class="detect">
+          {#if engineDetection.version}
+            <span>{$_("app.engineDetect.detected", { values: { version: engineDetection.version } })}</span>
+            {#if packReleaseName.trim()}
+              {#if engineDetection.published}
+                <span class="ui-ok">· {$_("app.engineDetect.published")}</span>
+              {:else}
+                <span class="ui-danger">· {$_("app.engineDetect.notPublished")}</span>
+              {/if}
             {/if}
+          {:else}
+            <span class="ui-danger">{$_("app.engineDetect.notReleaseBuild")}</span>
           {/if}
-        {:else}
-          <span class="pack-warning">{$_("app.engineDetect.notReleaseBuild")}</span>
-        {/if}
-        {#if engineDetection.commit}
-          <span class="engine-detect-commit">{$_("app.engineDetect.commit", { values: { commit: engineDetection.commit.slice(0, 12) } })}</span>
-        {/if}
-      </div>
-    {:else if engineDetectError}
-      <div class="engine-detect-line">
-        {#if hasErrorCode(engineDetectError, "ENGINE_BINARY_NOT_FOUND")}
-          {$_("app.engineDetect.noEngine")}
-        {:else}
-          <span class="pack-warning">{$_("app.engineDetect.failed")}: {translateBackendError(engineDetectError, $_)}</span>
-        {/if}
-      </div>
-    {/if}
-  </div>
-
-  <div class="input-group">
-    <label class="input-label">{$_("app.pack.chunkSize")}</label>
-    <div class="input-row">
-      <input type="number" min="1" step="1" bind:value={chunkSize} placeholder={$_("app.pack.chunkSize")} class="uuid-input" />
-    </div>
-  </div>
-
-  <div class="input-group">
-    <label class="checkbox-row" title={$_("app.pack.includeCatalogAddonsHint")}>
-      <input type="checkbox" bind:checked={includeCatalogAddons} disabled={$isInProcess} />
-      {$_("app.pack.includeCatalogAddons")}
-    </label>
-    <div class="engine-detect-line">{$_("app.pack.includeCatalogAddonsHint")}</div>
-  </div>
-
-  {#if $isInProcess}
-    <div class="meta">
-      <span>{$_(`app.pack.${getStatusStr($status)}`)}</span>
-      <span>{$_("app.pack.size")}{getInMb($processedSize)}/{getInMb($totalSize)}{$_(`app.common.${parseBytes($totalSize / 1024)[1]}`)}</span>
-      <span>{$_("app.pack.file")} {$currentFile}</span>
-    </div>
-  {/if}
-
-  <Progress progress={$progress} />
-
-  {#if $error}
-    <div class="pack-error">{$_("app.pack.failed")}: {$error}</div>
-  {/if}
-
-  {#if $success}
-    <div class="pack-summary">{$_("app.pack.hashesDone")}</div>
-    {#if $skippedFiles.length}
-      <div class="pack-warning">{$_("app.pack.skippedFiles", { values: { count: $skippedFiles.length } })}</div>
-    {/if}
-    {#each packAddonWarnings as w}
-      <div class="pack-warning" title={w.detail}>{$_(`app.pack.addonWarnings.${w.code}`, { values: { folder: w.folder } })}</div>
-    {/each}
-    {#each packReleaseWarnings as w}
-      <div class="pack-warning">{$_(`app.pack.releaseWarnings.${w.code}`, { values: { path: w.path } })}</div>
-    {/each}
-    <div class="pack-summary">
-      {#if packEngineVersion}
-        {$_("app.pack.enginePinned", { values: { version: packEngineVersion } })}
-      {:else}
-        {$_("app.pack.engineNotPinned")}
+          {#if engineDetection.commit}
+            <span class="ui-mono ui-dim">· {$_("app.engineDetect.commit", { values: { commit: engineDetection.commit.slice(0, 12) } })}</span>
+          {/if}
+        </div>
+      {:else if engineDetectError}
+        <div class="detect">
+          {#if hasErrorCode(engineDetectError, "ENGINE_BINARY_NOT_FOUND")}
+            <span class="ui-muted">{$_("app.engineDetect.noEngine")}</span>
+          {:else}
+            <span class="ui-danger">{$_("app.engineDetect.failed")}: {translateBackendError(engineDetectError, $_)}</span>
+          {/if}
+        </div>
       {/if}
-    </div>
-    {#each packEngineWarnings as w}
-      <div class="pack-warning" title={w.message}>{translateEngineWarning(w, $_)}</div>
-    {/each}
-  {/if}
 
-  <span
-    role="button"
-    tabindex="0"
-    class="packbtn"
-    onclick={() => void startPack()}
-    class:packbtn__coping={$isInProcess}
-    class:packbtn__finish={$finish}
-    class:long_t={$finish}>
-    {#if $isInProcess}
-      {$_("app.pack.packing")}
-      <Spin size={16} />
-    {:else}
-      {$_("app.pack.start")}
-    {/if}
-  </span>
+      <label class="ui-check addons" title={$_("app.pack.includeCatalogAddonsHint")}>
+        <input type="checkbox" bind:checked={includeCatalogAddons} disabled={$isInProcess} />
+        <span>
+          {$_("app.pack.includeCatalogAddons")}
+          <small>{$_("app.pack.includeCatalogAddonsHint")}</small>
+        </span>
+      </label>
+
+      <div class="go">
+        <UiButton variant="primary" onclick={() => void startPack()} disabled={!packPath || !targetPath} loading={$isInProcess}>
+          {$isInProcess ? $_("app.pack.packing") + "…" : $_("app.pack.start")}
+        </UiButton>
+        <span class="ui-dim">{$_("ui.dev.pack.survives")}</span>
+      </div>
+    </div>
+
+    <aside class="side">
+      <h3 class="ui-caption">{$_("ui.dev.progressTitle")}</h3>
+      <div class="state">
+        {#if $isInProcess && !$success}
+          <b>{$_(`app.pack.${getStatusStr($status)}`)}</b>
+        {:else if $error}
+          <b class="ui-danger">{$_("app.pack.failed")}</b>
+        {:else if $success}
+          <b class:ui-ok={warnCount === 0}>{warnCount > 0 ? $_("ui.dev.pack.doneWarn") : $_("ui.dev.pack.done")}</b>
+        {:else}
+          <b class="ui-dim">{$_("ui.dev.notStarted")}</b>
+        {/if}
+        {#if $isInProcess || $success}
+          <span class="vol">
+            {$_("app.pack.size")}{getInMb($processedSize)}/{getInMb($totalSize)}{$_(`app.common.${parseBytes($totalSize / 1024)[1]}`)}
+          </span>
+        {/if}
+      </div>
+      <ProgressBar value={$progress} height={6} tone={$error ? "red" : "amber"} />
+
+      <ul class="stages">
+        {#each STAGES as i (i)}
+          {@const st = stageState(i)}
+          <li class={st}>
+            {#if st === "done"}<Check size={13} />{:else if st === "running"}<CircleDot size={13} />{:else}<Square size={11} />{/if}
+            {$_(`app.pack.${getStatusStr(i)}`)}
+          </li>
+        {/each}
+      </ul>
+
+      {#if $isInProcess && $currentFile}
+        <div class="file ui-mono" title={$currentFile}>{$_("app.pack.file")} {$currentFile}</div>
+      {/if}
+
+      {#if $error}
+        <Alert tone="error" title={$_("app.pack.failed")} text={$error}>
+          {#snippet actions()}
+            <UiButton size="sm" onclick={() => void startPack()}>{$_("ui.common.retry")}</UiButton>
+          {/snippet}
+        </Alert>
+      {/if}
+
+      {#if $success}
+        <div class="res ok"><Check size={13} /> {$_("app.pack.hashesDone")}</div>
+        <div class="res" class:ok={!!packEngineVersion}>
+          {#if packEngineVersion}
+            <Check size={13} /> {$_("app.pack.enginePinned", { values: { version: packEngineVersion } })}
+          {:else}
+            {$_("app.pack.engineNotPinned")}
+          {/if}
+        </div>
+        {#if $skippedFiles.length}
+          <div class="warn">{$_("app.pack.skippedFiles", { values: { count: $skippedFiles.length } })}</div>
+        {/if}
+        {#each packAddonWarnings as w}
+          <div class="warn" title={w.detail}>{$_(`app.pack.addonWarnings.${w.code}`, { values: { folder: w.folder } })}</div>
+        {/each}
+        {#each packReleaseWarnings as w}
+          <div class="warn">{$_(`app.pack.releaseWarnings.${w.code}`, { values: { path: w.path } })}</div>
+        {/each}
+        {#each packEngineWarnings as w}
+          <div class="warn" title={w.message}>{translateEngineWarning(w, $_)}</div>
+        {/each}
+      {/if}
+
+      <div class="side-foot">
+        <UiButton full icon={FolderOpen} onclick={openTarget} disabled={!targetPath}>{$_("ui.dev.openFolder")}</UiButton>
+        <UiButton full onclick={createReleaseFromFolder} disabled={!targetPath || $isInProcess}>
+          {$_("ui.dev.pack.toRelease")}
+          <ArrowRight size={14} />
+        </UiButton>
+      </div>
+    </aside>
+  </div>
 </div>
 
 <style>
-  h2 {
-    margin-bottom: 4rem;
-  }
-
-  .pack-view {
-    padding: 1.5rem;
-    margin: 0 auto;
-    font-family: system-ui, sans-serif;
-  }
-
-  .meta {
-    -webkit-app-region: no-drag;
-    margin-bottom: 0.5rem;
-    text-align: left;
-  }
-
-  .pack-summary {
-    -webkit-app-region: no-drag;
-    margin-top: 0.5rem;
-    text-align: left;
-    color: #4caf50;
-    font-size: 0.85rem;
-  }
-
-  .pack-warning {
-    -webkit-app-region: no-drag;
-    margin-top: 0.25rem;
-    text-align: left;
-    color: #e9c53d;
-    font-size: 0.85rem;
-  }
-
-  .pack-error {
-    -webkit-app-region: no-drag;
-    margin-top: 0.5rem;
-    text-align: left;
-    color: #ec6161;
-    font-size: 0.85rem;
-    word-break: break-word;
-  }
-
-  .input-group {
-    -webkit-app-region: no-drag;
-    margin-bottom: 2.5rem;
-  }
-
-  .input-label {
-    display: block;
-    margin-bottom: 0.5rem;
-    font-weight: 500;
-    color: #fff;
-    text-align: left;
-  }
-
-  .input-row {
+  .pack-page {
     display: flex;
-    gap: 0.75rem;
+    flex-direction: column;
+    min-height: 100%;
   }
-  .uuid-input {
-    -webkit-app-region: no-drag;
+  .grid {
     flex: 1;
-    padding: 0.5rem;
-    border: 1px solid #ccc;
-    border-radius: 4px;
-    background-color: rgba(255, 255, 255, 0.8);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 300px;
   }
-  .uuid-input:focus {
-    background-color: rgba(255, 255, 255, 1);
+  .form {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 18px 20px;
+    min-width: 0;
   }
-  .choose-btn {
-    -webkit-app-region: no-drag;
-    padding: 0.6rem 1.6rem;
-    color: #fff;
-    background-color: rgba(61, 93, 236, 0.8);
-    border: 0px solid #ccc;
-    border-radius: 3px;
-    cursor: pointer;
-    transition: background-color 0.15s ease;
+  .ui-caption.sec {
+    margin-top: 8px;
   }
-  .choose-btn:hover {
-    background-color: rgba(61, 93, 236, 1);
+  .pair {
+    display: flex;
+    gap: 12px;
+    align-items: flex-end;
   }
-  .choose-btn:disabled {
-    cursor: default;
-    opacity: 0.6;
+  .chunk {
+    width: 150px;
+    flex: none;
   }
-
-  /* Engine pin: detection result of bin/xrCore.dll */
-  .checkbox-row {
+  .detect {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    font-size: var(--fs-sm);
+    color: var(--c-text-2);
+    margin-top: -4px;
+  }
+  .addons {
+    align-items: flex-start;
+    margin-top: 4px;
+  }
+  .addons input {
+    margin-top: 2px;
+  }
+  .addons span {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    color: var(--c-text);
+  }
+  .addons small {
+    font-size: var(--fs-xs);
+    color: var(--c-text-3);
+  }
+  .go {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    margin-top: 6px;
+    flex-wrap: wrap;
+    font-size: var(--fs-sm);
+  }
+  .side {
+    border-left: 1px solid var(--c-line);
+    background: rgba(16, 18, 19, 0.55);
+    padding: 18px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-width: 0;
+  }
+  .state {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .state b {
+    font-weight: 600;
+  }
+  .vol {
+    font-size: var(--fs-sm);
+    color: var(--c-text-2);
+  }
+  .stages {
+    list-style: none;
+    margin: 4px 0 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: var(--fs-sm);
+  }
+  .stages li {
     display: flex;
     align-items: center;
     gap: 8px;
-    cursor: pointer;
+    color: var(--c-text-3);
   }
-  .engine-detect-line {
-    -webkit-app-region: no-drag;
-    margin-top: 0.4rem;
+  .stages li.done {
+    color: var(--c-text-2);
+  }
+  .stages li.done :global(svg) {
+    color: var(--c-green);
+  }
+  .stages li.running {
+    color: var(--c-text);
+  }
+  .stages li.running :global(svg) {
+    color: var(--c-amber-hi);
+  }
+  .file {
+    color: var(--c-text-3);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .res {
     display: flex;
-    flex-wrap: wrap;
-    gap: 0.5rem;
-    color: #ccc;
-    font-size: 0.85rem;
+    align-items: flex-start;
+    gap: 6px;
+    font-size: var(--fs-sm);
+    color: var(--c-text-2);
   }
-  .engine-detect-line .pack-warning {
-    margin-top: 0;
+  .res.ok :global(svg) {
+    color: var(--c-green);
+    flex: none;
+    margin-top: 2px;
   }
-  .engine-detect-commit {
-    color: #888;
-    font-family: monospace;
+  .warn {
+    font-size: var(--fs-sm);
+    color: var(--c-red-hi);
+    padding-left: 8px;
+    border-left: 2px solid var(--c-red);
+    word-break: break-word;
   }
-  .ok-text {
-    color: #4caf50;
-  }
-
-  .packbtn {
-    position: absolute;
-    bottom: 50px;
-    right: 140px;
-    padding: 10px 40px;
-    background-color: rgba(61, 93, 236, 0.8);
-    transition: background-color 0.15s ease;
-    border-radius: 3px;
-    -webkit-app-region: no-drag;
-  }
-  .packbtn:hover {
-    cursor: pointer;
-    background-color: rgba(61, 93, 236, 1);
-  }
-  .packbtn__coping {
-    cursor: default;
-    background-color: rgba(233, 236, 61, 0.8);
-  }
-  .packbtn__coping:hover {
-    cursor: default;
-    background-color: rgba(233, 236, 61, 0.8);
-  }
-  .packbtn__finish {
-    cursor: default;
-    background-color: rgba(61, 236, 128, 0.8);
-  }
-  .packbtn__finish:hover {
-    cursor: default;
-    background-color: rgba(61, 236, 128, 0.8);
-  }
-  .long_t {
-    transition: background-color 1s ease;
-  }
-
-  .packbtn {
+  .side-foot {
+    margin-top: auto;
+    padding-top: 10px;
     display: flex;
-    align-items: center;
+    flex-direction: column;
     gap: 8px;
   }
 </style>

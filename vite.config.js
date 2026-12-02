@@ -1,11 +1,29 @@
 import { defineConfig } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { viteStaticCopy } from 'vite-plugin-static-copy';
+import { fileURLToPath } from 'node:url';
 
 // @ts-expect-error process is a nodejs global
 const host = process.env.TAURI_DEV_HOST;
 
-export default defineConfig({
+// `vite --mode mock`: the Tauri APIs are replaced by src/dev-mock (the UI runs in a plain browser, see src/dev-mock/README.md).
+// Any other mode never resolves into src/dev-mock, so the mock stays out of the bundle.
+const mock = (file) => fileURLToPath(new URL(`./src/dev-mock/${file}`, import.meta.url));
+const mockAliases = [
+  ['@tauri-apps/api/core', 'core.ts'],
+  ['@tauri-apps/api/event', 'event.ts'],
+  ['@tauri-apps/api/window', 'window.ts'],
+  ['@tauri-apps/api/app', 'app.ts'],
+  ['@tauri-apps/api/path', 'path.ts'],
+  ['@tauri-apps/plugin-shell', 'plugins.ts'],
+  ['@tauri-apps/plugin-dialog', 'plugins.ts'],
+  ['@tauri-apps/plugin-clipboard-manager', 'plugins.ts'],
+  ['@tauri-apps/plugin-window-state', 'plugins.ts'],
+  ['tauri-plugin-window-state-api', 'plugins.ts'],
+].map(([find, file]) => ({ find: new RegExp(`^${find}$`), replacement: mock(file) }));
+
+export default defineConfig(({ mode }) => ({
+  resolve: mode === 'mock' ? { alias: mockAliases } : undefined,
   plugins: [
     svelte(),
     viteStaticCopy({
@@ -20,6 +38,10 @@ export default defineConfig({
         },
         {
           src: 'static/g_3d_scopes',
+          dest: '../build/static',
+        },
+        {
+          src: 'static/ui',
           dest: '../build/static',
         },
       ],
@@ -49,4 +71,4 @@ export default defineConfig({
       ignored: ['**/src-tauri/**', '../build'],
     },
   },
-});
+}));

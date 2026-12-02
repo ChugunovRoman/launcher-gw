@@ -60,8 +60,12 @@
     display: flex;
     align-items: center;
     justify-content: center;
+    font-family: var(--f-head);
+    font-weight: 600;
     font-size: 1.4em;
-    color: white;
-    background-color: rgba(61, 93, 236, 0.4);
+    text-transform: uppercase;
+    color: var(--c-amber-hi);
+    background: linear-gradient(180deg, var(--c-panel-3), var(--c-panel-2));
+    border: 1px solid var(--c-line-2);
   }
 </style>

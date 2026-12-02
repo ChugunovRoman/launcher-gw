@@ -1,0 +1,61 @@
+{
+  "ui": {
+    "common": {
+      "back": "Back",
+      "close": "Close",
+      "later": "Later",
+      "retry": "Retry",
+      "show": "Show",
+      "hide": "Hide",
+      "all": "All",
+      "more": "More…",
+      "open": "Open",
+      "loading": "Loading…",
+      "gb": "GB",
+      "mb": "MB",
+      "prev": "Previous",
+      "next": "Next",
+      "clear": "Clear",
+      "ms": "{value} ms"
+    },
+    "nav": {
+      "group": {
+        "game": "Game",
+        "setup": "Game setup",
+        "service": "Service"
+      },
+      "home": "Home",
+      "versions": "Versions",
+      "addons": "Addons",
+      "runParams": "Launch options",
+      "keybindings": "Keys",
+      "factionSettings": "Faction editor",
+      "slots": "Slots",
+      "merge": "Merge",
+      "dev": "Development",
+      "settings": "Settings",
+      "collapse": "Collapse menu",
+      "expand": "Expand menu"
+    },
+    "titlebar": {
+      "server": {
+        "ok": "Server: connected",
+        "pending": "Server: checking…",
+        "error": "Server: offline"
+      },
+      "launcher": {
+        "latest": "Latest version",
+        "checking": "Checking for updates…",
+        "unavailable": "Updates unavailable",
+        "downloading": "Launcher update {version}: {pct}%",
+        "ready": "Launcher {version} downloaded —",
+        "restart": "Restart"
+      },
+      "lang": "Interface language: {lang}",
+      "minimize": "Minimize",
+      "maximize": "Maximize",
+      "restore": "Restore",
+      "close": "Close"
+    }
+  }
+}

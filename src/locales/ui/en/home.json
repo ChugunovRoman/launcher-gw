@@ -1,0 +1,202 @@
+{
+  "ui": {
+    "home": {
+      "hero": {
+        "overline": "S.T.A.L.K.E.R. · Mod",
+        "emptyTitle": "Global War",
+        "emptyStatus": "The game is not installed yet · three steps to the first launch",
+        "updating": "Updating",
+        "installed": "Installed"
+      },
+      "stack": {
+        "title": "Before launch · {count, plural, one {# problem} other {# problems}}",
+        "collapse": "Collapse",
+        "more": "and {count} more"
+      },
+      "problem": {
+        "patches": {
+          "title": "{count, plural, one {# patch is} other {# patches are}} available for {version}",
+          "text": "Without them the game may crash and saves may be incompatible",
+          "action": "Download",
+          "actionSize": "Download · {size}",
+          "next": "Next to install: {patch}"
+        },
+        "launcher": {
+          "title": "Launcher {version} downloaded",
+          "text": "The update applies after a restart",
+          "textDeferred": "Restart becomes available after the patch is installed",
+          "action": "Restart"
+        },
+        "check": {
+          "title": "Could not check for updates",
+          "offline": "No connection to the update server. You can still play with cached data",
+          "text": "Patch check failed: {error}"
+        },
+        "addons": {
+          "title": "{count, plural, one {# addon} other {# addons}} will not load in the game"
+        },
+        "conflicts": {
+          "action": "Conflicts"
+        }
+      },
+      "update": {
+        "title": "Updating {version} · patch {index} of {total}",
+        "bytes": "{done} of {total}",
+        "next": "Next: {patch}",
+        "cancel": "Cancel",
+        "stageEngine": "Engine",
+        "failed": "The patch was not installed"
+      },
+      "onboarding": {
+        "title": "Getting started · 3 steps",
+        "details": "Details",
+        "step1": "Choose a version",
+        "noList": "No saved version list. Check your network connection.",
+        "allVersions": "All versions →",
+        "step2": "Install folder",
+        "pathHint": "The path, download folder and engine can be changed on the version page",
+        "step3": "Download the game",
+        "download": "Download",
+        "onDisk": "On disk",
+        "downloadBtn": "Download",
+        "installed": "Game already installed?",
+        "addManual": "Add a version manually"
+      },
+      "changes": {
+        "title": "Changes in {patch}",
+        "titleInstalling": "What's in {patch}",
+        "titleNone": "Changes",
+        "noNotes": "No patch notes",
+        "noPatches": "No patches installed for this version yet",
+        "all": "All patches of the version →"
+      },
+      "news": {
+        "title": "Project news",
+        "all": "All news →",
+        "items": {
+          "testers": {
+            "title": "0.6 tester recruitment is open",
+            "text": "Looking for players for the closed test of the new faction war"
+          },
+          "devlog12": {
+            "title": "Dev diary #12",
+            "text": "The new faction war: how squads split the territory"
+          },
+          "devlog11": {
+            "title": "Dev diary #11",
+            "text": "Addons, slots and file merging: what changed in the launcher"
+          }
+        }
+      },
+      "community": {
+        "title": "Community"
+      },
+      "dock": {
+        "status": {
+          "loading": "loading {pct}%",
+          "busy": "busy",
+          "checking": "checking…",
+          "patches": "{count, plural, one {# patch} other {# patches}}",
+          "unchecked": "not checked",
+          "actual": "up to date"
+        },
+        "noPatches": "no patches",
+        "updating": "Updating: {patch} · {pct}%",
+        "busy": {
+          "patch": "Version busy: installing a patch",
+          "verify": "Version busy: integrity check",
+          "repair": "Version busy: repairing files",
+          "move": "Version busy: moving",
+          "engine": "Version busy: engine operation",
+          "other": "Version busy"
+        },
+        "missing": "{count, plural, one {# patch not downloaded} other {# patches not downloaded}}",
+        "allVersions": "All versions…",
+        "noVersion": "No version selected",
+        "noInstalled": "No installed versions",
+        "toDownload": "Selected to download: {name}"
+      },
+      "actions": {
+        "folder": "Game folder",
+        "logs": "Logs",
+        "crash": "Crash reports",
+        "integrity": "Integrity",
+        "runParams": "Launch options",
+        "more": "More…",
+        "saves": "Saves folder",
+        "versionPage": "Version page"
+      },
+      "launch": {
+        "download": "Download",
+        "downloading": "Downloading {pct}%",
+        "inGame": "In game {time}",
+        "installing": "Installing {pct}%",
+        "busy": "Version busy",
+        "update": "Update and play",
+        "play": "Play",
+        "patches": "{count, plural, one {# patch} other {# patches}}",
+        "skip": "Play without updating",
+        "skipConfirm": "Launch without the patches?",
+        "skipYes": "Yes",
+        "skipNo": "No",
+        "afterInstall": "Launch after the install",
+        "hotkey": "F5 — play",
+        "hotkeyDownload": "F5 — download"
+      },
+      "strip": {
+        "title": "{count, plural, one {# problem} other {# problems}} before launch",
+        "updating": "Updating {patch} · {pct}%"
+      },
+      "check": {
+        "overline": "Before you play · startup check",
+        "title": "{version} is not ready to launch",
+        "titleOk": "Ready to launch",
+        "lead": "{count, plural, one {# problem found} other {# problems found}}. Without a fix the game may crash and saves may be incompatible.",
+        "leadOk": "No critical problems — you can play.",
+        "readiness": "Launch readiness",
+        "summary": "{ok} of {total}",
+        "checkedAt": "checked at {time}",
+        "again": "Check again",
+        "patches": "Version patches",
+        "patchesMissing": "{count, plural, one {# patch available} other {# patches available}}: {list}",
+        "updateNow": "Update now",
+        "updateNowSize": "Update now · {size}",
+        "failed": "Could not check: {error}",
+        "checking": "Checking…",
+        "patchesOk": "All patches installed",
+        "launcher": "Launcher",
+        "launcherReady": "Version {version} downloaded — applies after a restart",
+        "launcherDeferred": "Version {version} downloaded — restart after the patch install",
+        "launcherDownloading": "Downloading version {version}: {pct}%",
+        "launcherOk": "Latest version {version}",
+        "launcherUnknown": "Could not check: no connection to the server",
+        "server": "Update server",
+        "serverOk": "Connected",
+        "serverError": "No connection — showing saved data",
+        "addons": "Addons",
+        "addonsOk": "No failed, pending-consent or revoked addons",
+        "merge": "File merging",
+        "mergeOk": "No conflicts",
+        "snooze": "Don't remind me until the next patch",
+        "laterHint": "\"Later\" hides this window until the next start. The problems stay above the launch button."
+      },
+      "feed": {
+        "title": "News",
+        "filterNews": "Project news",
+        "filterPatches": "Patches",
+        "version": "Version",
+        "allVersions": "All versions",
+        "kindNews": "News",
+        "kindPatch": "Patch",
+        "pinned": "Pinned",
+        "notInstalled": "not installed",
+        "empty": "No news yet",
+        "emptyText": "Follow the project in the community",
+        "more": "Show more",
+        "stub": "Project news are a placeholder for now: the feed arrives with the news server.",
+        "archive": "Archive",
+        "communityText": "News and patches are discussed on Discord and Telegram."
+      }
+    }
+  }
+}

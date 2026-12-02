@@ -1,5 +1,5 @@
 <script lang="ts">
-  let { size = $bindable(24), color = $bindable("#FFF") } = $props();
+  let { size = $bindable(24), color = $bindable("#e9a233") } = $props();
 </script>
 
 <svg class="spinner" fill={color} style="width: {size}px; height: {size}px" viewBox="0 0 1000 1000" xmlns="http://www.w3.org/2000/svg"

@@ -50,10 +50,9 @@
 <style>
   .track-container {
     width: 100%;
-    padding: 20px 0;
+    padding: 14px 0;
     user-select: none;
   }
-
   .track-bar {
     position: relative;
     width: 100%;
@@ -62,34 +61,24 @@
     display: flex;
     align-items: center;
   }
-
   .track-line {
     position: absolute;
     width: 100%;
     height: 100%;
-    background-color: white;
-    border-radius: 2px;
-    /* Можно добавить легкую тень, чтобы белое было видно на светлом фоне */
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+    background: rgba(255, 255, 255, 0.1);
   }
-
   .track-thumb {
     position: absolute;
-    width: 16px;
-    height: 16px;
-    background-color: rgba(61, 93, 236, 1);
-    border-radius: 50%;
-    transform: translate(-50%, 0); /* Центрируем относительно точки left */
-    transition:
-      transform 0.1s ease,
-      box-shadow 0.1s ease;
+    width: 12px;
+    height: 12px;
+    background: var(--c-amber-hi);
+    transform: translate(-50%, 0) rotate(45deg);
+    transition: transform 0.1s ease, box-shadow 0.1s ease;
     z-index: 2;
-    box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2);
   }
-
   .track-thumb:hover,
   .track-thumb.active {
-    transform: translate(-50%, 0) scale(1.2);
-    box-shadow: 0 0 8px rgba(61, 93, 236, 0.5);
+    transform: translate(-50%, 0) rotate(45deg) scale(1.2);
+    box-shadow: 0 0 8px rgba(212, 138, 28, 0.5);
   }
 </style>

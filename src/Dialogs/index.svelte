@@ -18,6 +18,7 @@
   import FactionGameRunning from "./FactionGameRunning.svelte";
   import FactionResult from "./FactionResult.svelte";
   import EnginePublish from "./EnginePublish.svelte";
+  import StartupCheck from "./StartupCheck.svelte";
 </script>
 
 <RestartApp />
@@ -39,5 +40,6 @@
 <FactionGameRunning />
 <FactionResult />
 <EnginePublish />
+<StartupCheck />
 
 <style></style>

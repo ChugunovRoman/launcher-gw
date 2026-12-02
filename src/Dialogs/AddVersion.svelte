@@ -4,15 +4,15 @@
   import { fetchLocalVersions, localVersions, showDlgAddVersion } from "../store/main";
 
   import Modal from "./Base.svelte";
-  import Button from "../Components/Button.svelte";
-  import Bg from "../Components/Bg.svelte";
+  import { FolderOpen, FileSearch, X } from "lucide-svelte";
+  import { UiButton } from "../ui";
   import { join } from "@tauri-apps/api/path";
   import { invoke } from "@tauri-apps/api/core";
   import { selectedVersion } from "../store/upload";
   import { warnIfTempPath } from "../lib/main";
   import { get } from "svelte/store";
 
-  let { maxWidth = "500px" } = $props();
+  let { maxWidth = "560px" } = $props();
 
   let newVersionName = $state<string>("");
   let newVersionPath = $state<string>("");
@@ -143,93 +143,92 @@
 
 <Modal bind:showModal={$showDlgAddVersion} onClose={handleClose} {maxWidth}>
   {#snippet header()}
-    <span>{$_("app.dlg.addVersionTitle")}</span>
+    <span class="ui-caption">{$_("app.dlg.addVersionTitle")}</span>
   {/snippet}
 
-  <Bg>
-    <span>{$_("app.labels.newVersionName")}</span>
-    <div class="input-row">
-      <input type="text" bind:value={newVersionName} placeholder={$_("app.labels.newVersionName")} class="launch-args-input" />
-      <Button onclick={clearHandler}>{$_("app.btn.clear")}</Button>
-    </div>
-  </Bg>
+  <div class="form">
+    <label class="field">
+      <span class="lbl">{$_("app.labels.newVersionName")}</span>
+      <div class="row">
+        <input type="text" class="ui-input" bind:value={newVersionName} placeholder={$_("app.labels.newVersionName")} />
+        <UiButton icon={X} title={$_("app.btn.clear")} onclick={clearHandler} />
+      </div>
+    </label>
 
-  <Bg>
-    <span>{$_("app.labels.newVersionPath")}</span>
-    <div class="input-row">
-      <input readonly type="text" bind:value={newVersionPath} placeholder={$_("app.labels.newVersionPath")} class="launch-args-input" />
-      <Button onclick={choosePathHandler}>{$_("app.btn.choose")}</Button>
+    <div class="field">
+      <span class="lbl">{$_("app.labels.newVersionPath")}</span>
+      <div class="row">
+        <input readonly type="text" class="ui-input" bind:value={newVersionPath} placeholder={$_("app.labels.newVersionPath")} title={newVersionPath} />
+        <UiButton icon={FolderOpen} onclick={choosePathHandler}>{$_("app.btn.choose")}</UiButton>
+      </div>
     </div>
-  </Bg>
 
-  <Bg>
-    <span>{$_("app.labels.newVersionBinPath")}</span>
-    <div class="input-row">
-      <input readonly type="text" bind:value={newVersionBinPath} placeholder={$_("app.labels.newVersionBinPath")} class="launch-args-input" />
-      <Button onclick={chooseExeHandler}>{$_("app.btn.choose")}</Button>
+    <div class="field">
+      <span class="lbl">{$_("app.labels.newVersionBinPath")}</span>
+      <div class="row">
+        <input readonly type="text" class="ui-input" class:invalid={newVersionBinPathCheck} bind:value={newVersionBinPath} placeholder={$_("app.labels.newVersionBinPath")} title={newVersionBinPath} />
+        <UiButton icon={FileSearch} onclick={chooseExeHandler}>{$_("app.btn.choose")}</UiButton>
+      </div>
+      {#if newVersionBinPathCheck}
+        <span class="err">{$_("app.input.checks.newVersionBinPathExists")}</span>
+      {/if}
     </div>
-    {#if newVersionBinPathCheck}
-      <span class="input-label-2">{$_("app.input.checks.newVersionBinPathExists")}</span>
-    {/if}
-  </Bg>
 
-  <Bg>
-    <span>{$_("app.labels.newVersionFsgamePath")}</span>
-    <div class="input-row">
-      <input readonly type="text" bind:value={newVersionFsgamePath} placeholder={$_("app.labels.newVersionFsgamePath")} class="launch-args-input" />
-      <Button onclick={chooseFsgameHandler}>{$_("app.btn.choose")}</Button>
+    <div class="field">
+      <span class="lbl">{$_("app.labels.newVersionFsgamePath")}</span>
+      <div class="row">
+        <input readonly type="text" class="ui-input" class:invalid={newVersionFsgamePathCheck} bind:value={newVersionFsgamePath} placeholder={$_("app.labels.newVersionFsgamePath")} title={newVersionFsgamePath} />
+        <UiButton icon={FileSearch} onclick={chooseFsgameHandler}>{$_("app.btn.choose")}</UiButton>
+      </div>
+      {#if newVersionFsgamePathCheck}
+        <span class="err">{$_("app.input.checks.newVersionFsgamePathExists")}</span>
+      {/if}
     </div>
-    {#if newVersionFsgamePathCheck}
-      <span class="input-label-2">{$_("app.input.checks.newVersionFsgamePathExists")}</span>
-    {/if}
-  </Bg>
 
-  <Bg>
-    <span>{$_("app.labels.newVersionUserltxPath")}</span>
-    <div class="input-row">
-      <input readonly type="text" bind:value={newVersionUserltxPath} placeholder={$_("app.labels.newVersionUserltxPath")} class="launch-args-input" />
-      <Button onclick={chooseUserltxHandler}>{$_("app.btn.choose")}</Button>
+    <div class="field">
+      <span class="lbl">{$_("app.labels.newVersionUserltxPath")}</span>
+      <div class="row">
+        <input readonly type="text" class="ui-input" class:invalid={newVersionUserltxPathCheck} bind:value={newVersionUserltxPath} placeholder={$_("app.labels.newVersionUserltxPath")} title={newVersionUserltxPath} />
+        <UiButton icon={FileSearch} onclick={chooseUserltxHandler}>{$_("app.btn.choose")}</UiButton>
+      </div>
+      {#if newVersionUserltxPathCheck}
+        <span class="err">{$_("app.input.checks.newVersionUserltxPathExists")}</span>
+      {/if}
     </div>
-    {#if newVersionUserltxPathCheck}
-      <span class="input-label-2">{$_("app.input.checks.newVersionUserltxPathExists")}</span>
-    {/if}
-  </Bg>
+  </div>
 
   {#snippet footer()}
-    <Button onclick={handleAdd}>{$_("app.dlg.add")}</Button>
+    <UiButton variant="ghost" onclick={() => ($showDlgAddVersion = false)}>{$_("app.dlg.no")}</UiButton>
+    <UiButton variant="primary" disabled={!newVersionName.trim() || !newVersionPath.trim()} onclick={handleAdd}>{$_("app.dlg.add")}</UiButton>
   {/snippet}
 </Modal>
 
 <style>
-  span,
-  p {
-    color: white;
-  }
-
-  p {
-    padding-bottom: 10px;
-  }
-
-  .input-row {
+  .form {
     display: flex;
-    gap: 0.75rem;
+    flex-direction: column;
+    gap: 14px;
+    text-align: left;
   }
-
-  .launch-args-input {
-    -webkit-app-region: no-drag;
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .lbl {
+    font-size: var(--fs-sm);
+    color: var(--c-text-2);
+  }
+  .row {
+    display: flex;
+    gap: 8px;
+  }
+  .row input {
     flex: 1;
-    padding: 0.5rem;
-    border: 1px solid #ccc;
-    border-radius: 4px;
-    background-color: rgba(255, 255, 255, 0.8);
+    min-width: 0;
   }
-  .launch-args-input:focus {
-    background-color: rgba(255, 255, 255, 1);
-  }
-
-  .input-label-2 {
-    display: block;
-    margin-bottom: 0.5rem;
-    color: #f55858;
+  .err {
+    font-size: var(--fs-sm);
+    color: var(--c-red-hi);
   }
 </style>

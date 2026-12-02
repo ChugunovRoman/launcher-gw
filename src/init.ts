@@ -30,6 +30,9 @@ export async function init() {
 
   register(Lang.En, () => import('./locales/en.json'));
   register(Lang.Ru, () => import('./locales/ru.json'));
+  // Redesign strings (keys "ui.*"): one fragment per feature, merged into the same locale.
+  for (const loader of Object.values(import.meta.glob('./locales/ui/en/*.json'))) register(Lang.En, loader as any);
+  for (const loader of Object.values(import.meta.glob('./locales/ui/ru/*.json'))) register(Lang.Ru, loader as any);
 
   // Resolve the saved language BEFORE initializing locales so the first
   // frame renders in the correct language (no flicker from ru → en).

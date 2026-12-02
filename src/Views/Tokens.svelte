@@ -1,13 +1,21 @@
 <script lang="ts">
+  // Tokens of the release providers (concept DV-D1t): one card per provider, write-only input.
   import { _ } from "svelte-i18n";
   import { invoke } from "@tauri-apps/api/core";
-  import { loadedTokens, configReady, tokens } from "../store/main";
+  import { ExternalLink } from "lucide-svelte";
+  import { loadedTokens, configReady, tokens, radioApiProvider } from "../store/main";
+  import { navigate } from "../store/menu";
+  import { authorTokenState, type TokenState } from "../lib/addonAuthor";
+  import { Panel, UiButton, Badge } from "../ui";
+  import DevHead from "../Components/Dev/DevHead.svelte";
+  import { tokenMasks, refreshTokenMasks } from "../Components/Dev/devState";
 
   // Tokens are write-only now: get_tokens() returns masked values only,
   // the input is used exclusively to enter a NEW token.
-  let tokenMasks: Record<string, string> = $state({});
   let saving: Record<string, boolean> = $state({});
   let errors: Record<string, string> = $state({});
+  let shown: Record<string, boolean> = $state({});
+  let authorToken = $state<TokenState | null>(null);
 
   function updateToken(id: string, newValue: string) {
     tokens.update((m) => {
@@ -28,21 +36,7 @@
   }
 
   async function refreshMasks() {
-    try {
-      const tokensMap = await invoke<Dict<string>>("get_tokens");
-      // Rebuild from scratch: the backend drops the whole entry for an empty
-      // token, and a merge kept showing the mask of a token already deleted.
-      const next: Record<string, string> = {};
-      for (const id of Object.keys(tokenMasks)) {
-        next[id] = "";
-      }
-      for (const [id, mask] of Object.entries(tokensMap)) {
-        next[id] = mask || "";
-      }
-      tokenMasks = next;
-    } catch (e) {
-      console.error("Failed to load token masks:", e);
-    }
+    await refreshTokenMasks([...$tokens.keys()]);
   }
 
   async function saveToken(id: string) {
@@ -89,10 +83,12 @@
       const providerIds = await invoke<string[]>("get_provider_ids");
       const tokensMap = await invoke<Dict<string>>("get_tokens");
 
+      const masks: Record<string, string> = {};
       for (const id of providerIds) {
         updateToken(id, "");
-        tokenMasks[id] = tokensMap[id] || "";
+        masks[id] = tokensMap[id] || "";
       }
+      tokenMasks.set(masks);
 
       loadedTokens.set(true);
     } catch (e) {
@@ -105,118 +101,223 @@
       loadProviders();
     }
   });
+
+  // The providers are loaded once per session; the masks are re-read on every visit.
+  let masksRefreshed = false;
+  $effect(() => {
+    if ($configReady && $loadedTokens && !masksRefreshed) {
+      masksRefreshed = true;
+      void refreshMasks();
+    }
+  });
+
+  // Addon author token (separate, DPAPI): shown for reference only.
+  $effect(() => {
+    if ($configReady && authorToken === null) {
+      authorTokenState()
+        .then((s) => (authorToken = s))
+        .catch((e) => console.info("author_token_state:", e));
+    }
+  });
 </script>
 
-<div class="releases-view">
-  <h2>{$_("app.labels.tokens")}</h2>
+<div class="tokens-page">
+  <DevHead title={$_("ui.dev.tab.tokens")} note={$_("ui.dev.tokens.headNote")} />
 
-  {#each Array.from($tokens.entries()) as [id, token], index}
-    <div class="input-group">
-      <label class="input-label">{$_(`app.tokens.label.${id}`)}</label>
-      {#if tokenMasks[id]}
-        <div class="current-token">{$_("app.tokens.current")}: {tokenMasks[id]}</div>
-      {/if}
-      {#if errors[id]}
-        <div class="token-error">{$_("app.tokens.saveFailed")}{errors[id]}</div>
-      {/if}
-      <div class="input-row">
-        <input
-          type="password"
-          value={token}
-          oninput={(e: any) => updateToken(id, e.target.value)}
-          placeholder={$_(`app.tokens.label.${id}`)}
-          disabled={saving[id]}
-          class="token-input" />
-        <button type="button" onclick={() => saveToken(id)} class="choose-btn" disabled={!token || saving[id]}>
-          {$_("app.tokens.save")}
-        </button>
-        {#if tokenMasks[id]}
-          <button type="button" onclick={() => deleteToken(id)} class="choose-btn delete-btn" disabled={saving[id]}>
-            {$_("app.tokens.delete")}
-          </button>
-        {/if}
-      </div>
+  <div class="body">
+    <div class="cards">
+      {#each Array.from($tokens.entries()) as [id, token] (id)}
+        {@const mask = $tokenMasks[id] ?? ""}
+        {@const active = id === $radioApiProvider}
+        {@const danger = active && !mask}
+        <Panel tone={danger ? "danger" : "default"}>
+          <div class="card-head">
+            <b class="card-title">{$_(`app.tokens.label.${id}`)}</b>
+            {#if mask}
+              <Badge tone="green">{$_("ui.dev.tokens.set")}</Badge>
+            {:else}
+              <Badge tone={danger ? "red" : "neutral"}>{$_("ui.dev.tokens.notSet")}</Badge>
+            {/if}
+            <span class="prov">
+              {$_("ui.dev.tokens.provider", { values: { id } })}{#if active}&nbsp;·&nbsp;<span class="act">{$_("ui.dev.tokens.active")}</span>{/if}
+            </span>
+          </div>
+
+          {#if danger}
+            <div class="danger-text">{$_("ui.dev.tokens.activeMissing")}</div>
+          {/if}
+          {#if mask}
+            <div class="current">{$_("app.tokens.current")}: <span class="ui-mono">{mask}</span></div>
+          {/if}
+
+          <div class="row">
+            <input
+              type={shown[id] ? "text" : "password"}
+              value={token}
+              oninput={(e: any) => updateToken(id, e.target.value)}
+              placeholder={mask ? $_("ui.dev.tokens.replacePlaceholder") : $_(`app.tokens.label.${id}`)}
+              disabled={saving[id]}
+              class="ui-input"
+              class:invalid={!!errors[id]}
+              autocomplete="off"
+              spellcheck="false" />
+            <UiButton onclick={() => (shown[id] = !shown[id])}>
+              {shown[id] ? $_("app.tokens.hide") : $_("app.tokens.show")}
+            </UiButton>
+          </div>
+
+          {#if errors[id]}
+            <div class="err">{$_("app.tokens.saveFailed")}{errors[id]}</div>
+          {/if}
+
+          <div class="row actions">
+            <UiButton variant="primary" onclick={() => saveToken(id)} disabled={!token || saving[id]} loading={saving[id]}>
+              {$_("app.tokens.save")}
+            </UiButton>
+            {#if mask}
+              <UiButton variant="outline-danger" onclick={() => deleteToken(id)} disabled={saving[id]}>
+                {$_("app.tokens.delete")}
+              </UiButton>
+            {/if}
+          </div>
+        </Panel>
+      {/each}
     </div>
-  {/each}
+
+    <aside class="side">
+      <section>
+        <h3 class="ui-caption">{$_("ui.dev.tokens.whereTitle")}</h3>
+        <p><b>{$_("ui.dev.tab.releases")}</b> — {$_("ui.dev.tokens.whereReleases")}</p>
+        <p><b>{$_("ui.dev.tokens.whereIndexTitle")}</b> — {$_("ui.dev.tokens.whereIndex")}</p>
+        <p><b>{$_("ui.dev.tokens.wherePackTitle")}</b> — {$_("ui.dev.tokens.wherePack")}</p>
+      </section>
+      <section>
+        <h3 class="ui-caption">{$_("ui.dev.tokens.authorTitle")}</h3>
+        <p>{$_("ui.dev.tokens.authorText")}</p>
+        {#if authorToken}
+          <p>
+            {$_("ui.dev.tokens.authorNow")}:
+            {#if authorToken.hasToken}
+              <span class="ui-mono">{authorToken.masked || "—"}</span>
+              {#if authorToken.launcherToken}· {$_("ui.dev.tokens.authorLauncher")}{/if}
+              {#if authorToken.saved && authorToken.encrypted}· {$_("ui.dev.tokens.authorEncrypted")}{/if}
+            {:else}
+              <span class="ui-dim">{$_("ui.dev.tokens.notSet")}</span>
+            {/if}
+          </p>
+        {/if}
+        <button class="ui-link link" onclick={() => navigate("addonAuthor")}>
+          {$_("ui.dev.tokens.openAuthor")}
+          <ExternalLink size={12} />
+        </button>
+      </section>
+      <section>
+        <h3 class="ui-caption">{$_("ui.dev.tokens.activeTitle")}</h3>
+        <p>
+          {$_(`app.servers.${$radioApiProvider}`, { default: $radioApiProvider })} ({$radioApiProvider}) · {$_("ui.dev.tokens.activeWhere")}
+        </p>
+      </section>
+    </aside>
+  </div>
 </div>
 
 <style>
-  h2 {
-    margin-bottom: 4rem;
-  }
-
-  .releases-view {
-    padding: 1.5rem;
-    margin: 0 auto;
-    font-family: system-ui, sans-serif;
-  }
-
-  .input-group {
-    margin-bottom: 1.25rem;
-  }
-
-  .input-label {
-    display: block;
-    margin-bottom: 0.5rem;
-    color: #fff;
-    font-weight: 500;
-  }
-
-  .current-token {
-    margin-bottom: 0.5rem;
-    color: #bbb;
-    font-size: 0.9rem;
-  }
-
-  .token-error {
-    margin-bottom: 0.5rem;
-    color: #ff6b6b;
-    font-size: 0.85rem;
-  }
-
-  .input-row {
-    -webkit-app-region: no-drag;
+  .tokens-page {
     display: flex;
-    gap: 0.5rem;
-    margin-bottom: 2.5rem;
+    flex-direction: column;
+    min-height: 100%;
   }
-  .token-input {
-    -webkit-app-region: no-drag;
+  .body {
     flex: 1;
-    padding: 0.5rem;
-    border: 1px solid #ccc;
-    border-radius: 4px;
-    background-color: rgba(255, 255, 255, 0.8);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 260px;
+    min-height: 0;
   }
-  .token-input:focus {
-    background-color: rgba(255, 255, 255, 1);
+  .cards {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 18px 20px;
+    min-width: 0;
   }
-
-  .choose-btn {
-    -webkit-app-region: no-drag;
-    padding: 0.5rem 1rem;
-    color: #fff;
-    background-color: rgba(61, 93, 236, 0.8);
-    border: none;
-    border-radius: 3px;
-    cursor: pointer;
-    transition: background-color 0.15s ease;
+  .card-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 8px;
+    flex-wrap: wrap;
   }
-
-  .choose-btn:hover:not(:disabled) {
-    background-color: rgba(61, 93, 236, 1);
+  .card-title {
+    font-weight: 600;
+    font-size: var(--fs-lg);
+    color: var(--c-text);
   }
-
-  .choose-btn:disabled {
-    opacity: 0.5;
-    cursor: default;
+  .prov {
+    margin-left: auto;
+    font-size: var(--fs-sm);
+    color: var(--c-text-3);
   }
-
-  .delete-btn {
-    background-color: rgba(200, 60, 60, 0.8);
+  .prov .act {
+    color: var(--c-amber-hi);
   }
-
-  .delete-btn:hover:not(:disabled) {
-    background-color: rgba(200, 60, 60, 1);
+  .danger-text {
+    color: var(--c-red-hi);
+    font-size: var(--fs-sm);
+    margin-bottom: 8px;
+  }
+  .current {
+    font-size: var(--fs-sm);
+    color: var(--c-text-2);
+    margin-bottom: 8px;
+  }
+  .current .ui-mono {
+    color: var(--c-text);
+  }
+  .row {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+  }
+  .row .ui-input {
+    flex: 1;
+  }
+  .row.actions {
+    margin-top: 10px;
+  }
+  .err {
+    margin-top: 8px;
+    padding-left: 10px;
+    border-left: 2px solid var(--c-red);
+    color: var(--c-red-hi);
+    font-size: var(--fs-sm);
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .side {
+    border-left: 1px solid var(--c-line);
+    background: rgba(16, 18, 19, 0.55);
+    padding: 18px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+  .side .ui-caption {
+    font-size: var(--fs-sm);
+    margin-bottom: 8px;
+  }
+  .side p {
+    margin: 0 0 6px;
+    font-size: var(--fs-sm);
+    color: var(--c-text-2);
+    word-break: break-word;
+  }
+  .side p b {
+    color: var(--c-text);
+  }
+  .link {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: var(--fs-sm);
   }
 </style>

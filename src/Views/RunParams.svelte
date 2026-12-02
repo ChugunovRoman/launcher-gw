@@ -1,13 +1,14 @@
 <script lang="ts">
   import { _ } from "svelte-i18n";
   import { invoke } from "@tauri-apps/api/core";
-  import { appConfig, configReady, startupState, showDlgMaxPerformancePresetWarning } from "../store/main";
+  import { RotateCcw, Eraser } from "lucide-svelte";
+  import { appConfig, configReady, startupState } from "../store/main";
+  import { selectedVersion } from "../store/upload";
   import { ALIFE_DEFAULTS, ALIFE_RANGES, FPS_LIMIT_DEFAULT, FPS_LIMIT_OPTIONS, FPS_LIMIT_UNLIMITED, LangType, RenderType, ScopeType } from "../consts";
   import { BiMap } from "../utils/BiMap";
 
-  import Scroll from "../Components/Scroll.svelte";
-  import TrackBar from "../Components/TrackBar.svelte";
-  import Bg from "../Components/Bg.svelte";
+  import { Toggle, UiButton } from "../ui";
+  import { SettingsPage, Section, FieldRow, ProfileBar, Callout, Segmented, Slider, type NavItem, type SaveStatus, type BarAction } from "../ui/settings";
 
   const langMap = new BiMap<LangType, string>([
     [LangType.Rus, "Русский"],
@@ -28,17 +29,13 @@
 
   const MAX_PERFORMANCE_PRESET_ID = "max_performance";
 
-  let saving = $state(false);
-  let saving2 = $state(false);
-  /// Result of the last save: empty while everything was written, otherwise a
-  /// localized line saying what the launcher could NOT apply. The command used
-  /// to answer plain success even when nothing had been patched.
-  let applyStatus = $state("");
-
   /// Mirrors handlers::user_ltx::ApplyOutcome (serde camelCase).
   type ApplyOutcome = "applied" | "skippedNoVersion" | "skippedNoFile" | "skippedNoSection" | "skippedDisabled" | "failed";
   type RunParamsApplyStatus = { userLtx: ApplyOutcome; alifeLtx: ApplyOutcome };
 
+  /// Result of the last save: empty while everything was written, otherwise a
+  /// localized line saying what the launcher could NOT apply. The command used
+  /// to answer plain success even when nothing had been patched.
   function applyStatusText(status: RunParamsApplyStatus): string {
     // user.ltx is only ever skipped when no installed version is active —
     // then nothing at all was patched, so this message wins.
@@ -60,54 +57,148 @@
     }
   }
 
-  // Состояния формы
-  let fov = $state(50);
-  let hudFov = $state(60);
-  let launchArgs = $state("");
-  let selectedResolution = $state("");
-  let vsyncEnabled = $state(true);
-  let selectedFpsLimit = $state<number>(FPS_LIMIT_DEFAULT);
-  let selectedLang = $state(langMap.getValue(LangType.Rus) || "");
-  let selectedRenderer = $state(renderersMap.getValue(RenderType.RendererR4) || "");
-  let selectedScope = $state(scopesMap.getValue(ScopeType.Scopes2dStatic) || "");
+  // The whole form is one object; `initial` is the copy loaded from (or last written to) the config.
+  type Form = {
+    launchArgs: string;
+    selectedResolution: string;
+    windowedMode: boolean;
+    selectedRenderer: string;
+    selectedFpsLimit: number;
+    vsyncEnabled: boolean;
+    selectedLang: string;
+    fontLegacy: boolean;
+    fov: number;
+    hudFov: number;
+    selectedScope: string;
+    waitForKeypress: boolean;
+    noStaging: boolean;
+    noPrefetch: boolean;
+    useSpawner: boolean;
+    uiDebug: boolean;
+    checks: boolean;
+    debugSpawn: boolean;
+    showFps: boolean;
+    showIds: boolean;
+    godMode: boolean;
+    unlimitedAmmo: boolean;
+    selectedPresetId: string;
+    applyPresetOnLaunch: boolean;
+    // User-editable A-Life settings; they override the preset values in alife.ltx
+    objectsPerUpdate: number;
+    positionUpdateIntervalMs: number;
+    processTime: number;
+    switchDistance: number;
+  };
+  type Key = keyof Form;
+
+  function defaults(): Form {
+    return {
+      launchArgs: "",
+      selectedResolution: "",
+      windowedMode: true,
+      selectedRenderer: renderersMap.getValue(RenderType.RendererR4) || "",
+      selectedFpsLimit: FPS_LIMIT_DEFAULT,
+      vsyncEnabled: true,
+      selectedLang: langMap.getValue(LangType.Rus) || "",
+      fontLegacy: false,
+      fov: 50,
+      hudFov: 60,
+      selectedScope: scopesMap.getValue(ScopeType.Scopes2dStatic) || "",
+      waitForKeypress: true,
+      noStaging: false,
+      noPrefetch: false,
+      useSpawner: false,
+      uiDebug: false,
+      checks: false,
+      debugSpawn: false,
+      showFps: false,
+      showIds: false,
+      godMode: false,
+      unlimitedAmmo: false,
+      selectedPresetId: "",
+      applyPresetOnLaunch: true,
+      objectsPerUpdate: ALIFE_DEFAULTS.objects_per_update,
+      positionUpdateIntervalMs: ALIFE_DEFAULTS.position_update_interval_ms,
+      processTime: ALIFE_DEFAULTS.process_time,
+      switchDistance: ALIFE_DEFAULTS.switch_distance,
+    };
+  }
+
+  let form = $state<Form>(defaults());
+  let initial = $state<Form>(defaults());
+  let loaded = $state(false);
+  let saving = $state(false);
+  let saveStatus = $state<SaveStatus>(null);
+  let query = $state("");
+  let onlyChanged = $state(false);
+  let showMaxPerfWarning = $state(false);
+  let hidingWarning = $state(false);
+
   let presets = $state<IndexPreset[]>([]);
-  let selectedPresetId = $state("");
-  let applyPresetOnLaunch = $state(true);
-
-  // User-editable A-Life settings; they override the preset values in alife.ltx
-  let objectsPerUpdate = $state<number>(ALIFE_DEFAULTS.objects_per_update);
-  let positionUpdateIntervalMs = $state<number>(ALIFE_DEFAULTS.position_update_interval_ms);
-  let processTime = $state<number>(ALIFE_DEFAULTS.process_time);
-  let switchDistance = $state<number>(ALIFE_DEFAULTS.switch_distance);
-
-  // Флаги
-  let uiDebug = $state(false);
-  let checks = $state(false);
-  let debugSpawn = $state(false);
-  let useSpawner = $state(false);
-  let noStaging = $state(false);
-  let waitForKeypress = $state(true);
-  let noPrefetch = $state(false);
-  let windowedMode = $state(true);
-
-  // Cheats / debug user.ltx props
-  let godMode = $state(false);
-  let unlimitedAmmo = $state(false);
-  let showFps = $state(false);
-  let showIds = $state(false);
-  let fontLegacy = $state(false);
-
-  // Моковые разрешения (замените на вызов Tauri команды позже)
   let resolutions = $state(["800x600 (60Hz)"]);
-  let latestResolutions = $state("800x600 (60Hz)");
 
-  function clearLaunchArgs() {
-    launchArgs = "";
+  // Field registry: section, label, tech key (separate mono chip), how a value is shown in "was: X".
+  type Field = { section: string; label: () => string; techKey?: string; fmt?: (v: any) => string };
+  const onOff = (v: boolean) => (v ? $_("ui.service.page.on") : $_("ui.service.page.off"));
+  const FIELDS: Record<Key, Field> = {
+    launchArgs: { section: "args", label: () => $_("ui.service.rp.f.args"), fmt: (v) => v || "—" },
+    selectedResolution: { section: "screen", label: () => $_("ui.service.rp.f.resolution") },
+    windowedMode: { section: "screen", label: () => $_("app.params.windowed"), fmt: onOff },
+    selectedRenderer: { section: "screen", label: () => $_("ui.service.rp.f.renderer"), fmt: (v) => $_(`app.renderer.${v}`) },
+    selectedFpsLimit: { section: "screen", label: () => $_("ui.service.rp.f.fpsLimit"), techKey: "rs_fps_limit", fmt: (v) => fpsLabel(v) },
+    vsyncEnabled: { section: "screen", label: () => $_("app.params.vsync"), fmt: onOff },
+    selectedLang: { section: "lang", label: () => $_("ui.service.rp.f.lang") },
+    fontLegacy: { section: "lang", label: () => $_("ui.service.rp.f.fontLegacy"), techKey: "r_font_legacy", fmt: onOff },
+    fov: { section: "camera", label: () => $_("app.params.fov") },
+    hudFov: { section: "camera", label: () => $_("app.params.hudFov") },
+    selectedScope: { section: "camera", label: () => $_("ui.service.rp.f.scope"), fmt: (v) => $_(`app.scopes.${v}`) },
+    waitForKeypress: { section: "loading", label: () => $_("app.params.presskey"), fmt: onOff },
+    noStaging: { section: "loading", label: () => $_("ui.service.rp.f.noStaging"), techKey: "-no_staging", fmt: onOff },
+    noPrefetch: { section: "loading", label: () => $_("ui.service.rp.f.noPrefetch"), techKey: "-noprefetch", fmt: onOff },
+    useSpawner: { section: "debug", label: () => $_("ui.service.rp.f.dbg"), techKey: "-dbg", fmt: onOff },
+    uiDebug: { section: "debug", label: () => $_("ui.service.rp.f.uidbg"), techKey: "-uidbg", fmt: onOff },
+    checks: { section: "debug", label: () => $_("ui.service.rp.f.checks"), techKey: "-checks", fmt: onOff },
+    debugSpawn: { section: "debug", label: () => $_("ui.service.rp.f.dbgsspwn"), techKey: "-dbgsspwn", fmt: onOff },
+    showFps: { section: "debug", label: () => $_("ui.service.rp.f.showFps"), techKey: "rs_fps", fmt: onOff },
+    showIds: { section: "debug", label: () => $_("ui.service.rp.f.showIds"), techKey: "rs_ids", fmt: onOff },
+    godMode: { section: "cheats", label: () => $_("ui.service.rp.f.godMode"), techKey: "g_god", fmt: onOff },
+    unlimitedAmmo: { section: "cheats", label: () => $_("ui.service.rp.f.unlimitedAmmo"), techKey: "g_unlimitedammo", fmt: onOff },
+    selectedPresetId: { section: "preset", label: () => $_("ui.service.rp.f.preset"), fmt: (v) => (v ? $_(`app.presets.${v}`) : "—") },
+    applyPresetOnLaunch: { section: "preset", label: () => $_("app.params.applyPresetOnLaunch"), fmt: onOff },
+    objectsPerUpdate: { section: "alife", label: () => $_("app.params.objectsPerUpdate"), techKey: "objects_per_update" },
+    positionUpdateIntervalMs: { section: "alife", label: () => $_("app.params.positionUpdateIntervalMs"), techKey: "position_update_interval" },
+    processTime: { section: "alife", label: () => $_("app.params.processTime"), techKey: "process_time" },
+    switchDistance: { section: "alife", label: () => $_("app.params.switchDistance"), techKey: "switch_distance" },
+  };
+  const KEYS = Object.keys(FIELDS) as Key[];
+
+  function fpsLabel(limit: number): string {
+    return limit === FPS_LIMIT_UNLIMITED ? $_("app.params.fpsLimitUnlimited") : String(limit);
+  }
+
+  let changedKeys = $derived(loaded ? KEYS.filter((k) => form[k] !== initial[k]) : []);
+  let dirty = $derived(changedKeys.map((k) => ({ id: k, label: FIELDS[k].label() })));
+
+  const isChanged = (k: Key) => changedKeys.includes(k);
+  const was = (k: Key) => {
+    const f = FIELDS[k];
+    return f.fmt ? f.fmt(initial[k]) : String(initial[k]);
+  };
+  const sectionChanged = (s: string) => changedKeys.some((k) => FIELDS[k].section === s);
+  const sectionKeys = (s: string) => KEYS.filter((k) => FIELDS[k].section === s);
+
+  function resetSection(s: string) {
+    for (const k of sectionKeys(s)) (form as any)[k] = initial[k];
+  }
+
+  function revert() {
+    form = { ...initial };
+    showMaxPerfWarning = false;
   }
 
   // Preset alife values come as strings from the index — parse, fall back to
   // the default and clamp into the UI range (a value beyond max would push
-  // the TrackBar thumb outside the track).
+  // the slider thumb outside the track).
   function num(raw: unknown, key: keyof typeof ALIFE_DEFAULTS): number {
     const range = ALIFE_RANGES[key];
     const parsed = typeof raw === "string" ? Number(raw) : raw;
@@ -118,65 +209,80 @@
   // Selecting a preset resets manual alife edits to the preset's values;
   // keys missing from the preset fall back to the defaults.
   function applyPresetToAlifeControls() {
-    const alife = presets.find((p) => p.id === selectedPresetId)?.alife ?? {};
-    objectsPerUpdate = num(alife.objects_per_update, "objects_per_update");
-    positionUpdateIntervalMs = num(alife.position_update_interval_ms, "position_update_interval_ms");
-    processTime = num(alife.process_time, "process_time");
-    switchDistance = num(alife.switch_distance, "switch_distance");
+    const alife = presets.find((p) => p.id === form.selectedPresetId)?.alife ?? {};
+    form.objectsPerUpdate = num(alife.objects_per_update, "objects_per_update");
+    form.positionUpdateIntervalMs = num(alife.position_update_interval_ms, "position_update_interval_ms");
+    form.processTime = num(alife.process_time, "process_time");
+    form.switchDistance = num(alife.switch_distance, "switch_distance");
   }
 
-  async function handlePresetChange() {
+  // The "max performance" warning is an inline callout now (was a modal); "don't show again" keeps the same flag.
+  function handlePresetChange(id: string) {
+    form.selectedPresetId = id;
     applyPresetToAlifeControls();
-    if (selectedPresetId !== MAX_PERFORMANCE_PRESET_ID) return;
-    if ($appConfig.hide_max_perf_preset_warning) return;
-    $showDlgMaxPerformancePresetWarning = true;
+    showMaxPerfWarning = id === MAX_PERFORMANCE_PRESET_ID && !$appConfig.hide_max_perf_preset_warning;
+  }
+
+  async function hideMaxPerfWarningForever() {
+    hidingWarning = true;
+    try {
+      await invoke<void>("set_hide_max_perf_preset_warning", { value: true });
+      appConfig.update((cfg) => ({ ...cfg, hide_max_perf_preset_warning: true }));
+      showMaxPerfWarning = false;
+    } catch (e) {
+      console.error("set_hide_max_perf_preset_warning failed:", e);
+    } finally {
+      hidingWarning = false;
+    }
   }
 
   async function handleSave() {
+    if (saving) return;
+    const f = form;
     const runParams: RunParams = {
-      cmd_params: launchArgs,
-      check_spawner: useSpawner,
-      check_wait_press_any_key: waitForKeypress,
-      check_without_cache: noPrefetch,
-      check_vsync: vsyncEnabled,
-      rs_fps_limit: selectedFpsLimit,
-      check_no_staging: noStaging,
-      windowed_mode: windowedMode,
-      ui_debug: uiDebug,
-      checks,
-      debug_spawn: debugSpawn,
-      vid_mode: selectedResolution,
-      lang: langMap.getKey(selectedLang) || LangType.Rus,
-      render: renderersMap.getKey(selectedRenderer) || RenderType.RendererR4,
-      fov,
-      hud_fov: Number(Number(hudFov / 100).toFixed(2)),
-      god_mode: godMode,
-      unlimited_ammo: unlimitedAmmo,
-      show_fps: showFps,
-      show_ids: showIds,
-      font_legacy: fontLegacy,
-      scope_type: scopesMap.getKey(selectedScope) || ScopeType.Scopes2dStatic,
-      selected_preset_id: selectedPresetId,
-      apply_preset_on_launch: applyPresetOnLaunch,
-      alife_objects_per_update: objectsPerUpdate,
-      alife_position_update_interval_ms: positionUpdateIntervalMs,
-      alife_process_time: processTime,
-      alife_switch_distance: switchDistance,
+      cmd_params: f.launchArgs,
+      check_spawner: f.useSpawner,
+      check_wait_press_any_key: f.waitForKeypress,
+      check_without_cache: f.noPrefetch,
+      check_vsync: f.vsyncEnabled,
+      rs_fps_limit: f.selectedFpsLimit,
+      check_no_staging: f.noStaging,
+      windowed_mode: f.windowedMode,
+      ui_debug: f.uiDebug,
+      checks: f.checks,
+      debug_spawn: f.debugSpawn,
+      vid_mode: f.selectedResolution,
+      lang: langMap.getKey(f.selectedLang) || LangType.Rus,
+      render: renderersMap.getKey(f.selectedRenderer) || RenderType.RendererR4,
+      fov: f.fov,
+      hud_fov: Number(Number(f.hudFov / 100).toFixed(2)),
+      god_mode: f.godMode,
+      unlimited_ammo: f.unlimitedAmmo,
+      show_fps: f.showFps,
+      show_ids: f.showIds,
+      font_legacy: f.fontLegacy,
+      scope_type: scopesMap.getKey(f.selectedScope) || ScopeType.Scopes2dStatic,
+      selected_preset_id: f.selectedPresetId,
+      apply_preset_on_launch: f.applyPresetOnLaunch,
+      alife_objects_per_update: f.objectsPerUpdate,
+      alife_position_update_interval_ms: f.positionUpdateIntervalMs,
+      alife_process_time: f.processTime,
+      alife_switch_distance: f.switchDistance,
       alife_overrides_initialized: true,
     };
+    const written = { ...f };
+    saving = true;
     try {
       const status = await invoke<RunParamsApplyStatus>("update_run_params", { runParams });
-      applyStatus = applyStatusText(status);
+      const text = applyStatusText(status);
+      initial = written;
+      saveStatus = text ? { tone: "warn", text } : { tone: "ok", text: $_("ui.service.save.savedAt", { values: { time: new Date().toLocaleTimeString() } }) };
     } catch (e) {
       console.error("update_run_params failed:", e);
-      applyStatus = $_("app.runParams.apply.error");
-
-      return;
+      saveStatus = { tone: "error", text: $_("app.runParams.apply.error") };
+    } finally {
+      saving = false;
     }
-    saving = true;
-    setTimeout(() => (saving2 = true), 500);
-    setTimeout(() => (saving = false), 1000);
-    setTimeout(() => (saving2 = false), 1500);
   }
 
   $effect(() => {
@@ -184,46 +290,57 @@
       Promise.all([invoke<AppConfig>("get_config"), invoke<IndexPreset[]>("get_presets")]).then(([config, loadedPresets]) => {
         presets = loadedPresets;
         resolutions = config.vid_modes;
-        latestResolutions = config.vid_mode_latest;
-        launchArgs = config.run_params.cmd_params;
-        useSpawner = config.run_params.check_spawner;
-        waitForKeypress = config.run_params.check_wait_press_any_key;
-        noPrefetch = config.run_params.check_without_cache;
-        vsyncEnabled = config.run_params.check_vsync;
-        // An unknown saved value (hand-edited config) would leave the select
-        // blank — fall back to the default so the next save writes a valid one.
-        selectedFpsLimit = FPS_LIMIT_OPTIONS.includes(config.run_params.rs_fps_limit) ? config.run_params.rs_fps_limit : FPS_LIMIT_DEFAULT;
-        noStaging = config.run_params.check_no_staging;
-        windowedMode = config.run_params.windowed_mode;
-        uiDebug = config.run_params.ui_debug;
-        checks = config.run_params.checks;
-        debugSpawn = config.run_params.debug_spawn;
-        // An empty/unknown saved value left the select blank, and saving then
-        // wrote an empty vid_mode — default to the best mode (list is sorted best-first).
-        selectedResolution = config.vid_modes.includes(config.run_params.vid_mode)
-          ? config.run_params.vid_mode
-          : (config.vid_modes[0] ?? config.run_params.vid_mode);
-        selectedLang = langMap.getValue(config.run_params.lang as LangType)!;
-        selectedRenderer = renderersMap.getValue(config.run_params.render as RenderType)!;
-        fov = config.run_params.fov;
-        hudFov = Math.round(config.run_params.hud_fov * 100);
-        godMode = config.run_params.god_mode;
-        unlimitedAmmo = config.run_params.unlimited_ammo;
-        showFps = config.run_params.show_fps;
-        showIds = config.run_params.show_ids;
-        fontLegacy = config.run_params.font_legacy;
-        selectedScope = scopesMap.getValue(config.run_params.scope_type as ScopeType)!;
-        selectedPresetId = config.run_params.selected_preset_id || "";
-        applyPresetOnLaunch = config.run_params.apply_preset_on_launch;
-        objectsPerUpdate = num(config.run_params.alife_objects_per_update, "objects_per_update");
-        positionUpdateIntervalMs = num(config.run_params.alife_position_update_interval_ms, "position_update_interval_ms");
-        processTime = num(config.run_params.alife_process_time, "process_time");
-        switchDistance = num(config.run_params.alife_switch_distance, "switch_distance");
+        const rp = config.run_params;
+        const next: Form = {
+          ...defaults(),
+          launchArgs: rp.cmd_params,
+          useSpawner: rp.check_spawner,
+          waitForKeypress: rp.check_wait_press_any_key,
+          noPrefetch: rp.check_without_cache,
+          vsyncEnabled: rp.check_vsync,
+          // An unknown saved value (hand-edited config) would leave the select
+          // blank — fall back to the default so the next save writes a valid one.
+          selectedFpsLimit: FPS_LIMIT_OPTIONS.includes(rp.rs_fps_limit) ? rp.rs_fps_limit : FPS_LIMIT_DEFAULT,
+          noStaging: rp.check_no_staging,
+          windowedMode: rp.windowed_mode,
+          uiDebug: rp.ui_debug,
+          checks: rp.checks,
+          debugSpawn: rp.debug_spawn,
+          // An empty/unknown saved value left the select blank, and saving then
+          // wrote an empty vid_mode — default to the best mode (list is sorted best-first).
+          selectedResolution: config.vid_modes.includes(rp.vid_mode) ? rp.vid_mode : (config.vid_modes[0] ?? rp.vid_mode),
+          selectedLang: langMap.getValue(rp.lang as LangType)!,
+          selectedRenderer: renderersMap.getValue(rp.render as RenderType)!,
+          fov: rp.fov,
+          hudFov: Math.round(rp.hud_fov * 100),
+          godMode: rp.god_mode,
+          unlimitedAmmo: rp.unlimited_ammo,
+          showFps: rp.show_fps,
+          showIds: rp.show_ids,
+          fontLegacy: rp.font_legacy,
+          selectedScope: scopesMap.getValue(rp.scope_type as ScopeType)!,
+          selectedPresetId: rp.selected_preset_id || "",
+          applyPresetOnLaunch: rp.apply_preset_on_launch,
+          objectsPerUpdate: num(rp.alife_objects_per_update, "objects_per_update"),
+          positionUpdateIntervalMs: num(rp.alife_position_update_interval_ms, "position_update_interval_ms"),
+          processTime: num(rp.alife_process_time, "process_time"),
+          switchDistance: num(rp.alife_switch_distance, "switch_distance"),
+        };
+        form = next;
         // Migration: a config saved before the overrides existed keeps the
         // preset's values in the controls until the first explicit save, so
         // what the user sees matches what actually goes into alife.ltx.
-        if (!config.run_params.alife_overrides_initialized && selectedPresetId) {
+        if (!rp.alife_overrides_initialized && form.selectedPresetId) {
           applyPresetToAlifeControls();
+        }
+        initial = { ...form };
+        loaded = true;
+        // Browser mock only (`?demoDirty=1`): a few unsaved edits for UI screenshots.
+        if (import.meta.env.MODE === "mock" && new URLSearchParams(window.location.search).has("demoDirty")) {
+          form.fov = form.fov + 15;
+          form.selectedFpsLimit = FPS_LIMIT_OPTIONS.find((l) => l !== form.selectedFpsLimit) ?? form.selectedFpsLimit;
+          form.useSpawner = !form.useSpawner;
+          form.objectsPerUpdate = Math.min(ALIFE_RANGES.objects_per_update.max, form.objectsPerUpdate + 10);
         }
       });
     }
@@ -241,617 +358,293 @@
         .catch((e) => console.error("get_presets refresh failed:", e));
     }
   });
+
+  let presetItems = $derived(presets.map((p) => ({ value: p.id, label: $_(`app.presets.${p.id}`) })));
+  let presetActions = $derived<BarAction[]>([
+    {
+      id: "resetAlife",
+      label: $_("ui.service.rp.resetAlife"),
+      icon: RotateCcw,
+      disabled: !form.selectedPresetId || presets.length === 0,
+      title: $_("ui.service.rp.resetAlifeHint"),
+      onclick: applyPresetToAlifeControls,
+    },
+  ]);
+
+  const SECTIONS = ["args", "screen", "lang", "camera", "loading", "debug", "cheats", "alife"] as const;
+  const sectionTitle = (s: string) => $_(`ui.service.rp.s.${s}`);
+  let nav = $derived<NavItem[]>(
+    SECTIONS.map((s) => ({
+      id: s,
+      label: sectionTitle(s),
+      count: sectionKeys(s).length,
+      changed: sectionChanged(s),
+    })),
+  );
+  let langOptions = $derived([...langMap].map(([, name]) => ({ value: name, label: name })));
 </script>
 
-<div class="launch-params-view">
-  <h2>{$_("app.labels.runparams")}</h2>
+<SettingsPage
+  over={$_("ui.service.over.game", { values: { version: $selectedVersion ?? "—" } })}
+  title={$_("ui.nav.runParams")}
+  subtitle={$_("ui.service.rp.subtitle")}
+  saveMode="explicit"
+  {nav}
+  searchable
+  searchPlaceholder={$_("ui.service.rp.search")}
+  bind:query
+  changedFilter
+  bind:onlyChanged
+  {dirty}
+  onSave={handleSave}
+  onRevert={revert}
+  {saving}
+  status={saveStatus}
+  loading={!loaded}>
+  {#snippet bar()}
+    <ProfileBar
+      caption={$_("ui.service.rp.preset")}
+      items={presetItems}
+      value={form.selectedPresetId}
+      placeholder={$_("app.presets.placeholder")}
+      onchange={handlePresetChange}
+      selectTitle={presets.length === 0 ? $_("ui.service.rp.noPresets") : undefined}
+      actions={presetActions}>
+      {#snippet extra()}
+        <Toggle bind:checked={form.applyPresetOnLaunch} label={$_("app.params.applyPresetOnLaunch")} />
+        {#if isChanged("selectedPresetId") || isChanged("applyPresetOnLaunch")}<span class="mk" title={$_("ui.service.page.changed")}></span>{/if}
+      {/snippet}
+      {#snippet below()}
+        {#if loaded && presets.length === 0}
+          <span class="note">{$_("ui.service.rp.noPresets")}</span>
+        {/if}
+        {#if showMaxPerfWarning}
+          <Callout tone="warn" text={$_("app.dlg.presetMaxPerformanceWarning")} onclose={() => (showMaxPerfWarning = false)}>
+            {#snippet actions()}
+              <UiButton size="sm" loading={hidingWarning} onclick={hideMaxPerfWarningForever}>{$_("app.dlg.dontShowAgain")}</UiButton>
+            {/snippet}
+          </Callout>
+        {/if}
+      {/snippet}
+    </ProfileBar>
+  {/snippet}
 
-  <Scroll value={240}>
-    <!-- Поле для ключей запуска -->
-    <Bg>
-      <div class="input-row">
-        <input type="text" bind:value={launchArgs} placeholder={$_("app.labels.runparams_holder")} class="launch-args-input" />
-        <button type="button" onclick={clearLaunchArgs} class="clear-btn"> {$_("app.btn.clear")} </button>
-      </div>
-    </Bg>
-
-    <div style="margin-bottom: 30px;" />
-
-    <div class="optview">
-      <div class="item">
-        <Bg>
-          <div class="opt">
-            <span>
-              {$_("app.params.screen")}
-            </span>
-            <div class="options-row">
-              <label class="checkbox-label">
-                <select bind:value={selectedResolution}>
-                  {#each resolutions as res}
-                    <option value={res}>{res}</option>
-                  {/each}
-                </select>
-              </label>
-            </div>
-          </div>
-          <div class="opt">
-            <span>
-              {$_("app.params.gameLang")}
-            </span>
-            <div class="options-row">
-              <label class="checkbox-label">
-                <select bind:value={selectedLang}>
-                  {#each langMap as [type, name]}
-                    <option value={name}>{name}</option>
-                  {/each}
-                </select>
-              </label>
-            </div>
-          </div>
-          <div class="opt">
-            <span>
-              {$_("app.params.renderer")}
-            </span>
-            <div class="options-row">
-              <label class="checkbox-label">
-                <select bind:value={selectedRenderer}>
-                  {#each renderersMap as [type, name]}
-                    <option value={name}>{$_(`app.renderer.${name}`)}</option>
-                  {/each}
-                </select>
-              </label>
-            </div>
-          </div>
-          <div class="opt">
-            <span>
-              {$_("app.params.fpsLimit")}
-            </span>
-            <div class="options-row">
-              <label class="checkbox-label">
-                <select bind:value={selectedFpsLimit}>
-                  {#each FPS_LIMIT_OPTIONS as limit}
-                    <option value={limit}>
-                      {limit === FPS_LIMIT_UNLIMITED ? $_("app.params.fpsLimitUnlimited") : limit}
-                    </option>
-                  {/each}
-                </select>
-              </label>
-            </div>
-          </div>
-          {#if presets.length > 0}
-            <div class="opt">
-              <span>
-                {$_("app.params.preset")}
-              </span>
-              <div class="options-row">
-                <label class="checkbox-label">
-                  <select bind:value={selectedPresetId} onchange={handlePresetChange}>
-                    <option value="" disabled>{$_("app.presets.placeholder")}</option>
-                    {#each presets as preset}
-                      <option value={preset.id}>{$_(`app.presets.${preset.id}`)}</option>
-                    {/each}
-                  </select>
-                </label>
-              </div>
-            </div>
-            <label class="checkbox-label checkbox-label-preset-toggle">
-              <input type="checkbox" bind:checked={applyPresetOnLaunch} />
-              <span>{$_("app.params.applyPresetOnLaunch")}</span>
-            </label>
-          {/if}
-
-          <div class="opt">
-            <span>
-              {$_("app.params.fov")}: {fov}
-            </span>
-            <div style="width: 100%">
-              <TrackBar bind:value={fov} min={50} max={200} step={1} />
-            </div>
-          </div>
-          <div class="opt">
-            <span>
-              {$_("app.params.hudFov")}: {hudFov}
-            </span>
-            <div style="width: 100%">
-              <TrackBar bind:value={hudFov} min={10} max={100} step={1} />
-            </div>
-          </div>
-          <div class="opt">
-            <span>
-              {$_("app.params.scopeType")}
-            </span>
-            <div class="scope-control">
-              <div class="options-row">
-                <label class="checkbox-label">
-                  <select bind:value={selectedScope}>
-                    {#each scopesMap as [type, name]}
-                      <option value={name}>{$_(`app.scopes.${name}`)}</option>
-                    {/each}
-                  </select>
-                </label>
-              </div>
-              <img src={`/static/g_3d_scopes/${selectedScope}.png`} alt={$_(`app.scopes.${selectedScope}`)} class="scope-preview-img" />
-            </div>
-          </div>
-        </Bg>
-      </div>
-      <div class="item">
-        <Bg>
-          <label class="checkbox-label">
-            <div class="opt check">
-              <div class="checkbox-label">
-                <input type="checkbox" bind:checked={windowedMode} />
-              </div>
-              <span>
-                {$_("app.params.windowed")}
-              </span>
-            </div>
-          </label>
-          <label class="checkbox-label">
-            <div class="opt check">
-              <div class="checkbox-label">
-                <input type="checkbox" bind:checked={vsyncEnabled} />
-              </div>
-              <span>
-                {$_("app.params.vsync")}
-              </span>
-            </div>
-          </label>
-          <label class="checkbox-label">
-            <div class="opt check">
-              <div class="checkbox-label">
-                <input type="checkbox" bind:checked={waitForKeypress} />
-              </div>
-              <span>
-                {$_("app.params.presskey")}
-              </span>
-            </div>
-          </label>
-          <label class="checkbox-label">
-            <div class="opt check">
-              <div class="checkbox-label">
-                <input type="checkbox" bind:checked={noStaging} />
-              </div>
-              <span>
-                {$_("app.params.nostaging")}
-              </span>
-            </div>
-          </label>
-          <label class="checkbox-label">
-            <div class="opt check">
-              <div class="checkbox-label">
-                <input type="checkbox" bind:checked={noPrefetch} />
-              </div>
-              <span>
-                {$_("app.params.noprefetch")}
-              </span>
-            </div>
-          </label>
-          <label class="checkbox-label">
-            <div class="opt check">
-              <div class="checkbox-label">
-                <input type="checkbox" bind:checked={useSpawner} />
-              </div>
-              <span>
-                {$_("app.params.dbg")}
-              </span>
-            </div>
-          </label>
-          <label class="checkbox-label">
-            <div class="opt check">
-              <div class="checkbox-label">
-                <input type="checkbox" bind:checked={uiDebug} />
-              </div>
-              <span>
-                {$_("app.params.uidbg")}
-              </span>
-            </div>
-          </label>
-          <label class="checkbox-label">
-            <div class="opt check">
-              <div class="checkbox-label">
-                <input type="checkbox" bind:checked={checks} />
-              </div>
-              <span>
-                {$_("app.params.checks")} <span class="warntext">{$_("app.params.checksnote")}</span>
-              </span>
-            </div>
-          </label>
-          <label class="checkbox-label">
-            <div class="opt check">
-              <div class="checkbox-label">
-                <input type="checkbox" bind:checked={debugSpawn} />
-              </div>
-              <span>
-                {$_("app.params.dbgsspwn")}
-              </span>
-            </div>
-          </label>
-          <label class="checkbox-label">
-            <div class="opt check">
-              <div class="checkbox-label">
-                <input type="checkbox" bind:checked={godMode} />
-              </div>
-              <span>
-                {$_("app.params.godMode")}
-              </span>
-            </div>
-          </label>
-          <label class="checkbox-label">
-            <div class="opt check">
-              <div class="checkbox-label">
-                <input type="checkbox" bind:checked={unlimitedAmmo} />
-              </div>
-              <span>
-                {$_("app.params.unlimitedAmmo")}
-              </span>
-            </div>
-          </label>
-          <label class="checkbox-label">
-            <div class="opt check">
-              <div class="checkbox-label">
-                <input type="checkbox" bind:checked={showFps} />
-              </div>
-              <span>
-                {$_("app.params.showFps")}
-              </span>
-            </div>
-          </label>
-          <label class="checkbox-label">
-            <div class="opt check">
-              <div class="checkbox-label">
-                <input type="checkbox" bind:checked={showIds} />
-              </div>
-              <span>
-                {$_("app.params.showIds")}
-              </span>
-            </div>
-          </label>
-          <label class="checkbox-label">
-            <div class="opt check">
-              <div class="checkbox-label">
-                <input type="checkbox" bind:checked={fontLegacy} />
-              </div>
-              <span>
-                {$_("app.params.fontLegacy")}
-              </span>
-            </div>
-          </label>
-        </Bg>
-      </div>
-      <div class="item item-alife">
-        <Bg>
-          <div class="alife-header">
-            <span class="alife-title">{$_("app.params.alifeSection")}</span>
-            {#if applyPresetOnLaunch}
-              <span class="warntext">{$_("app.params.alifeNote")}</span>
-            {:else}
-              <span class="warntext">{$_("app.params.alifeDisabledNote")}</span>
-            {/if}
-          </div>
-          <div class="opt alife-opt">
-            <span>
-              {$_("app.params.objectsPerUpdate")}: {objectsPerUpdate}
-            </span>
-            <div style="width: 100%">
-              <TrackBar
-                bind:value={objectsPerUpdate}
-                min={ALIFE_RANGES.objects_per_update.min}
-                max={ALIFE_RANGES.objects_per_update.max}
-                step={ALIFE_RANGES.objects_per_update.step}
-              />
-            </div>
-          </div>
-          <div class="opt alife-opt">
-            <span>
-              {$_("app.params.positionUpdateIntervalMs")}: {positionUpdateIntervalMs}
-            </span>
-            <div style="width: 100%">
-              <TrackBar
-                bind:value={positionUpdateIntervalMs}
-                min={ALIFE_RANGES.position_update_interval_ms.min}
-                max={ALIFE_RANGES.position_update_interval_ms.max}
-                step={ALIFE_RANGES.position_update_interval_ms.step}
-              />
-            </div>
-          </div>
-          <div class="opt alife-opt">
-            <span>
-              {$_("app.params.processTime")}: {processTime}
-            </span>
-            <div style="width: 100%">
-              <TrackBar
-                bind:value={processTime}
-                min={ALIFE_RANGES.process_time.min}
-                max={ALIFE_RANGES.process_time.max}
-                step={ALIFE_RANGES.process_time.step}
-              />
-            </div>
-          </div>
-          <div class="opt alife-opt">
-            <span>
-              {$_("app.params.switchDistance")}: {switchDistance}
-            </span>
-            <div style="width: 100%">
-              <TrackBar
-                bind:value={switchDistance}
-                min={ALIFE_RANGES.switch_distance.min}
-                max={ALIFE_RANGES.switch_distance.max}
-                step={ALIFE_RANGES.switch_distance.step}
-              />
-            </div>
-          </div>
-        </Bg>
-      </div>
+  {#snippet aside()}
+    <div class="aside-box">
+      <h3 class="ui-caption">{$_("ui.service.page.changes", { values: { count: changedKeys.length } })}</h3>
+      {#if changedKeys.length === 0}
+        <p class="dim">{$_("ui.service.save.clean")}</p>
+      {:else}
+        <ul class="chg">
+          {#each changedKeys as k (k)}
+            <li>
+              <span class="cl">{FIELDS[k].label()}</span>
+              <span class="cv"><s>{was(k)}</s> → <b>{FIELDS[k].fmt ? FIELDS[k].fmt!(form[k]) : String(form[k])}</b></span>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+      <p class="dim small">{$_("ui.service.rp.asideHint")}</p>
     </div>
-  </Scroll>
+  {/snippet}
 
-  <!-- Кнопка сохранения -->
-  {#if applyStatus}
-    <span class="apply-status">{applyStatus}</span>
+  {#if !$selectedVersion}
+    <Callout tone="warn" text={$_("app.runParams.apply.noVersion")} />
   {/if}
-  <span role="button" tabindex="0" onclick={handleSave} class="save-btn" class:save-btn__saving={saving} class:long_t={saving2}>
-    {#if saving}
-      {$_("app.save.2")}
-    {:else}
-      {$_("app.save.1")}
-    {/if}
-  </span>
-</div>
+
+  <Section id="args" title={sectionTitle("args")} hint={$_("ui.service.rp.argsHint")} changed={sectionChanged("args")}>
+    <FieldRow label={FIELDS.launchArgs.label()} keywords="cmd_params" changed={isChanged("launchArgs")} initial={was("launchArgs")} layout="stack">
+      <div class="args">
+        <input type="text" class="ui-input ui-mono" bind:value={form.launchArgs} placeholder={$_("app.labels.runparams_holder")} />
+        <UiButton size="md" icon={Eraser} disabled={!form.launchArgs} onclick={() => (form.launchArgs = "")}>{$_("app.btn.clear")}</UiButton>
+      </div>
+    </FieldRow>
+  </Section>
+
+  <Section id="screen" title={sectionTitle("screen")} count={sectionKeys("screen").length} changed={sectionChanged("screen")}>
+    {#snippet actions()}{@render resetBtn("screen")}{/snippet}
+    <FieldRow label={FIELDS.selectedResolution.label()} keywords="vid_mode" changed={isChanged("selectedResolution")} initial={was("selectedResolution")}>
+      <select class="ui-select ctl" bind:value={form.selectedResolution}>
+        {#each resolutions as res (res)}
+          <option value={res}>{res}</option>
+        {/each}
+      </select>
+    </FieldRow>
+    {@render toggleRow("windowedMode")}
+    <FieldRow label={FIELDS.selectedRenderer.label()} keywords="renderer" changed={isChanged("selectedRenderer")} initial={was("selectedRenderer")}>
+      <select class="ui-select ctl" bind:value={form.selectedRenderer}>
+        {#each [...renderersMap] as [, name] (name)}
+          <option value={name}>{$_(`app.renderer.${name}`)}</option>
+        {/each}
+      </select>
+    </FieldRow>
+    <FieldRow label={FIELDS.selectedFpsLimit.label()} techKey="rs_fps_limit" changed={isChanged("selectedFpsLimit")} initial={was("selectedFpsLimit")}>
+      <select class="ui-select ctl" bind:value={form.selectedFpsLimit}>
+        {#each FPS_LIMIT_OPTIONS as limit (limit)}
+          <option value={limit}>{fpsLabel(limit)}</option>
+        {/each}
+      </select>
+    </FieldRow>
+    {@render toggleRow("vsyncEnabled")}
+  </Section>
+
+  <Section id="lang" title={sectionTitle("lang")} count={sectionKeys("lang").length} changed={sectionChanged("lang")}>
+    {#snippet actions()}{@render resetBtn("lang")}{/snippet}
+    <FieldRow label={FIELDS.selectedLang.label()} changed={isChanged("selectedLang")} initial={was("selectedLang")}>
+      <Segmented options={langOptions} bind:value={form.selectedLang} />
+    </FieldRow>
+    {@render toggleRow("fontLegacy")}
+  </Section>
+
+  <Section id="camera" title={sectionTitle("camera")} count={sectionKeys("camera").length} changed={sectionChanged("camera")}>
+    {#snippet actions()}{@render resetBtn("camera")}{/snippet}
+    <FieldRow label={FIELDS.fov.label()} keywords="fov" changed={isChanged("fov")} initial={was("fov")}>
+      <Slider bind:value={form.fov} min={50} max={200} step={1} />
+    </FieldRow>
+    <FieldRow label={FIELDS.hudFov.label()} keywords="hud_fov" changed={isChanged("hudFov")} initial={was("hudFov")}>
+      <Slider bind:value={form.hudFov} min={10} max={100} step={1} />
+    </FieldRow>
+    <FieldRow label={FIELDS.selectedScope.label()} keywords="g_3d_scopes" changed={isChanged("selectedScope")} initial={was("selectedScope")} layout="stack">
+      <select class="ui-select ctl" bind:value={form.selectedScope}>
+        {#each [...scopesMap] as [, name] (name)}
+          <option value={name}>{$_(`app.scopes.${name}`)}</option>
+        {/each}
+      </select>
+      {#snippet extra()}
+        <img src={`/static/g_3d_scopes/${form.selectedScope}.png`} alt={$_(`app.scopes.${form.selectedScope}`)} class="scope-img" />
+      {/snippet}
+    </FieldRow>
+  </Section>
+
+  <Section id="loading" title={sectionTitle("loading")} count={sectionKeys("loading").length} changed={sectionChanged("loading")}>
+    {#snippet actions()}{@render resetBtn("loading")}{/snippet}
+    {@render toggleRow("waitForKeypress")}
+    {@render toggleRow("noStaging")}
+    {@render toggleRow("noPrefetch")}
+  </Section>
+
+  <Section id="debug" title={sectionTitle("debug")} count={sectionKeys("debug").length} changed={sectionChanged("debug")}>
+    {#snippet actions()}{@render resetBtn("debug")}{/snippet}
+    {@render toggleRow("useSpawner")}
+    {@render toggleRow("uiDebug")}
+    {@render toggleRow("checks", $_("ui.service.rp.checksHint"))}
+    {@render toggleRow("debugSpawn")}
+    {@render toggleRow("showFps")}
+    {@render toggleRow("showIds")}
+  </Section>
+
+  <Section id="cheats" title={sectionTitle("cheats")} count={sectionKeys("cheats").length} changed={sectionChanged("cheats")}>
+    {#snippet actions()}{@render resetBtn("cheats")}{/snippet}
+    {@render toggleRow("godMode")}
+    {@render toggleRow("unlimitedAmmo")}
+  </Section>
+
+  <Section
+    id="alife"
+    title={sectionTitle("alife")}
+    count={sectionKeys("alife").length}
+    changed={sectionChanged("alife")}
+    hint={form.applyPresetOnLaunch ? $_("app.params.alifeNote") : $_("app.params.alifeDisabledNote")}>
+    {#snippet actions()}{@render resetBtn("alife")}{/snippet}
+    {@render sliderRow("objectsPerUpdate", ALIFE_RANGES.objects_per_update)}
+    {@render sliderRow("positionUpdateIntervalMs", ALIFE_RANGES.position_update_interval_ms)}
+    {@render sliderRow("processTime", ALIFE_RANGES.process_time)}
+    {@render sliderRow("switchDistance", ALIFE_RANGES.switch_distance)}
+  </Section>
+</SettingsPage>
+
+{#snippet toggleRow(k: Key, hint?: string)}
+  <FieldRow label={FIELDS[k].label()} techKey={FIELDS[k].techKey} {hint} changed={isChanged(k)} initial={was(k)}>
+    <Toggle checked={form[k] as boolean} onchange={(v) => ((form as any)[k] = v)} />
+  </FieldRow>
+{/snippet}
+
+{#snippet sliderRow(k: Key, range: { min: number; max: number; step: number })}
+  <FieldRow label={FIELDS[k].label()} techKey={FIELDS[k].techKey} changed={isChanged(k)} initial={was(k)}>
+    <Slider value={form[k] as number} onchange={(v) => ((form as any)[k] = v)} min={range.min} max={range.max} step={range.step} />
+  </FieldRow>
+{/snippet}
+
+{#snippet resetBtn(s: string)}
+  {#if sectionChanged(s)}
+    <button class="ui-link small" onclick={() => resetSection(s)}>{$_("ui.service.page.resetSection")}</button>
+  {/if}
+{/snippet}
 
 <style>
-  h2 {
-    margin-bottom: 4rem;
+  .ctl {
+    width: 260px;
+    max-width: 100%;
   }
-
-  .optview {
+  .args {
     display: flex;
-    flex-wrap: wrap;
+    gap: 8px;
+    width: 100%;
+  }
+  .args input {
+    flex: 1;
+    min-width: 0;
+  }
+  .scope-img {
+    width: 160px;
+    height: 160px;
+    object-fit: contain;
+    border: 1px solid var(--c-line);
+    background: rgba(0, 0, 0, 0.35);
+  }
+  .small {
+    font-size: var(--fs-sm);
+  }
+  .note {
+    font-size: var(--fs-sm);
+    color: var(--c-text-3);
+  }
+  .mk {
+    width: 6px;
+    height: 6px;
+    background: var(--c-text);
+  }
+  .aside-box {
+    padding: 12px 14px;
+    background: var(--c-panel);
+    border: 1px solid var(--c-line);
+    display: flex;
+    flex-direction: column;
     gap: 10px;
   }
-  .item {
-    flex: 1 1 600px;
-  }
-  /* The A-Life block takes a deliberate full row instead of dangling alone
-     next to the two half-width blocks. */
-  .item-alife {
-    flex: 1 1 100%;
-  }
-  .opt {
-    display: grid;
-    grid-template-columns: 14vw 1fr;
-    margin-bottom: 14px;
-  }
-  /* Long alife labels ("Интервал обновления позиций (мс)") do not fit the
-     default 14vw column without wrapping. */
-  .alife-opt {
-    grid-template-columns: minmax(230px, 22vw) 1fr;
-  }
-  .check {
-    grid-template-columns: 4vw 1fr;
-  }
-  .opt > span {
-    justify-self: end;
-    padding-right: 14px;
-    align-self: center;
-  }
-  .opt > div {
-    justify-self: start;
-    align-self: center;
-  }
-  .check > span {
-    justify-self: start;
-  }
-  .check > div {
-    padding-right: 20px;
-    justify-self: end;
-  }
-
-  .launch-params-view {
-    padding: 1.5rem;
-    margin: 0 auto;
-    font-family: system-ui, sans-serif;
-  }
-
-  .input-row {
-    -webkit-app-region: no-drag;
+  .chg {
+    list-style: none;
+    margin: 0;
+    padding: 0;
     display: flex;
-    gap: 0.75rem;
+    flex-direction: column;
+    gap: 8px;
   }
-
-  .launch-args-input {
-    -webkit-app-region: no-drag;
-    flex: 1;
-    padding: 0.5rem;
-    border: 1px solid #ccc;
-    border-radius: 4px;
-    background-color: rgba(255, 255, 255, 0.8);
-  }
-  .launch-args-input:focus {
-    background-color: rgba(255, 255, 255, 1);
-  }
-
-  .clear-btn {
-    -webkit-app-region: no-drag;
-    padding: 0.6rem 1.6rem;
-    color: #fff;
-    background-color: rgba(61, 93, 236, 0.8);
-    border: 0px solid #ccc;
-    border-radius: 3px;
-    cursor: pointer;
-    transition: background-color 0.15s ease;
-  }
-
-  .clear-btn:hover {
-    background-color: rgba(61, 93, 236, 1);
-  }
-
-  .warntext {
-    font-size: 0.8rem;
-    color: rgba(252, 186, 186, 0.8);
-  }
-
-  .alife-header {
+  .chg li {
     display: flex;
     flex-direction: column;
     gap: 2px;
-    margin-bottom: 10px;
+    padding-left: 10px;
+    border-left: 2px solid var(--c-line-2);
   }
-
-  .alife-title {
-    font-weight: 600;
+  .cl {
+    color: var(--c-text);
+    font-size: var(--fs-sm);
   }
-
-  .options-row {
-    -webkit-app-region: no-drag;
-    display: flex;
-    flex-wrap: nowrap;
-    gap: 3.5rem;
+  .cv {
+    color: var(--c-text-2);
+    font-size: var(--fs-sm);
+    overflow-wrap: anywhere;
   }
-
-  .options-row label {
-    -webkit-app-region: no-drag;
-    display: flex;
-    flex-direction: row;
-    gap: 1.25rem;
-    text-wrap: nowrap;
+  .cv s {
+    color: var(--c-text-3);
   }
-
-  .options-row select {
-    -webkit-app-region: no-drag;
-    padding: 0.4rem 0.6rem;
-    font-size: 1rem;
-    border: 1px solid #ccc;
-    border-radius: 4px;
-    background-color: rgba(255, 255, 255, 0.8);
+  .cv b {
+    color: var(--c-blue);
+    font-weight: 500;
   }
-  .options-row select:focus {
-    background-color: rgba(255, 255, 255, 1);
-  }
-
-  .tracks-row {
-    -webkit-app-region: no-drag;
-    display: flex;
-    flex-wrap: nowrap;
-  }
-
-  .checkbox-label {
-    -webkit-app-region: no-drag;
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-  }
-  .checkbox-label:hover {
-    cursor: pointer;
-  }
-
-  .checkbox-label-preset-toggle {
-    justify-content: center;
-    margin-bottom: 14px;
-  }
-
-  /* Скрыть стандартный чекбокс */
-  .checkbox-label input[type="checkbox"] {
-    -webkit-app-region: no-drag;
-    appearance: none;
-    width: 20px;
-    height: 20px;
-    border: 2px solid white;
-    border-radius: 50%;
-    background: rgba(30, 30, 30, 0.8);
-    outline: none;
-    cursor: pointer;
-    position: relative;
-    transition: background 0.2s ease;
-  }
-
-  /* Синий кружок внутри */
-  .checkbox-label input[type="checkbox"]::after {
-    content: "";
-    position: absolute;
-    top: 50%;
-    left: 50%;
-    width: 10px;
-    height: 10px;
-    border-radius: 50%;
-    background: #007acc; /* Синий цвет */
-    opacity: 0;
-    transform: translate(-50%, -50%) scale(0.8);
-    transition:
-      opacity 0.25s ease,
-      transform 0.25s ease;
-  }
-
-  /* Показываем кружок, когда чекбокс checked */
-  .checkbox-label input[type="checkbox"]:checked::after {
-    opacity: 1;
-    transform: translate(-50%, -50%) scale(1);
-  }
-
-  /* Опционально: hover-эффект */
-  .checkbox-label input[type="checkbox"]:hover {
-    background: rgba(40, 40, 40, 0.7);
-  }
-
-  .flags-section {
-    margin-bottom: 2rem;
-  }
-
-  /* Sits right above the save button (which is absolutely positioned too),
-     so the line never pushes the layout or lands under the button. */
-  .apply-status {
-    position: absolute;
-    bottom: 100px;
-    right: 140px;
-    max-width: 60vw;
-    text-align: right;
-    color: #f5a623;
-  }
-
-  .save-btn {
-    -webkit-app-region: no-drag;
-    position: absolute;
-    bottom: 50px;
-    right: 140px;
-    padding: 10px 40px;
-    color: white;
-    border-radius: 3px;
-    background-color: rgba(61, 93, 236, 0.8);
-    transition: background-color 0.15s ease;
-  }
-  .save-btn:hover {
-    background-color: rgba(61, 93, 236, 1);
-  }
-  .save-btn__saving {
-    background-color: rgba(61, 236, 128, 0.8);
-  }
-  .save-btn__saving:hover {
-    background-color: rgba(61, 236, 128, 0.8);
-  }
-  .long_t {
-    transition: background-color 1s ease;
-  }
-
-  .opt:has(.scope-control) > span {
-    align-self: start;
-    padding-top: 0.5rem;
-  }
-
-  .scope-control {
-    display: flex;
-    flex-wrap: nowrap;
-    align-items: flex-start;
-    gap: 12px;
-  }
-
-  .scope-preview-img {
-    width: 256px;
-    height: 256px;
-    aspect-ratio: 1 / 1;
-    object-fit: contain;
-    border-radius: 4px;
-    border: 1px solid rgba(255, 255, 255, 0.2);
-    background: rgba(0, 0, 0, 0.35);
-    flex-shrink: 0;
+  .dim {
+    margin: 0;
+    color: var(--c-text-3);
   }
 </style>

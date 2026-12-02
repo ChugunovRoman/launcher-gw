@@ -16,10 +16,9 @@
   import { ask, open as openDialog } from "@tauri-apps/plugin-dialog";
   import { open as openUrl } from "@tauri-apps/plugin-shell";
 
-  import Scroll from "../Components/Scroll.svelte";
-  import Button from "../Components/Button.svelte";
-  import Progress from "../Components/Progress.svelte";
-  import { currentView } from "../store/menu";
+  import { UiButton, Panel, PageHeader, ProgressBar } from "../ui";
+  import { ArrowLeft } from "lucide-svelte";
+  import { goBack } from "../store/menu";
   import {
     authorCancel,
     authorCheck,
@@ -561,43 +560,47 @@
   }
 </script>
 
-<div class="author_view">
-  <div class="title-row">
-    <h2>{$_("app.addonAuthor.title")}</h2>
-    <Button size="slim" onclick={() => currentView.select("addons")}>{$_("app.addonAuthor.back")}</Button>
-  </div>
-  <p class="muted small">{$_("app.addonAuthor.intro")}</p>
+<div class="page">
+  <PageHeader
+    back
+    crumbs={[{ label: $_("app.addons.title"), onclick: () => goBack() }, { label: $_("app.addonAuthor.title") }]}
+    title={$_("app.addonAuthor.title")}
+    subtitle={$_("app.addonAuthor.intro")}>
+    {#snippet actions()}
+      <UiButton icon={ArrowLeft} onclick={() => goBack()}>{$_("app.addonAuthor.back")}</UiButton>
+    {/snippet}
+  </PageHeader>
 
-  <Scroll value={400}>
+  <div class="sections">
     {#if error}
-      <p class="error">{error} <button class="link" onclick={hideError}>{$_("app.addonAuthor.dismiss")}</button></p>
+      <p class="error">{error} <button class="ui-link link" onclick={hideError}>{$_("app.addonAuthor.dismiss")}</button></p>
     {/if}
 
     <!-- 1. The addon -->
-    <h3>{$_("app.addonAuthor.addon.title")}</h3>
+    <Panel title={$_("app.addonAuthor.addon.title")}>
     <div class="field">
       <label for="author-folder">{$_("app.addonAuthor.addon.folder")}</label>
       <div class="row">
-        <input id="author-folder" class="input" bind:value={folder} oninput={invalidate} onchange={() => switchFolder(folder)} disabled={!!busy} placeholder="D:\mods\my_addon" />
-        <Button size="slim" isDisabled={!!busy} onclick={() => pickFolder("folder")}>{$_("app.addonAuthor.browse")}</Button>
+        <input id="author-folder" class="ui-input" bind:value={folder} oninput={invalidate} onchange={() => switchFolder(folder)} disabled={!!busy} placeholder="D:\mods\my_addon" />
+        <UiButton size="sm" disabled={!!busy} onclick={() => pickFolder("folder")}>{$_("app.addonAuthor.browse")}</UiButton>
       </div>
       <p class="muted small">{$_("app.addonAuthor.addon.folderHint")}</p>
     </div>
     <div class="field">
       <label for="author-catalog">{$_("app.addonAuthor.addon.catalog")}</label>
       <div class="row">
-        <input id="author-catalog" class="input" bind:value={catalogFolder} oninput={invalidate} disabled={!!busy} placeholder="D:\repos\my_addon\catalog" />
-        <Button size="slim" isDisabled={!!busy} onclick={() => pickFolder("catalog")}>{$_("app.addonAuthor.browse")}</Button>
+        <input id="author-catalog" class="ui-input" bind:value={catalogFolder} oninput={invalidate} disabled={!!busy} placeholder="D:\repos\my_addon\catalog" />
+        <UiButton size="sm" disabled={!!busy} onclick={() => pickFolder("catalog")}>{$_("app.addonAuthor.browse")}</UiButton>
       </div>
       <p class="muted small">{$_("app.addonAuthor.addon.catalogHint")}</p>
     </div>
     <div class="field">
       <label for="author-repo">{$_("app.addonAuthor.addon.repo")}</label>
       <div class="row">
-        <input id="author-repo" class="input" bind:value={repo} oninput={repoChanged} disabled={!!busy} placeholder="Global-War-Addons/my_addon" />
-        <Button size="slim" isDisabled={!!busy || !repo.trim()} onclick={runCheckAccess}>
+        <input id="author-repo" class="ui-input" bind:value={repo} oninput={repoChanged} disabled={!!busy} placeholder="Global-War-Addons/my_addon" />
+        <UiButton size="sm" disabled={!!busy || !repo.trim()} onclick={runCheckAccess}>
           {busy === "access" ? $_("app.addonAuthor.access.checking") : $_("app.addonAuthor.access.check")}
-        </Button>
+        </UiButton>
       </div>
       <p class="muted small">{$_("app.addonAuthor.addon.repoHint")}</p>
       {#if access}
@@ -606,9 +609,9 @@
       {/if}
     </div>
     <div class="row">
-      <Button size="slim" isDisabled={!!busy || !folder.trim()} onclick={runCheck}>
+      <UiButton size="sm" variant="primary" disabled={!!busy || !folder.trim()} onclick={runCheck}>
         {busy === "check" ? $_("app.addonAuthor.checking") : $_("app.addonAuthor.check")}
-      </Button>
+      </UiButton>
     </div>
 
     {#if check}
@@ -656,11 +659,13 @@
       </div>
     {/if}
 
+    </Panel>
+
     <!-- 2. Packing -->
-    <h3>{$_("app.addonAuthor.pack.title")}</h3>
+    <Panel title={$_("app.addonAuthor.pack.title")}>
     <div class="row">
       <label for="author-compression">{$_("app.addonAuthor.pack.compression")}</label>
-      <select id="author-compression" class="select" bind:value={compression} onchange={invalidate} disabled={!!busy}>
+      <select id="author-compression" class="ui-select" bind:value={compression} onchange={invalidate} disabled={!!busy}>
         <option value="deflate">{$_("app.addonAuthor.pack.deflate")}</option>
         <option value="zstd">{$_("app.addonAuthor.pack.zstd")}</option>
         <option value="stored">{$_("app.addonAuthor.pack.stored")}</option>
@@ -670,19 +675,19 @@
     <div class="field">
       <label for="author-out">{$_("app.addonAuthor.pack.outDir")}</label>
       <div class="row">
-        <input id="author-out" class="input" bind:value={outDir} oninput={invalidate} disabled={!!busy} placeholder={$_("app.addonAuthor.pack.outDirDefault")} />
-        <Button size="slim" isDisabled={!!busy} onclick={() => pickFolder("out")}>{$_("app.addonAuthor.browse")}</Button>
+        <input id="author-out" class="ui-input" bind:value={outDir} oninput={invalidate} disabled={!!busy} placeholder={$_("app.addonAuthor.pack.outDirDefault")} />
+        <UiButton size="sm" disabled={!!busy} onclick={() => pickFolder("out")}>{$_("app.addonAuthor.browse")}</UiButton>
       </div>
       <p class="muted small">{$_("app.addonAuthor.pack.outDirHint")}</p>
     </div>
     <div class="row">
-      <Button size="slim" isDisabled={!!busy || !folder.trim()} onclick={runPack}>
+      <UiButton size="sm" disabled={!!busy || !folder.trim()} onclick={runPack}>
         {busy === "pack" ? $_("app.addonAuthor.pack.packing") : $_("app.addonAuthor.pack.pack")}
-      </Button>
+      </UiButton>
       {#if busy === "pack" || busy === "publish"}
-        <Button size="slim" isRed={true} isDisabled={cancelling} onclick={cancelOperation}>
+        <UiButton size="sm" variant="outline-danger" disabled={cancelling} onclick={cancelOperation}>
           {cancelling ? $_("app.addonAuthor.cancelling") : $_("app.addonAuthor.cancel")}
-        </Button>
+        </UiButton>
       {/if}
     </div>
     {#if watching}
@@ -694,7 +699,7 @@
     {/if}
     {#if progress && (busy === "pack" || busy === "publish")}
       <p class="small">{stageText(progress)} <span class="mono">{progress.asset}</span></p>
-      <Progress progress={percent} />
+      <ProgressBar value={percent} />
     {/if}
     {#if check && !packed && busy !== "pack" && check.errors > 0}
       <p class="muted small">{$_("app.addonAuthor.pack.fixErrors")}</p>
@@ -703,7 +708,7 @@
       <div class="box">
         <p>
           {packed.reused ? $_("app.addonAuthor.pack.reused") : $_("app.addonAuthor.pack.done")}
-          <button class="link" onclick={() => packed && openFolder(packed.outDir)}>{$_("app.addonAuthor.pack.openFolder")}</button>
+          <button class="ui-link link" onclick={() => packed && openFolder(packed.outDir)}>{$_("app.addonAuthor.pack.openFolder")}</button>
         </p>
         {#if packed.assets.length > 1}
           <p class="muted small">{$_("app.addonAuthor.pack.parts", { values: { count: packed.assets.length } })}</p>
@@ -717,8 +722,10 @@
       </div>
     {/if}
 
+    </Panel>
+
     <!-- 3. Publishing -->
-    <h3>{$_("app.addonAuthor.publish.title")}</h3>
+    <Panel title={$_("app.addonAuthor.publish.title")}>
     <div class="box">
       <p class="small">
         {#if tokenState?.hasToken}
@@ -726,44 +733,44 @@
           {tokenState.saved
             ? $_(tokenState.encrypted ? "app.addonAuthor.token.saved" : "app.addonAuthor.token.savedObfuscated")
             : $_("app.addonAuthor.token.session")}
-          <button class="link" onclick={forgetToken}>{$_("app.addonAuthor.token.forget")}</button>
+          <button class="ui-link link" onclick={forgetToken}>{$_("app.addonAuthor.token.forget")}</button>
         {:else}
           {$_("app.addonAuthor.token.none")}
           <!-- A saved token that cannot be decrypted (another user, another machine) can still be removed -->
-          {#if tokenState?.saved}<button class="link" onclick={forgetToken}>{$_("app.addonAuthor.token.forget")}</button>{/if}
+          {#if tokenState?.saved}<button class="ui-link link" onclick={forgetToken}>{$_("app.addonAuthor.token.forget")}</button>{/if}
         {/if}
       </p>
       <div class="row">
-        <input class="input" type="password" autocomplete="off" bind:value={tokenInput} placeholder={$_("app.addonAuthor.token.placeholder")} />
-        <Button size="slim" isDisabled={!!busy || !tokenInput.trim()} onclick={saveToken}>{$_("app.addonAuthor.token.set")}</Button>
+        <input class="ui-input" type="password" autocomplete="off" bind:value={tokenInput} placeholder={$_("app.addonAuthor.token.placeholder")} />
+        <UiButton size="sm" disabled={!!busy || !tokenInput.trim()} onclick={saveToken}>{$_("app.addonAuthor.token.set")}</UiButton>
       </div>
-      <label class="toggle small"
+      <label class="ui-check toggle small"
         ><input type="checkbox" bind:checked={rememberToken} />
         {$_(tokenState && !tokenState.encrypted ? "app.addonAuthor.token.rememberObfuscated" : "app.addonAuthor.token.remember")}</label
       >
       {#if tokenState?.launcherToken}
-        <label class="toggle small"><input type="checkbox" bind:checked={useLauncherToken} onchange={() => { plan = null; access = null; }} disabled={!!busy} /> {$_("app.addonAuthor.token.useLauncher")}</label>
+        <label class="ui-check toggle small"><input type="checkbox" bind:checked={useLauncherToken} onchange={() => { plan = null; access = null; }} disabled={!!busy} /> {$_("app.addonAuthor.token.useLauncher")}</label>
       {/if}
       <p class="muted small">{$_("app.addonAuthor.token.hint")}</p>
     </div>
 
     <div class="field">
       <label for="author-notes">{$_("app.addonAuthor.publish.notes")}</label>
-      <textarea id="author-notes" class="input notes" rows="4" bind:value={notes} placeholder={$_("app.addonAuthor.publish.notesPlaceholder")}></textarea>
+      <textarea id="author-notes" class="ui-input notes" rows="4" bind:value={notes} placeholder={$_("app.addonAuthor.publish.notesPlaceholder")}></textarea>
       <p class="muted small">{$_("app.addonAuthor.publish.notesHint")}</p>
     </div>
-    <label class="toggle small"><input type="checkbox" bind:checked={prerelease} /> {$_("app.addonAuthor.publish.prerelease")}</label>
-    <label class="toggle small"><input type="checkbox" bind:checked={keepDraft} onchange={() => (plan = null)} disabled={!!busy} /> {$_("app.addonAuthor.publish.keepDraft")}</label>
-    <label class="toggle small warn"
+    <label class="ui-check toggle small"><input type="checkbox" bind:checked={prerelease} /> {$_("app.addonAuthor.publish.prerelease")}</label>
+    <label class="ui-check toggle small"><input type="checkbox" bind:checked={keepDraft} onchange={() => (plan = null)} disabled={!!busy} /> {$_("app.addonAuthor.publish.keepDraft")}</label>
+    <label class="ui-check toggle small warn"
       ><input type="checkbox" bind:checked={allowChangePublished} onchange={() => (plan = null)} disabled={!!busy} /> {$_("app.addonAuthor.publish.allowChange")}</label>
 
     <div class="row">
-      <Button size="slim" isDisabled={!!busy || !packed || !repo.trim()} onclick={runPlan}>
+      <UiButton size="sm" disabled={!!busy || !packed || !repo.trim()} onclick={runPlan}>
         {busy === "plan" ? $_("app.addonAuthor.publish.planning") : $_("app.addonAuthor.publish.plan")}
-      </Button>
-      <Button size="slim" isDisabled={!!busy || !plan || !!plan.plan.blocked || plan.plan.upToDate} onclick={runPublish}>
+      </UiButton>
+      <UiButton size="sm" variant="primary" disabled={!!busy || !plan || !!plan.plan.blocked || plan.plan.upToDate} onclick={runPublish}>
         {busy === "publish" ? $_("app.addonAuthor.publish.publishing") : $_("app.addonAuthor.publish.publish")}
-      </Button>
+      </UiButton>
     </div>
     {#if !packed}
       <p class="muted small">{$_("app.addonAuthor.publish.packFirst")}</p>
@@ -774,7 +781,7 @@
         <p>
           <b>{plan.repo.fullName}</b> · {plan.plan.tag} ·
           {$_(`app.addonAuthor.release.${plan.plan.release}`)}
-          {#if plan.plan.releaseUrl}<button class="link" onclick={() => plan && openLink(plan.plan.releaseUrl)}>{$_("app.addonAuthor.publish.openRelease")}</button>{/if}
+          {#if plan.plan.releaseUrl}<button class="ui-link link" onclick={() => plan && openLink(plan.plan.releaseUrl)}>{$_("app.addonAuthor.publish.openRelease")}</button>{/if}
         </p>
         {#if plan.repo.private}<p class="warn small">{$_("app.addonAuthor.access.private")}</p>{/if}
         {#if plan.plan.release === "published" && plan.plan.releasePrerelease !== null && plan.plan.releasePrerelease !== prerelease}
@@ -813,7 +820,7 @@
             : report.draft
               ? $_("app.addonAuthor.report.draft", { values: { tag: report.tag } })
               : $_("app.addonAuthor.report.updated", { values: { tag: report.tag } })}
-          {#if report.releaseUrl}<button class="link" onclick={() => report && openLink(report.releaseUrl)}>{$_("app.addonAuthor.publish.openRelease")}</button>{/if}
+          {#if report.releaseUrl}<button class="ui-link link" onclick={() => report && openLink(report.releaseUrl)}>{$_("app.addonAuthor.publish.openRelease")}</button>{/if}
         </p>
         {#if report.uploaded.length > 0}<p class="small">{$_("app.addonAuthor.report.uploaded")}: {report.uploaded.join(", ")}</p>{/if}
         {#if report.replaced.length > 0}<p class="small">{$_("app.addonAuthor.report.replaced")}: {report.replaced.join(", ")}</p>{/if}
@@ -822,103 +829,88 @@
         <!-- The CI never sees a draft: it checks the release only once it is published -->
         <p class="muted small">
           {report.draft ? $_("app.addonAuthor.report.nextDraft") : $_("app.addonAuthor.report.next")}
-          <button class="link" onclick={hideReport}>{$_("app.addonAuthor.dismiss")}</button>
+          <button class="ui-link link" onclick={hideReport}>{$_("app.addonAuthor.dismiss")}</button>
         </p>
       </div>
     {/if}
-  </Scroll>
+    </Panel>
+  </div>
 </div>
 
 <style>
-  .author_view {
-    padding: 1.5rem;
-    font-family: system-ui, sans-serif;
+  .page {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 20px 24px 28px;
+    max-width: 1100px;
   }
-  h2,
-  h3,
-  p,
-  div,
-  label,
-  span,
-  b {
-    color: white;
-  }
-  h2 {
-    margin: 0;
-  }
-  h3 {
-    margin: 1.2rem 0 0.4rem 0;
-    font-size: 1.05em;
+  .sections {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
   }
   p {
     margin: 0 0 6px 0;
-  }
-  .title-row {
-    display: flex;
-    align-items: center;
-    gap: 16px;
-    margin-bottom: 0.6rem;
+    color: var(--c-text);
+    font-size: var(--fs-md);
   }
   .field {
-    margin-bottom: 0.6rem;
+    margin-bottom: 12px;
   }
   .field > label {
     display: block;
     margin-bottom: 4px;
-    opacity: 0.9;
+    font-size: var(--fs-sm);
+    color: var(--c-text-2);
   }
   .row {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 10px;
-    margin-bottom: 0.5rem;
-    -webkit-app-region: no-drag;
+    margin-bottom: 8px;
   }
-  .input,
-  .select {
-    -webkit-app-region: no-drag;
-    padding: 0.3rem 0.5rem;
-    font-size: 0.95rem;
-    border: 1px solid #ccc;
-    border-radius: 4px;
-    background-color: rgba(255, 255, 255, 0.85);
-    color: black;
+  .row > label {
+    font-size: var(--fs-sm);
+    color: var(--c-text-2);
   }
-  .input {
+  .ui-input {
     flex: 1;
     min-width: 260px;
   }
   .notes {
     width: 100%;
-    box-sizing: border-box;
+    height: auto;
+    min-height: 84px;
+    padding: 8px 10px;
     resize: vertical;
     font-family: inherit;
   }
   .box {
-    padding: 8px 12px;
-    margin: 6px 0 10px 0;
-    border-radius: 6px;
-    background-color: rgba(0, 0, 0, 0.35);
+    padding: 10px 14px;
+    margin: 8px 0 10px 0;
+    background: var(--c-panel-2);
+    border-left: 2px solid var(--c-line-2);
   }
   .finding {
-    padding: 4px 0 4px 8px;
+    padding: 4px 0 4px 10px;
     margin: 4px 0;
-    border-left: 3px solid rgba(255, 255, 255, 0.3);
+    border-left: 2px solid var(--c-line-2);
   }
   .finding.error {
-    border-left-color: #f55858;
+    border-left-color: var(--c-red);
   }
   .finding.warn {
-    border-left-color: #f5c858;
+    border-left-color: var(--c-amber);
   }
   .finding .code {
     margin-right: 6px;
-    opacity: 0.8;
+    color: var(--c-text-3);
   }
   .finding .path {
     margin-left: 6px;
-    opacity: 0.8;
+    color: var(--c-text-3);
   }
   .detail {
     word-break: break-word;
@@ -932,38 +924,32 @@
   }
   .toggle {
     display: flex;
-    align-items: center;
-    gap: 8px;
-    cursor: pointer;
-    margin-bottom: 4px;
+    margin-bottom: 6px;
   }
   .mono {
-    font-family: ui-monospace, Consolas, monospace;
+    font-family: var(--f-mono);
+    font-size: var(--fs-sm);
+    color: var(--c-text);
   }
   .small {
-    font-size: 0.85em;
+    font-size: var(--fs-sm);
   }
   .muted {
-    opacity: 0.7;
+    color: var(--c-text-3);
   }
   .error,
   .finding.error > span:not(.code) {
-    color: #ff8a8a;
+    color: var(--c-red-hi);
   }
   .warn,
   .warn > span {
-    color: #f5c858;
+    color: var(--c-amber-hi);
   }
   .ok {
-    color: #8ee08e;
+    color: var(--c-green);
   }
   .link {
-    background: none;
-    border: none;
-    padding: 0 0 0 6px;
-    color: #9db4ff;
-    text-decoration: underline;
-    cursor: pointer;
+    margin-left: 6px;
     font-size: inherit;
   }
 </style>

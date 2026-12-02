@@ -1,12 +1,17 @@
 <script lang="ts">
+  // Unpack a split archive set (same grid as the Pack page: form left, progress right).
   import { onDestroy } from "svelte";
   import { _ } from "svelte-i18n";
   import { invoke } from "@tauri-apps/api/core";
   import { join } from "@tauri-apps/api/path";
+  import { FolderOpen } from "lucide-svelte";
 
   import { progress, isInProcess, finish, completed } from "../store/unpack";
   import { configReady } from "../store/main";
   import { choosePath } from "../utils/path";
+  import { UiButton, ProgressBar, Alert } from "../ui";
+  import DevHead from "../Components/Dev/DevHead.svelte";
+  import Field from "../Components/Dev/Field.svelte";
 
   let sourcePath = $state("");
   let targetPath = $state("");
@@ -70,6 +75,9 @@
     }
   }
 
+  // Finish animation timers (onDestroy cannot be registered inside an effect).
+  let finishTimers: ReturnType<typeof setTimeout>[] = [];
+
   $effect(() => {
     if ($configReady) {
       invoke<AppConfig>("get_config").then((config) => {
@@ -80,210 +88,132 @@
     if ($completed) {
       $completed = false;
 
-      const timeout1 = setTimeout(() => ($finish = true), 500);
-      const timeout2 = setTimeout(() => ($isInProcess = false), 1000);
-      const timeout3 = setTimeout(() => ($finish = false), 1500);
-
-      onDestroy(() => {
-        clearTimeout(timeout1);
-        clearTimeout(timeout2);
-        clearTimeout(timeout3);
-      });
+      for (const t of finishTimers) clearTimeout(t);
+      finishTimers = [
+        setTimeout(() => ($finish = true), 500),
+        setTimeout(() => ($isInProcess = false), 1000),
+        setTimeout(() => ($finish = false), 1500),
+      ];
     }
   });
+
+  onDestroy(() => {
+    for (const t of finishTimers) clearTimeout(t);
+  });
+
+  async function openTarget() {
+    if (!targetPath) return;
+    try {
+      await invoke("open_explorer", { path: targetPath });
+    } catch (e) {
+      console.error("open_explorer failed:", e);
+    }
+  }
 </script>
 
-<div class="unpack-view">
-  <h2>{$_("app.labels.unpack")}</h2>
+<div class="unpack-page">
+  <DevHead title={$_("ui.dev.tab.unpack")} note={$_("ui.dev.unpack.headNote")} />
 
-  <div class="input-group">
-    <label class="input-label">{$_("app.unpack.source.placeholder")}</label>
-    <div class="input-row">
-      <input type="text" readonly bind:value={sourcePath} placeholder={$_("app.unpack.source.placeholder")} class="uuid-input" />
-      <button type="button" onclick={chooseSrcPath} class="choose-btn">
-        {$_("app.unpack.source.btn")}
-      </button>
+  <div class="grid">
+    <div class="form">
+      <h3 class="ui-caption">{$_("ui.dev.unpack.sourceTitle")}</h3>
+      <Field label={$_("app.unpack.source.placeholder")}>
+        <input type="text" readonly value={sourcePath} placeholder={$_("app.unpack.source.placeholder")} class="ui-input" title={sourcePath} />
+        <UiButton onclick={chooseSrcPath} disabled={$isInProcess}>{$_("app.unpack.source.btn")}</UiButton>
+      </Field>
+      <Field label={$_("app.unpack.target.placeholder")}>
+        <input type="text" readonly value={targetPath} placeholder={$_("app.unpack.target.placeholder")} class="ui-input" title={targetPath} />
+        <UiButton onclick={chooseTargetPath} disabled={$isInProcess}>{$_("app.unpack.target.btn")}</UiButton>
+      </Field>
+      <p class="hint">{$_("ui.dev.unpack.hint")}</p>
+
+      <div class="go">
+        <UiButton variant="primary" onclick={startUnpack} disabled={!sourcePath || !targetPath} loading={$isInProcess}>
+          {$isInProcess ? $_("app.unpack.unpacking") : $_("app.unpack.start")}
+        </UiButton>
+      </div>
     </div>
+
+    <aside class="side">
+      <h3 class="ui-caption">{$_("ui.dev.progressTitle")}</h3>
+      <div class="state">
+        {#if $isInProcess && !$finish}
+          <b>{$_("app.unpack.unpacking")}…</b>
+        {:else if $finish || (!unpackError && $progress >= 100)}
+          <b class="ui-ok">{$_("ui.dev.unpack.done")}</b>
+        {:else if unpackError}
+          <b class="ui-danger">{$_("app.unpack.failed")}</b>
+        {:else}
+          <b class="ui-dim">{$_("ui.dev.notStarted")}</b>
+        {/if}
+        <span class="pct">{Math.round($progress)}%</span>
+      </div>
+      <ProgressBar value={Math.min(100, Math.max(0, $progress))} height={6} tone={unpackError ? "red" : "amber"} />
+
+      {#if unpackError}
+        <Alert tone="error" title={$_("app.unpack.failed")} text={unpackError}>
+          {#snippet actions()}
+            <UiButton size="sm" onclick={startUnpack}>{$_("ui.common.retry")}</UiButton>
+          {/snippet}
+        </Alert>
+      {/if}
+
+      <div class="side-foot">
+        <UiButton full icon={FolderOpen} onclick={openTarget} disabled={!targetPath}>{$_("ui.dev.openFolder")}</UiButton>
+      </div>
+    </aside>
   </div>
-
-  <div class="input-group">
-    <label class="input-label">{$_("app.unpack.target.placeholder")}</label>
-    <div class="input-row">
-      <input type="text" readonly bind:value={targetPath} placeholder={$_("app.unpack.target.placeholder")} class="uuid-input" />
-      <button type="button" onclick={chooseTargetPath} class="choose-btn">
-        {$_("app.unpack.target.btn")}
-      </button>
-    </div>
-  </div>
-
-  <div class="progress-container">
-    <div class="progress-bar" style="width: {Math.min(100, Math.max(0, $progress))}%;"></div>
-    <span class="progress-text">{Math.round($progress)}%</span>
-  </div>
-
-  {#if unpackError}
-    <span class="unpack-error">{$_("app.unpack.failed")}: {unpackError}</span>
-  {/if}
-
-  <span
-    role="button"
-    tabindex="0"
-    class="unpackbtn"
-    onclick={startUnpack}
-    class:unpackbtn__coping={$isInProcess}
-    class:unpackbtn__finish={$finish}
-    class:long_t={$finish}>
-    {#if $isInProcess}
-      {$_("app.unpack.unpacking")}
-      <svg class="spinner" fill="#FFF" width="24px" height="24px" viewBox="0 0 1000 1000" xmlns="http://www.w3.org/2000/svg"
-        ><path
-          class="fil0"
-          d="M854.569 841.338c-188.268 189.444 -519.825 171.223 -704.157 -13.109 -190.56 -190.56 -200.048 -493.728 -28.483 -695.516 10.739 -12.623 21.132 -25.234 34.585 -33.667 36.553 -22.89 85.347 -18.445 117.138 13.347 30.228 30.228 35.737 75.83 16.531 111.665 -4.893 9.117 -9.221 14.693 -16.299 22.289 -140.375 150.709 -144.886 378.867 -7.747 516.005 152.583 152.584 406.604 120.623 541.406 -34.133 106.781 -122.634 142.717 -297.392 77.857 -451.04 -83.615 -198.07 -305.207 -291.19 -510.476 -222.476l-.226 -.226c235.803 -82.501 492.218 23.489 588.42 251.384 70.374 166.699 36.667 355.204 -71.697 493.53 -11.48 14.653 -23.724 28.744 -36.852 41.948z" /></svg>
-    {:else}
-      {$_("app.unpack.start")}
-    {/if}
-  </span>
 </div>
 
 <style>
-  h2 {
-    margin-bottom: 4rem;
-  }
-
-  .unpack-view {
-    padding: 1.5rem;
-    margin: 0 auto;
-    font-family: system-ui, sans-serif;
-  }
-
-  .input-group {
-    -webkit-app-region: no-drag;
-    margin-bottom: 2.5rem;
-  }
-
-  .input-label {
-    display: block;
-    margin-bottom: 0.5rem;
-    font-weight: 500;
-    color: #fff;
-    text-align: left;
-  }
-
-  .input-row {
+  .unpack-page {
     display: flex;
-    gap: 0.75rem;
+    flex-direction: column;
+    min-height: 100%;
   }
-  .uuid-input {
-    -webkit-app-region: no-drag;
+  .grid {
     flex: 1;
-    padding: 0.5rem;
-    border: 1px solid #ccc;
-    border-radius: 4px;
-    background-color: rgba(255, 255, 255, 0.8);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 300px;
   }
-  .uuid-input:focus {
-    background-color: rgba(255, 255, 255, 1);
-  }
-  .choose-btn {
-    -webkit-app-region: no-drag;
-    padding: 0.6rem 1.6rem;
-    color: #fff;
-    background-color: rgba(61, 93, 236, 0.8);
-    border: 0px solid #ccc;
-    border-radius: 3px;
-    cursor: pointer;
-    transition: background-color 0.15s ease;
-  }
-  .choose-btn:hover {
-    background-color: rgba(61, 93, 236, 1);
-  }
-
-  .unpack-error {
-    display: block;
-    margin-top: 0.5rem;
-    color: rgba(254, 197, 208, 1);
-    font-size: 0.85rem;
-    word-break: break-word;
-  }
-
-  .progress-container {
-    width: 100%;
-    height: 24px;
-    background-color: #e0e0e0;
-    border-radius: 4px;
-    overflow: hidden;
-    position: relative;
-    margin: 8px 0;
-  }
-  .progress-bar {
-    height: 100%;
-    background: linear-gradient(to right, #2196f3, #4caf50);
-    transition: width 0.2s ease;
-  }
-  .progress-text {
-    position: absolute;
-    top: 50%;
-    left: 50%;
-    transform: translate(-50%, -50%);
-    font-size: 14px;
-    font-weight: 500;
-    color: #333;
-    text-shadow:
-      0 0 2px #fff,
-      0 0 2px #fff;
-  }
-
-  .unpackbtn {
-    position: absolute;
-    bottom: 50px;
-    right: 140px;
-    padding: 10px 40px;
-    background-color: rgba(61, 93, 236, 0.8);
-    transition: background-color 0.15s ease;
-    border-radius: 3px;
-    -webkit-app-region: no-drag;
-  }
-  .unpackbtn:hover {
-    cursor: pointer;
-    background-color: rgba(61, 93, 236, 1);
-  }
-  .unpackbtn {
+  .form {
     display: flex;
-    align-items: center;
+    flex-direction: column;
+    gap: 14px;
+    padding: 18px 20px;
+    min-width: 0;
+  }
+  .hint {
+    margin: 0;
+    font-size: var(--fs-sm);
+    color: var(--c-text-3);
+  }
+  .go {
+    margin-top: 8px;
+  }
+  .side {
+    border-left: 1px solid var(--c-line);
+    background: rgba(16, 18, 19, 0.55);
+    padding: 18px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+  }
+  .state {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
     gap: 8px;
   }
-  .unpackbtn__coping {
-    cursor: default;
-    background-color: rgba(233, 236, 61, 0.8);
+  .state b {
+    font-weight: 600;
   }
-  .unpackbtn__coping:hover {
-    cursor: default;
-    background-color: rgba(233, 236, 61, 0.8);
+  .pct {
+    font-family: var(--f-mono);
+    color: var(--c-blue);
   }
-  .unpackbtn__finish {
-    cursor: default;
-    background-color: rgba(61, 236, 128, 0.8);
-  }
-  .unpackbtn__finish:hover {
-    cursor: default;
-    background-color: rgba(61, 236, 128, 0.8);
-  }
-  .long_t {
-    transition: background-color 1s ease;
-  }
-
-  .spinner {
-    width: 16px;
-    height: 16px;
-    animation: spin 1s linear infinite;
-  }
-
-  @keyframes spin {
-    0% {
-      transform: rotate(0deg);
-    }
-    100% {
-      transform: rotate(360deg);
-    }
+  .side-foot {
+    margin-top: auto;
   }
 </style>

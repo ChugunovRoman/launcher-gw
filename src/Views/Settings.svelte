@@ -1,27 +1,29 @@
 <script lang="ts">
   import { _ } from "svelte-i18n";
   import { invoke } from "@tauri-apps/api/core";
-  import { writeText } from "@tauri-apps/plugin-clipboard-manager";
   import { sep } from "@tauri-apps/api/path";
-  import { appConfig, updateConfig, configReady, radioApiProvider, providers, localVersions, startupState } from "../store/main";
-  import { choosePath } from "../utils/path";
-  import { updateEachVersion, versions } from "../store/upload";
-
-  import Scroll from "../Components/Scroll.svelte";
-  import Bg from "../Components/Bg.svelte";
-  import Radio from "../Components/Radio.svelte";
-  import Spin from "../Components/Spin.svelte";
+  import { getVersion } from "@tauri-apps/api/app";
   import { RefreshCw } from "lucide-svelte";
-  import { prepareVersionItem } from "../lib/main";
+  import { appConfig, updateConfig, configReady, radioApiProvider, providers, startupState } from "../store/main";
+  import { choosePath } from "../utils/path";
+  import { updateEachVersion } from "../store/upload";
   import { switchProvider, pingProvider, getBackendProviderSwitch, setBackendProviderSwitch } from "../lib/providers";
 
-  let coping = $state(false);
-  let coping2 = $state(false);
+  import { Badge } from "../ui";
+  import { SettingsPage, Section, FieldRow, Callout, PathField, CopyField, type SaveStatus } from "../ui/settings";
+
   let uuid = $state("");
   let providerSwitchError = $state("");
   let pingingProvider = $state<string | null>(null);
+  let appVersion = $state("");
+  /// Last automatic write (paths, provider): shown in the save line.
+  let lastSaved = $state<SaveStatus>(null);
 
-  async function selectInstallPath(e: Event) {
+  function markSaved() {
+    lastSaved = { tone: "ok", text: $_("ui.service.save.savedAt", { values: { time: new Date().toLocaleTimeString() } }) };
+  }
+
+  async function selectInstallPath() {
     // choosePath resolves to undefined when the dialog is cancelled; without
     // this guard the code below still rewrote installed_path of EVERY version
     // from the default, wiping per-version custom paths.
@@ -36,8 +38,9 @@
         installed_path: `${$appConfig?.default_installed_path}${s}${version.path}`,
       };
     });
+    markSaved();
   }
-  async function selectDownloadPath(e: Event) {
+  async function selectDownloadPath() {
     const picked = await choosePath((selected) => updateConfig("default_download_path", selected));
     if (!picked) return;
     await invoke<void>("set_default_download_path", { path: $appConfig?.default_download_path });
@@ -49,24 +52,7 @@
         download_path: `${$appConfig?.default_download_path}${s}${version.path}_data`,
       };
     });
-  }
-  async function copyUuid() {
-    await writeText(uuid);
-
-    coping = true;
-    setTimeout(() => (coping2 = true), 500);
-    setTimeout(() => (coping = false), 1000);
-    setTimeout(() => (coping2 = false), 1500);
-  }
-
-  function hasLocalVersion(version: Version) {
-    for (const [name, local] of $localVersions) {
-      if (name === version.name) return true;
-      if (local.path === version.name) return true;
-      if (local.path === version.path) return true;
-    }
-
-    return false;
+    markSaved();
   }
 
   $effect(() => {
@@ -75,6 +61,12 @@
         uuid = config.client_uuid;
       });
     }
+  });
+
+  $effect(() => {
+    getVersion()
+      .then((v) => (appVersion = v))
+      .catch(() => {});
   });
 
   // React to provider radio changes — centralized switch via lib/providers.ts.
@@ -109,26 +101,29 @@
     // Clear error only at the start of a user-initiated switch, not on rollback.
     providerSwitchError = "";
     const saved = previousProvider;
-    switchProvider(provider).then(() => {
-      previousProvider = provider;
-    }).catch(async () => {
-      providerSwitchError = $_("app.settings.providerSwitchError");
-      // Roll back the radio to the last known-good provider.
-      if (saved) {
-        lastEffectValue = saved;
-        radioApiProvider.set(saved);
-        // set_current_api_provider already cleared the cache and persisted the
-        // new provider before the failure (which normally happens later, in
-        // loadVersions), so the radio alone is not enough: without this the UI
-        // shows one provider while the backend and config.json hold another.
-        try {
-          await invoke("set_current_api_provider", { provider: saved });
-        } catch (e) {
-          console.error("provider rollback failed:", e);
-          providerSwitchError = $_("app.settings.providerRollbackError");
+    switchProvider(provider)
+      .then(() => {
+        previousProvider = provider;
+        markSaved();
+      })
+      .catch(async () => {
+        providerSwitchError = $_("app.settings.providerSwitchError");
+        // Roll back the radio to the last known-good provider.
+        if (saved) {
+          lastEffectValue = saved;
+          radioApiProvider.set(saved);
+          // set_current_api_provider already cleared the cache and persisted the
+          // new provider before the failure (which normally happens later, in
+          // loadVersions), so the radio alone is not enough: without this the UI
+          // shows one provider while the backend and config.json hold another.
+          try {
+            await invoke("set_current_api_provider", { provider: saved });
+          } catch (e) {
+            console.error("provider rollback failed:", e);
+            providerSwitchError = $_("app.settings.providerRollbackError");
+          }
         }
-      }
-    });
+      });
   });
 
   async function handlePingProvider(id: string) {
@@ -142,178 +137,148 @@
       pingingProvider = null;
     }
   }
+
+  async function retryAllPings() {
+    for (const [id] of $providers) await handlePingProvider(id);
+  }
+
+  let providerList = $derived([...$providers]);
+  let allDown = $derived(providerList.length > 0 && $startupState.providers.status !== "pending" && providerList.every(([, s]) => !s.available));
 </script>
 
-<div class="settings_view">
-  <h2>{$_("app.labels.settings")}</h2>
+<SettingsPage
+  over={$_("ui.service.over.launcher")}
+  title={$_("ui.nav.settings")}
+  subtitle={$_("ui.service.st.subtitle")}
+  saveMode="auto"
+  colWidth={720}
+  saveTitle={$_("ui.service.st.saveTitle")}
+  saveText={$_("ui.service.st.saveText")}
+  status={lastSaved}>
+  {#snippet aside()}
+    <div class="aside-box">
+      <h3 class="ui-caption">{$_("ui.service.st.launcher")}</h3>
+      <div class="kv"><span>{$_("ui.service.st.version")}</span><b class="ui-value">{appVersion || "—"}</b></div>
+      <p class="dim">{$_("ui.service.st.langHint")}</p>
+    </div>
+  {/snippet}
 
-  <Scroll value={240}>
-    <Bg>
-      <span>{$_("app.settings.clientUuid")}</span>
-      <div style="margin-bottom: 10px;" />
-      <div class="input-row">
-        <input type="text" readonly bind:value={uuid} placeholder="" class="uuid-input" />
-        <button type="button" onclick={copyUuid} class="copy-btn" class:copy-btn__coping={coping} class:long_t={coping2}>
-          {#if coping}
-            {$_("app.copy.1")}
-          {:else}
-            {$_("app.copy.2")}
-          {/if}
-        </button>
-      </div>
-    </Bg>
+  <Section id="servers" title={$_("ui.service.st.servers")} hint={$_("app.settings.servers")} filterable={false}>
+    {#if allDown}
+      <Callout tone="error" text={$_("ui.service.st.allDown")} action={{ label: $_("ui.common.retry"), onclick: retryAllPings, loading: !!pingingProvider }} />
+    {/if}
+    <div class="servers" role="radiogroup">
+      {#each providerList as [id, stats] (id)}
+        <div class="srv" class:on={$radioApiProvider === id} class:off={!stats.available}>
+          <label class="ui-check">
+            <input type="radio" name="provider" value={id} disabled={!stats.available} bind:group={$radioApiProvider} />
+            <span class="name">{$_(`app.servers.${id}`)}</span>
+          </label>
+          <span class="ping">
+            {#if stats.available}
+              <Badge tone={(stats.latency_ms ?? 0) < 150 ? "green" : (stats.latency_ms ?? 0) < 400 ? "amber" : "red"}>{$_("ui.common.ms", { values: { value: stats.latency_ms ?? "?" } })}</Badge>
+            {:else if $startupState.providers.status === "pending"}
+              <span class="dim">{$_("app.settings.measuring")}</span>
+            {:else}
+              <Badge tone="red">{$_("app.settings.noAvailable")}</Badge>
+            {/if}
+          </span>
+          <button class="ping-btn" title={$_("app.settings.retryPing")} aria-label={$_("app.settings.retryPing")} onclick={() => handlePingProvider(id)}>
+            <span class:spin={pingingProvider === id}><RefreshCw size={14} strokeWidth={1.8} /></span>
+          </button>
+        </div>
+      {/each}
+    </div>
+    {#if providerSwitchError}
+      <Callout tone="error" text={providerSwitchError} />
+    {/if}
+  </Section>
 
-    <div style="margin-bottom: 20px;" />
+  <Section id="paths" title={$_("ui.service.st.paths")} filterable={false}>
+    <FieldRow label={$_("app.download.defaultInstallPath")} hint={$_("ui.service.st.installHint")} layout="stack">
+      <PathField value={$appConfig?.default_installed_path ?? ""} placeholder={$_("app.download.installPath")} onBrowse={selectInstallPath} />
+    </FieldRow>
+    <FieldRow label={$_("app.download.defaultDownloadDataPath")} hint={$_("ui.service.st.downloadHint")} layout="stack">
+      <PathField value={$appConfig?.default_download_path ?? ""} placeholder={$_("app.download.downloadDataPath")} onBrowse={selectDownloadPath} />
+    </FieldRow>
+  </Section>
 
-    <Bg>
-      <span>{$_("app.download.defaultInstallPath")}</span>
-      <div style="margin-bottom: 10px;" />
-      <div class="input-row">
-        <input type="text" readonly bind:value={$appConfig.default_installed_path} placeholder={$_("app.download.installPath")} class="uuid-input" />
-        <button type="button" onclick={selectInstallPath} class="copy-btn">
-          {$_("app.releases.browse")}
-        </button>
-      </div>
-    </Bg>
-
-    <div style="margin-bottom: 20px;" />
-
-    <Bg>
-      <span>{$_("app.download.defaultDownloadDataPath")}</span>
-      <div style="margin-bottom: 10px;" />
-      <div class="input-row">
-        <input
-          type="text"
-          readonly
-          bind:value={$appConfig.default_download_path}
-          placeholder={$_("app.download.downloadDataPath")}
-          class="uuid-input" />
-        <button type="button" onclick={selectDownloadPath} class="copy-btn">
-          {$_("app.releases.browse")}
-        </button>
-      </div>
-    </Bg>
-
-    <div style="margin-bottom: 20px;" />
-
-    <Bg>
-      <div class="input-row input-column">
-        <span>{$_("app.settings.servers")}</span>
-        {#each $providers as [id, stats]}
-          <div class="provider-row">
-            <Radio name="provider" value={id} disabled={!stats.available} bind:group={$radioApiProvider}>
-              {$_(`app.servers.${id}`)}
-              {#if stats.available}
-                ({$_("app.settings.ping")} {stats.latency_ms})
-              {:else if $startupState.providers.status === "pending"}
-                <span class="warntext">({$_("app.settings.measuring")})</span>
-              {:else}
-                <span class="warntext">({$_("app.settings.noAvailable")})</span>
-              {/if}
-            </Radio>
-            <button
-              type="button"
-              class="ping-btn"
-              onclick={() => handlePingProvider(id)}
-              title={$_("app.settings.retryPing")}
-            >
-              {#if pingingProvider === id}
-                <Spin size={14} color="rgba(200, 200, 200, 0.8)" />
-              {:else}
-                <RefreshCw size={14} color="rgba(200, 200, 200, 0.8)" />
-              {/if}
-            </button>
-          </div>
-        {/each}
-        {#if providerSwitchError}
-          <span class="warntext" style="margin-top: 4px;">{providerSwitchError}</span>
-        {/if}
-      </div>
-    </Bg>
-  </Scroll>
-</div>
+  <Section id="client" title={$_("ui.service.st.client")} filterable={false}>
+    <FieldRow label={$_("app.settings.clientUuid")} hint={$_("ui.service.st.uuidHint")} layout="stack">
+      <CopyField value={uuid} />
+    </FieldRow>
+  </Section>
+</SettingsPage>
 
 <style>
-  h2 {
-    margin-bottom: 4rem;
-  }
-
-  .settings_view {
-    padding: 1.5rem;
-    margin: 0 auto;
-    font-family: system-ui, sans-serif;
-  }
-
-  .input-row {
-    -webkit-app-region: no-drag;
+  .servers {
     display: flex;
-    gap: 0.75rem;
-  }
-  .input-column {
     flex-direction: column;
-    align-items: baseline;
+    padding: 4px 0;
   }
-
-  .warntext {
-    font-size: 0.8rem;
-    color: rgba(252, 186, 186, 0.8);
-  }
-
-  .provider-row {
-    display: flex;
+  .srv {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
     align-items: center;
-    width: 100%;
+    gap: 12px;
+    min-height: 40px;
+    padding: 4px 8px 4px 10px;
+    border-bottom: 1px solid var(--c-line-soft);
   }
-
+  .srv:last-child {
+    border-bottom: none;
+  }
+  .srv.on {
+    background: var(--c-active-row);
+    box-shadow: inset 3px 0 0 var(--c-amber);
+  }
+  .srv.off .name {
+    color: var(--c-text-3);
+  }
+  .name {
+    color: var(--c-text);
+  }
+  .ping {
+    display: inline-flex;
+    align-items: center;
+  }
   .ping-btn {
-    -webkit-app-region: no-drag;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 4px;
-    border: none;
-    border-radius: 4px;
-    background: transparent;
+    display: inline-flex;
+    padding: 5px;
+    background: none;
+    border: 1px solid transparent;
+    color: var(--c-text-2);
     cursor: pointer;
-    opacity: 0.6;
-    transition: opacity 0.15s ease;
   }
-
   .ping-btn:hover {
-    opacity: 1;
+    color: var(--c-text);
+    border-color: var(--c-line-2);
   }
-
-  .uuid-input {
-    -webkit-app-region: no-drag;
-    flex: 1;
-    padding: 0.5rem;
-    border: 1px solid #ccc;
-    border-radius: 4px;
-    background-color: rgba(255, 255, 255, 0.8);
+  .spin {
+    display: inline-flex;
+    animation: st-spin 0.9s linear infinite;
   }
-  .uuid-input:focus {
-    background-color: rgba(255, 255, 255, 1);
+  @keyframes st-spin {
+    to {
+      transform: rotate(360deg);
+    }
   }
-  .copy-btn {
-    -webkit-app-region: no-drag;
-    padding: 0.6rem 1.6rem;
-    color: #fff;
-    background-color: rgba(61, 93, 236, 0.8);
-    border: 0px solid #ccc;
-    border-radius: 3px;
-    cursor: pointer;
-    transition: background-color 0.15s ease;
+  .dim {
+    color: var(--c-text-3);
+    font-size: var(--fs-sm);
+    margin: 0;
   }
-  .copy-btn:hover {
-    background-color: rgba(61, 93, 236, 1);
+  .aside-box {
+    padding: 12px 14px;
+    background: var(--c-panel);
+    border: 1px solid var(--c-line);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
   }
-  .copy-btn__coping {
-    background-color: rgba(61, 236, 128, 0.8);
-  }
-  .copy-btn__coping:hover {
-    background-color: rgba(61, 236, 128, 0.8);
-  }
-  .long_t {
-    transition: background-color 1s ease;
+  .kv {
+    display: flex;
+    justify-content: space-between;
+    color: var(--c-text-2);
   }
 </style>

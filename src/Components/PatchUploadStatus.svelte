@@ -1,16 +1,16 @@
-<!-- Stage stepper + live detail of an upload (patch now, full release later).
+<!-- Stage grid + live detail of an upload (patch now, full release later).
      Stage names and code hints come from the `stageLabelKeys` / `hintKeys`
      maps, so the markup has no knowledge of a particular upload kind.
-     plans/launcher/patch-upload-status-plan.md, stage 2.2. -->
+     plans/launcher/patch-upload-status-plan.md, stage 2.2; restyled for concept DV-D1 (stages 2×4). -->
 <script lang="ts">
   import { _ } from "svelte-i18n";
-  import Progress from "./Progress.svelte";
-  import Spin from "./Spin.svelte";
+  import { Check, Minus, X, TriangleAlert, Square, LoaderCircle } from "lucide-svelte";
+  import { ProgressBar } from "../ui";
   import { parseBytes } from "../utils/dwn";
   import { isPatchUploadActive, type PatchUploadState } from "../store/patchUpload";
 
   let {
-    state,
+    state: ust,
     stageOrder,
     stageLabelKeys,
     hintKeys = {},
@@ -29,15 +29,6 @@
     tagStage?: string;
   } = $props();
 
-  const STATE_ICONS: Record<string, string> = {
-    pending: "○",
-    done: "✓",
-    skipped: "–",
-    warning: "!",
-    failed: "✗",
-    running: "●",
-  };
-
   const PACK_STATUS_KEYS: Record<number, string> = {
     0: "app.pack.addFiles",
     1: "app.pack.compressing",
@@ -52,23 +43,27 @@
     done: "app.releases.patch.fileStatus.done",
   };
 
-  const active = $derived(isPatchUploadActive(state));
-  const hasAnything = $derived(state.status !== "idle" || Object.keys(state.stages).length > 0);
-  const overallProgress = $derived(state.totalSize > 0 ? (state.totalUploaded / state.totalSize) * 100 : 0);
-  const lastLog = $derived(state.log.length > 0 ? state.log[state.log.length - 1] : "");
+  const active = $derived(isPatchUploadActive(ust));
+  const hasAnything = $derived(ust.status !== "idle" || Object.keys(ust.stages).length > 0);
+  const overallProgress = $derived(ust.totalSize > 0 ? (ust.totalUploaded / ust.totalSize) * 100 : 0);
+  const lastLog = $derived(ust.log.length > 0 ? ust.log[ust.log.length - 1] : "");
+  // Grid: stages flow top-down in two columns.
+  const rows = $derived(Math.ceil(stageOrder.length / 2));
+
+  let showLog = $state(false);
 
   function stageState(stage: string): string {
-    return (state.stages as Record<string, { state: string } | undefined>)[stage]?.state ?? "pending";
+    return (ust.stages as Record<string, { state: string } | undefined>)[stage]?.state ?? "pending";
   }
 
   function stageInfo(stage: string): { state: string; message?: string; code?: string } | undefined {
-    return (state.stages as Record<string, { state: string; message?: string; code?: string } | undefined>)[stage];
+    return (ust.stages as Record<string, { state: string; message?: string; code?: string } | undefined>)[stage];
   }
 
   /// The current step keeps its spinner while the upload runs, even after an
   /// intermediate warning of that step.
   function isSpinning(stage: string): boolean {
-    if (!active || state.currentStage !== stage) return false;
+    if (!active || ust.currentStage !== stage) return false;
     const st = stageState(stage);
     return st === "running" || st === "warning";
   }
@@ -96,7 +91,7 @@
   }
 
   function fileStatusText(name: string): string {
-    const st = state.fileStatus.get(name);
+    const st = ust.fileStatus.get(name);
     if (!st || st === "uploading") return "";
     const key = FILE_STATUS_KEYS[st];
     return key ? $_(key) : "";
@@ -106,140 +101,170 @@
     const st = stageState(stage);
     return st !== "pending";
   }
+
+  /// Right-hand state text of a stage row (running stage: live pack percent when known).
+  function stateText(stage: string): string {
+    const st = stageState(stage);
+    if (isSpinning(stage) && stage === packStage && ust.pack) {
+      return `${$_("app.releases.patch.stageState.running")} ${Math.round(ust.pack.percentage)}%`;
+    }
+    return $_(`app.releases.patch.stageState.${st}`);
+  }
 </script>
 
 {#if hasAnything}
   <div class="upload-status">
-    <div class="stepper">
+    <div class="grid" style="grid-template-rows: repeat({rows}, auto)">
       {#each stageOrder as stage}
         {@const st = stageState(stage)}
         {@const info = stageInfo(stage)}
-        <div class="step" class:current={active && state.currentStage === stage}>
-          <span class="step-icon {st}" title={$_(`app.releases.patch.stageState.${st}`)}>
+        <div class="step {st}" class:current={active && ust.currentStage === stage}>
+          <span class="ic">
             {#if isSpinning(stage)}
-              <Spin size={12} />
+              <span class="sp"><LoaderCircle size={13} /></span>
+            {:else if st === "done"}
+              <Check size={13} />
+            {:else if st === "skipped"}
+              <Minus size={13} />
+            {:else if st === "warning"}
+              <TriangleAlert size={13} />
+            {:else if st === "failed"}
+              <X size={13} />
             {:else}
-              {STATE_ICONS[st] ?? STATE_ICONS.pending}
+              <Square size={11} />
             {/if}
           </span>
-          <span class="step-label">{stageLabel(stage)}</span>
-          {#if stage === uploadStage && state.filesTotal > 0}
-            <span class="step-extra">{state.filesDone} / {state.filesTotal}</span>
-          {/if}
-          {#if info?.message && st !== "running" && st !== "failed"}
-            <span class="step-message" class:warn={st === "warning"}>{info.message}</span>
-          {/if}
-        </div>
-        {#if (st === "warning" || st === "skipped") && hintFor(info?.code)}
-          <div class="step-detail step-hint">{hintFor(info?.code)}</div>
-        {/if}
-
-        <!-- Packing: status, current file, progress, sizes. -->
-        {#if stage === packStage && active && state.currentStage === packStage && state.pack}
-          <div class="step-detail">
-            <div class="detail-row">
-              <span>{PACK_STATUS_KEYS[state.pack.status] ? $_(PACK_STATUS_KEYS[state.pack.status]) : ""}</span>
-              <span class="detail-muted">{bytes(state.pack.processed_size)} / {bytes(state.pack.total_size)}</span>
-            </div>
-            <Progress height={12} progress={state.pack.percentage} showPercents={false} />
-            {#if state.pack.current_file}
-              <span class="detail-file">{state.pack.current_file}</span>
+          <span class="lbl" title={info?.message ?? ""}>
+            {stageLabel(stage)}
+            {#if stage === uploadStage && ust.filesTotal > 0}
+              <span class="extra">{ust.filesDone} / {ust.filesTotal}</span>
             {/if}
-          </div>
-        {/if}
-
-        <!-- Upload: overall progress, files counter, per-file rows. -->
-        {#if stage === uploadStage && stageDone(uploadStage) && state.files.size > 0}
-          <div class="step-detail">
-            <div class="detail-row">
-              <span>{$_("app.releases.patch.overall")}</span>
-              <span class="detail-muted">
-                {$_("app.releases.patch.filesCount", { values: { done: state.filesDone, total: state.filesTotal } })}
-                · {bytes(state.totalUploaded)} / {bytes(state.totalSize)}
-              </span>
-            </div>
-            <Progress height={12} progress={overallProgress} showPercents={false} />
-            {#each [...state.files] as [name, file] (name)}
-              <div class="file-line">
-                <span class="file-name" title={name}>{name}</span>
-                <Progress height={8} progress={file.progress} showPercents={false} />
-                <span class="file-size">{bytes(file.file_uploaded_size)} / {bytes(file.file_total_size)}</span>
-                <span class="file-speed">{active ? speed(file) : ""}</span>
-                <span class="file-status" class:ok={state.fileStatus.get(name) === "done"}
-                  >{state.fileStatus.get(name) === "done" ? STATE_ICONS.done : fileStatusText(name)}</span>
-              </div>
-            {/each}
-          </div>
-        {/if}
-
-        <!-- Tags: one row per processed repo, as they come. -->
-        {#if stage === tagStage && state.repos.length > 0}
-          <div class="step-detail">
-            {#each state.repos as repo (repo.repo_rel_path)}
-              <div class="repo-line">
-                <span class="repo-path">{repo.repo_rel_path || "(root)"}</span>
-                <span class={repo.skipped ? "repo-skip" : repo.pushed ? "repo-ok" : "repo-err"}>
-                  {#if repo.skipped}
-                    {$_("app.releases.patch.tagSkipped")}
-                  {:else if repo.pushed}
-                    {$_("app.releases.patch.tagOk")}
-                  {:else}
-                    {$_("app.releases.patch.tagFail")}{repo.message ? `: ${repo.message}` : ""}
-                  {/if}
-                </span>
-              </div>
-            {/each}
-          </div>
-        {/if}
+          </span>
+          <span class="state">{stateText(stage)}</span>
+        </div>
       {/each}
     </div>
 
-    {#if active && lastLog}
-      <span class="last-log">{lastLog}</span>
+    <!-- Messages and hints of finished stages (failed: the error is shown below). -->
+    {#each stageOrder as stage}
+      {@const st = stageState(stage)}
+      {@const info = stageInfo(stage)}
+      {#if info?.message && st !== "running" && st !== "failed"}
+        <div class="msg" class:warn={st === "warning"}><b>{stageLabel(stage)}:</b> {info.message}</div>
+      {/if}
+      {#if (st === "warning" || st === "skipped") && hintFor(info?.code)}
+        <div class="msg hint">{hintFor(info?.code)}</div>
+      {/if}
+    {/each}
+
+    <!-- Packing: status, current file, progress, sizes. -->
+    {#if active && ust.currentStage === packStage && ust.pack}
+      <div class="detail">
+        <div class="row">
+          <span>{PACK_STATUS_KEYS[ust.pack.status] ? $_(PACK_STATUS_KEYS[ust.pack.status]) : ""}</span>
+          <span class="mono">{bytes(ust.pack.processed_size)} / {bytes(ust.pack.total_size)}</span>
+        </div>
+        <ProgressBar value={ust.pack.percentage} height={4} />
+        {#if ust.pack.current_file}
+          <span class="file mono" title={ust.pack.current_file}>{ust.pack.current_file}</span>
+        {/if}
+      </div>
     {/if}
 
-    {#if state.status === "cancelling"}
-      <div class="terminal muted">{$_("app.releases.patch.cancelling")}</div>
-    {:else if state.status === "done"}
-      <div class="terminal ok">
-        <span class="terminal-icon">✓</span>
-        <span>{$_(doneKey)}</span>
+    <!-- Upload: overall progress, files counter, per-file rows. -->
+    {#if stageDone(uploadStage) && ust.files.size > 0}
+      <div class="detail">
+        <div class="row">
+          <span>{$_("app.releases.patch.overall")}</span>
+          <span class="mono">
+            {$_("app.releases.patch.filesCount", { values: { done: ust.filesDone, total: ust.filesTotal } })}
+            · {bytes(ust.totalUploaded)} / {bytes(ust.totalSize)}
+          </span>
+        </div>
+        <ProgressBar value={overallProgress} height={4} />
+        {#each [...ust.files] as [name, file] (name)}
+          {@const fst = fileStatusText(name)}
+          <div class="fline">
+            <span class="fname mono" title={name}>{name}</span>
+            <ProgressBar value={file.progress} height={3} tone={ust.fileStatus.get(name) === "done" ? "green" : "amber"} />
+            <span class="fsize mono">{bytes(file.file_uploaded_size)} / {bytes(file.file_total_size)}{active && speed(file) ? ` · ${speed(file)}` : ""}</span>
+            {#if ust.fileStatus.get(name) === "done"}
+              <span class="fok"><Check size={12} /></span>
+            {:else if fst}
+              <span class="fst">{fst}</span>
+            {/if}
+          </div>
+        {/each}
       </div>
-    {:else if state.status === "failed" && state.error}
+    {/if}
+
+    <!-- Tags: one row per processed repo, as they come. -->
+    {#if ust.repos.length > 0}
+      <div class="detail">
+        <div class="row"><span>{stageLabel(tagStage)}</span></div>
+        {#each ust.repos as repo (repo.repo_rel_path)}
+          <div class="repo">
+            <span class="mono path">{repo.repo_rel_path || "(root)"}</span>
+            <span class={repo.skipped ? "ui-dim" : repo.pushed ? "ui-ok" : "ui-danger"}>
+              {#if repo.skipped}
+                {$_("app.releases.patch.tagSkipped")}
+              {:else if repo.pushed}
+                {$_("app.releases.patch.tagOk")}
+              {:else}
+                {$_("app.releases.patch.tagFail")}{repo.message ? `: ${repo.message}` : ""}
+              {/if}
+            </span>
+          </div>
+        {/each}
+      </div>
+    {/if}
+
+    {#if active && lastLog}
+      <span class="last mono" title={lastLog}>{lastLog}</span>
+    {/if}
+
+    {#if ust.status === "cancelling"}
+      <div class="terminal muted">{$_("app.releases.patch.cancelling")}</div>
+    {:else if ust.status === "done"}
+      <div class="terminal ok"><Check size={15} /> {$_(doneKey)}</div>
+    {:else if ust.status === "failed" && ust.error}
       <div class="terminal err">
         <div>
-          <span class="terminal-icon">✗</span>
-          {#if state.error.stage}
-            {$_("app.releases.patch.failedAt", { values: { stage: stageLabel(state.error.stage) } })}
+          {#if ust.error.stage}
+            {$_("app.releases.patch.failedAt", { values: { stage: stageLabel(ust.error.stage) } })}
           {:else}
             {$_("app.releases.patch.failedUnknown")}
           {/if}
-          {state.error.message ? `: ${state.error.message}` : ""}
+          {ust.error.message ? `: ${ust.error.message}` : ""}
         </div>
-        {#if hintFor(state.error.code)}
-          <div class="terminal-hint">{hintFor(state.error.code)}</div>
+        {#if hintFor(ust.error.code)}
+          <div class="terminal-hint">{hintFor(ust.error.code)}</div>
         {/if}
       </div>
-    {:else if state.status === "cancelled"}
+    {:else if ust.status === "cancelled"}
       <div class="terminal muted">{$_("app.releases.patch.cancelled")}</div>
     {/if}
 
-    {#if state.warnings.length > 0}
+    {#if ust.warnings.length > 0}
       <div class="warnings">
-        <span class="warnings-title">{$_("app.releases.patch.warningsTitle")}</span>
-        {#each state.warnings as w}
-          <span class="warning-line">{w}</span>
+        <span class="wt">{$_("app.releases.patch.warningsTitle")}</span>
+        {#each ust.warnings as w}
+          <span class="wl">{w}</span>
         {/each}
       </div>
     {/if}
 
-    {#if state.log.length > 0}
-      <details class="log-details">
-        <summary>{$_("app.releases.patch.showLog")}</summary>
-        {#each state.log as text}
-          <span class="log-text">{text}</span>
-        {/each}
-      </details>
+    {#if ust.log.length > 0}
+      <button class="ui-link loglink" onclick={() => (showLog = !showLog)}>
+        {showLog ? $_("ui.common.hide") : $_("app.releases.patch.showLog")} ({ust.log.length})
+      </button>
+      {#if showLog}
+        <div class="log mono">
+          {#each ust.log as text}
+            <span>{text}</span>
+          {/each}
+        </div>
+      {/if}
     {/if}
   </div>
 {/if}
@@ -248,226 +273,209 @@
   .upload-status {
     display: flex;
     flex-direction: column;
-    gap: 0.5rem;
+    gap: 8px;
+    min-width: 0;
   }
-
-  .stepper {
-    display: flex;
-    flex-direction: column;
-    gap: 0.2rem;
+  .grid {
+    display: grid;
+    grid-auto-flow: column;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 3px 18px;
   }
-
   .step {
-    display: flex;
+    display: grid;
+    grid-template-columns: 16px minmax(0, 1fr) auto;
     align-items: center;
-    gap: 0.5rem;
-    font-size: 0.85rem;
-    color: #aaa;
+    gap: 8px;
+    font-size: var(--fs-sm);
+    color: var(--c-text-2);
+    padding: 3px 0;
   }
   .step.current {
-    color: #fff;
+    color: var(--c-text);
   }
-
-  .step-icon {
+  .ic {
     display: inline-flex;
-    align-items: center;
     justify-content: center;
-    width: 16px;
-    flex-shrink: 0;
-    font-weight: bold;
+    color: var(--c-text-3);
   }
-  .step-icon.pending {
-    color: #777;
+  .done .ic {
+    color: var(--c-green);
   }
-  .step-icon.done {
-    color: #4caf50;
+  .warning .ic {
+    color: var(--c-amber-hi);
   }
-  .step-icon.skipped {
-    color: #999;
+  .failed .ic {
+    color: var(--c-red-hi);
   }
-  .step-icon.warning {
-    color: #ffca28;
+  .running .ic {
+    color: var(--c-amber-hi);
   }
-  .step-icon.failed {
-    color: #f44336;
+  .lbl {
+    min-width: 0;
+    line-height: 1.25;
   }
-
-  .step-label {
-    font-weight: 500;
+  .extra {
+    margin-left: 4px;
+    color: var(--c-blue);
+    font-family: var(--f-mono);
   }
-
-  .step-extra {
-    color: #ddd;
-    font-family: monospace;
-    font-size: 0.8rem;
-  }
-
-  .step-message {
-    color: #999;
-    font-size: 0.8rem;
-    overflow: hidden;
-    text-overflow: ellipsis;
+  .state {
+    font-size: var(--fs-xs);
+    color: var(--c-text-3);
     white-space: nowrap;
   }
-  .step-message.warn {
-    color: #ffca28;
+  .running .state,
+  .current .state {
+    color: var(--c-amber-hi);
   }
-
-  .step-detail {
-    margin: 0.2rem 0 0.4rem 1.5rem;
-    color: #ddd;
-    font-size: 0.8rem;
+  .warning .state {
+    color: var(--c-amber-hi);
   }
-
-  .step-hint {
-    color: #ffca28;
+  .failed .state {
+    color: var(--c-red-hi);
   }
-
-  .detail-row {
+  .sp {
+    display: inline-flex;
+    animation: pus-spin 1s linear infinite;
+  }
+  @keyframes pus-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+  .msg {
+    font-size: var(--fs-sm);
+    color: var(--c-text-2);
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .msg.warn,
+  .msg.hint {
+    color: var(--c-amber-hi);
+  }
+  .detail {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 8px 10px;
+    border: 1px solid var(--c-line);
+    background: rgba(0, 0, 0, 0.2);
+    font-size: var(--fs-sm);
+    color: var(--c-text-2);
+  }
+  .row {
     display: flex;
     justify-content: space-between;
-    gap: 0.75rem;
+    gap: 10px;
+    color: var(--c-text);
   }
-
-  .detail-muted {
-    color: #aaa;
-    font-family: monospace;
+  .mono {
+    font-family: var(--f-mono);
+    font-size: var(--fs-xs);
+    color: var(--c-text-2);
   }
-
-  .detail-file {
-    display: block;
-    color: #aaa;
-    font-family: monospace;
+  .file,
+  .last {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-
-  .file-line {
+  .last {
+    color: var(--c-text-3);
+  }
+  .fline {
     display: grid;
-    grid-template-columns: 140px 1fr 150px 90px 170px;
+    grid-template-columns: minmax(0, 1fr) 90px auto 16px;
     align-items: center;
-    gap: 0.5rem;
+    gap: 8px;
   }
-
-  .file-name {
-    color: #ddd;
-    font-family: monospace;
+  .fname {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-
-  .file-size,
-  .file-speed {
-    justify-self: end;
-    color: #aaa;
-    font-family: monospace;
+  .fsize {
+    white-space: nowrap;
   }
-
-  .file-status {
-    color: #aaa;
+  .fok {
+    color: var(--c-green);
+    display: inline-flex;
+  }
+  .fst {
+    grid-column: 1 / -1;
+    font-size: var(--fs-xs);
+    color: var(--c-amber-hi);
     font-style: italic;
   }
-  .file-status.ok {
-    color: #4caf50;
-    font-style: normal;
-  }
-
-  .repo-line {
+  .repo {
     display: grid;
-    grid-template-columns: 220px 1fr;
-    gap: 0.75rem;
-    margin-bottom: 0.25rem;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 10px;
   }
-
-  .repo-path {
-    color: #aaa;
-    font-family: monospace;
+  .repo .path {
     overflow: hidden;
     text-overflow: ellipsis;
   }
-
-  .repo-ok {
-    color: #4caf50;
-  }
-  .repo-err {
-    color: #f44336;
-  }
-  .repo-skip {
-    color: #999;
-  }
-
-  .last-log {
-    color: #999;
-    font-family: monospace;
-    font-size: 0.75rem;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
   .terminal {
     display: flex;
     flex-direction: column;
-    gap: 0.3rem;
-    margin-top: 0.5rem;
-    font-weight: 500;
+    gap: 4px;
+    font-weight: 600;
+    font-size: var(--fs-md);
   }
   .terminal.ok {
     flex-direction: row;
     align-items: center;
-    gap: 0.5rem;
-    color: #4caf50;
+    gap: 6px;
+    color: var(--c-green);
   }
   .terminal.err {
-    color: #f44336;
+    color: var(--c-red-hi);
+    padding: 8px 10px;
+    border: 1px solid var(--c-red-line);
+    background: rgba(56, 20, 16, 0.55);
+    word-break: break-word;
   }
   .terminal.muted {
-    color: #999;
+    color: var(--c-text-3);
   }
-
-  .terminal-icon {
-    font-size: 1.1rem;
-  }
-
   .terminal-hint {
-    color: #ff8a80;
+    color: var(--c-text-2);
     font-weight: normal;
-    font-size: 0.85rem;
+    font-size: var(--fs-sm);
   }
-
   .warnings {
     display: flex;
     flex-direction: column;
-    gap: 0.2rem;
-    padding: 0.5rem 0.75rem;
-    border: 1px solid rgba(255, 193, 7, 0.6);
-    border-radius: 6px;
-    font-size: 0.85rem;
+    gap: 3px;
+    padding: 8px 10px;
+    border: 1px solid var(--c-amber-line);
+    background: var(--c-amber-bg);
+    font-size: var(--fs-sm);
   }
-
-  .warnings-title {
-    color: #ffca28;
-    font-weight: 500;
+  .wt {
+    color: var(--c-amber-hi);
+    font-weight: 600;
   }
-
-  .warning-line {
-    color: #ffe082;
+  .wl {
+    color: var(--c-text);
     white-space: pre-wrap;
+    word-break: break-word;
   }
-
-  .log-details summary {
-    color: #aaa;
-    cursor: pointer;
-    font-size: 0.85rem;
+  .loglink {
+    align-self: flex-start;
+    font-size: var(--fs-sm);
   }
-
-  .log-text {
-    display: block;
-    text-align: left;
-    font-size: 0.8rem;
-    color: #aaa;
-    font-family: monospace;
+  .log {
+    display: flex;
+    flex-direction: column;
+    max-height: 220px;
+    overflow-y: auto;
+    padding: 8px 10px;
+    background: rgba(0, 0, 0, 0.35);
+    border: 1px solid var(--c-line);
+    user-select: text;
+    word-break: break-all;
   }
 </style>

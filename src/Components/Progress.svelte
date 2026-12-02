@@ -19,16 +19,15 @@
 <style>
   .progress-container {
     width: 100%;
-    height: 24px;
-    background-color: #e0e0e0;
-    border-radius: 4px;
+    height: 6px;
+    background: rgba(255, 255, 255, 0.07);
     overflow: hidden;
     position: relative;
-    margin: 8px 0;
+    margin: 6px 0;
   }
   .progress-bar {
     height: 100%;
-    background: linear-gradient(to right, #2196f3, #4caf50);
+    background: linear-gradient(90deg, var(--c-amber-lo), var(--c-amber-hi));
     transition: width 0.2s ease;
   }
   .progress-text {
@@ -36,11 +35,9 @@
     top: 50%;
     left: 50%;
     transform: translate(-50%, -50%);
-    font-size: 14px;
-    font-weight: 500;
-    color: #333;
-    text-shadow:
-      0 0 2px #fff,
-      0 0 2px #fff;
+    font-size: var(--fs-xs);
+    font-weight: 600;
+    color: var(--c-text);
+    text-shadow: 0 0 3px #000, 0 0 3px #000;
   }
 </style>

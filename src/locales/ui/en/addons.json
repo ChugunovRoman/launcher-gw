@@ -1,0 +1,109 @@
+{
+  "ui": {
+    "addons": {
+      "actions": "Actions",
+      "notDock": "≠ dock version",
+      "notDockHint": "Addons are set up for this install of the game. The version in the dock stays the one you launch.",
+      "noVersionTitle": "No installed versions",
+      "toVersions": "To versions",
+      "moreBanners": "{count} more notices ▾",
+      "shown": "Showing {shown} of {total}",
+      "resetFilters": "Reset filters",
+      "toolbar": {
+        "type": "Type: all",
+        "tag": "Tag: all",
+        "source": "Source: all"
+      },
+      "filter": {
+        "all": "All",
+        "enabled": "Enabled",
+        "disabled": "Disabled",
+        "problems": "With problems",
+        "updates": "Has update"
+      },
+      "status": {
+        "revoked": "revoked",
+        "failed": "failed",
+        "broken": "broken",
+        "plugin": "plugin",
+        "incompatible": "incompat.",
+        "blocked": "delisted",
+        "source": "source",
+        "off": "off",
+        "folder": "folder"
+      },
+      "build": {
+        "title": "My build",
+        "enabled": "{count} enabled",
+        "collapse": "Collapse the build",
+        "expand": "Expand the build",
+        "autoOrder": "Auto order",
+        "updateAll": "Update all ({count})",
+        "local": "Local",
+        "orderCaption": "Load order · drag by ⠿",
+        "lowerWins": "lower wins",
+        "consentOne": "Plugin “{name}” waits for permission",
+        "consentMany": "Plugins wait for permission: {count}",
+        "allow": "Allow…"
+      },
+      "tile": {
+        "installed": "inst. {version}",
+        "update": "update {version}",
+        "on": "Enabled",
+        "off": "Disabled"
+      },
+      "page": {
+        "forGame": "Page for game",
+        "loadFailed": "Could not load the addon",
+        "notInstalled": "not installed",
+        "zoom": "Click — full screen",
+        "shotCount": "{n} / {total} · click — full screen",
+        "expand": "Expand ▾",
+        "collapse": "Collapse ▴",
+        "allVersions": "All versions ({count}) ▾",
+        "selectVersion": "Show what installing this version does",
+        "rollbackTo": "Roll back to {version}",
+        "installVersion": "Install {version}",
+        "isInstalled": "This version is installed",
+        "notFromHere": "The addon is not installed from this catalog",
+        "whatHappens": "What will happen",
+        "versionToInstall": "Version to install",
+        "list": "list",
+        "exactPlan": "The exact plan with dependencies is shown before installing.",
+        "localTitle": "Local addon",
+        "origin": "Origin",
+        "folder": "Folder",
+        "versionTitle": "Version {version}",
+        "date": "Date",
+        "api": "Addons API",
+        "pluginApi": "plugins {api}",
+        "compat": "Compatibility",
+        "depsTitle": "Dependencies and access",
+        "dependsOn": "Depends on",
+        "conflictsWith": "Conflicts",
+        "access": "Access",
+        "noCaps": "regular (no special rights)",
+        "links": "Links",
+        "capHint": {
+          "fs_write": "The addon writes files outside its folder",
+          "ffi": "The addon calls native code (FFI) with full rights",
+          "os_exec": "The addon starts external programs"
+        },
+        "impact": {
+          "current": "This version is already installed",
+          "depOk": "Dependency {name} {version} is already installed",
+          "depInstall": "Will install dependency: {name}",
+          "conflict": "Conflicts with {name} (not installed)",
+          "conflictInstalled": "Conflicts with installed {name}",
+          "caps": "Access: {list}",
+          "plugin": "Native plugin (plugin API {api})",
+          "breaksSaves": "Breaks saves — start a new game",
+          "beta": "Beta version",
+          "withdrawn": "The version is withdrawn and cannot be installed",
+          "replaces": "Replaces game files: {count} ({texts} of them merged with the game)",
+          "size": "Download {download} · on disk {unpacked}"
+        }
+      }
+    }
+  }
+}
