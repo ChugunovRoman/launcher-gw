@@ -42,39 +42,67 @@ export const mediaOf = derived(versionMedia, ($m) => (name: string | undefined |
 
 let loadSeq = 0;
 
-export async function loadMedia(force = false) {
+/**
+ * `cached` — only the copies on disk, no network and no provider needed: the first paint on start, so the art of
+ * the last session shows at once; the network load that follows replaces it (a newer load always wins).
+ */
+export async function loadMedia(force = false, cached = false) {
   const lang = get(locale) ?? "ru";
   const seq = ++loadSeq;
-  mediaState.set("loading");
+  if (!cached) mediaState.set("loading");
   const [media, news] = await Promise.all([
-    invoke<Record<string, VersionMedia>>("get_version_media", { lang, force }).catch((e) => {
+    invoke<Record<string, VersionMedia>>("get_version_media", { lang, force, cached }).catch((e) => {
       console.error("get_version_media:", e);
       return null;
     }),
-    invoke<NewsItem[]>("get_news", { lang, force }).catch((e) => {
+    invoke<NewsItem[]>("get_news", { lang, force, cached }).catch((e) => {
       console.error("get_news:", e);
       return null;
     }),
   ]);
-  if (seq !== loadSeq) return; // a newer load (language switch) wins
+  if (seq !== loadSeq) return; // a newer load (network after cache, language switch) wins
   if (media) versionMedia.set(new Map(Object.entries(media)));
   if (news) newsItems.set(news);
-  mediaState.set("ok");
+  if (!cached) mediaState.set("ok");
 }
 
 let started = false;
-/** Idempotent: first load when the providers answer, then on every language change. */
+/** Idempotent: the cached copy at once, the network load when the providers answer, then on every language change. */
 export function initMedia() {
   if (started) return;
   started = true;
   let lastLang: string | null | undefined;
-  derived([configReady, startupState, locale], ([$r, $s, $l]) => ({ ready: $r && $s.providers.status !== "pending", lang: $l })).subscribe(
-    ({ ready, lang }) => {
-      if (!ready || !lang || lang === lastLang) return;
+  let cachedLang: string | null | undefined;
+  derived([configReady, startupState, locale], ([$r, $s, $l]) => ({ ready: $r, settled: $s.providers.status !== "pending", lang: $l })).subscribe(
+    ({ ready, settled, lang }) => {
+      if (!ready || !lang) return;
+      if (!settled) {
+        if (lang !== cachedLang) {
+          cachedLang = lang;
+          void loadMedia(false, true);
+        }
+        return;
+      }
+      if (lang === lastLang) return;
       lastLang = lang;
       void loadMedia();
     },
   );
+}
+
+/** Resolves once the provider check of the start is over (at once when it already is). */
+function providersSettled(): Promise<void> {
+  return new Promise((resolve) => {
+    let done = false;
+    let unsub: (() => void) | undefined;
+    unsub = startupState.subscribe((s) => {
+      if (done || s.providers.status === "pending") return;
+      done = true;
+      resolve();
+      // The first call runs inside subscribe(), before `unsub` is assigned.
+      queueMicrotask(() => unsub?.());
+    });
+  });
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -82,15 +110,33 @@ export function initMedia() {
 
 const images = new Map<string, Promise<string | null>>();
 
+async function fetchIndexImage(path: string): Promise<string | null> {
+  // A cached copy comes back at once even before the providers answer; an image that is not cached needs the
+  // current provider, so a miss that early is tried once more when the check is over (the view does not ask again).
+  const early = get(startupState).providers.status === "pending";
+  try {
+    return await invoke<string>("get_index_image", { path });
+  } catch (e) {
+    let err = e;
+    if (early) {
+      await providersSettled();
+      try {
+        return await invoke<string>("get_index_image", { path });
+      } catch (e2) {
+        err = e2;
+      }
+    }
+    console.warn("get_index_image:", path, err);
+    images.delete(path); // try again on the next use
+    return null;
+  }
+}
+
 /** An image of the index repo (`media/…`, `news/…`) as a `data:` URL; null when it cannot be loaded. Deduplicated. */
 export function indexImage(path: string): Promise<string | null> {
   let p = images.get(path);
   if (!p) {
-    p = invoke<string>("get_index_image", { path }).catch((e) => {
-      console.warn("get_index_image:", path, e);
-      images.delete(path); // try again on the next use
-      return null;
-    });
+    p = fetchIndexImage(path);
     images.set(path, p);
   }
   return p;

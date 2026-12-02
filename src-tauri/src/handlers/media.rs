@@ -10,7 +10,7 @@ use tokio::sync::Mutex;
 
 use crate::{
   configs::AppConfig::AppConfig,
-  consts::BASE_DIR,
+  consts::{BASE_DIR, GITHUB_PID, GITLAB_PID},
   service::{
     index_media::{self, MediaFile, NewImage, NewsFile, NewsItem, PublishResult, VersionMedia},
     main::Service,
@@ -23,19 +23,46 @@ async fn current_provider_id(service: &tauri::State<'_, Arc<Mutex<Service>>>) ->
   Ok(api.id().to_string())
 }
 
+/// Providers whose cached copy of the index files is read on start, best first: the current one, the saved choice,
+/// then the rest. The service is not waited for: right on start it may be busy with the provider checks.
+async fn cache_provider_order(app: &tauri::AppHandle, service: &tauri::State<'_, Arc<Mutex<Service>>>) -> Vec<String> {
+  let mut ids: Vec<String> = Vec::new();
+  if let Ok(guard) = service.try_lock() {
+    if let Ok(api) = guard.api_client.current_provider() {
+      ids.push(api.id().to_string());
+    }
+  }
+  if let Some(cfg) = app.try_state::<Arc<Mutex<AppConfig>>>() {
+    if let Some(saved) = cfg.lock().await.selected_provider_id.clone() {
+      ids.push(saved);
+    }
+  }
+  ids.extend([GITHUB_PID.to_string(), GITLAB_PID.to_string()]);
+  let mut seen = std::collections::HashSet::new();
+  ids.retain(|id| seen.insert(id.clone()));
+  ids
+}
+
 fn image_cache_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
   let base = app.path().resolve(BASE_DIR, BaseDirectory::AppConfig).map_err(|e| e.to_string())?;
   Ok(base.parent().map(|p| p.to_path_buf()).unwrap_or(base).join("index-media"))
 }
 
 /// Media of every release that has some, texts in `lang` (else `ru`, else any). Empty when nothing is published or
-/// the provider is not reachable without a cached copy.
+/// the provider is not reachable without a cached copy. `cached` — only the copy on disk, no network and no provider
+/// needed (the first paint on start; the view revalidates once the providers answer).
 #[tauri::command]
 pub async fn get_version_media(
+  app: tauri::AppHandle,
   service: tauri::State<'_, Arc<Mutex<Service>>>,
   lang: String,
   force: Option<bool>,
+  cached: Option<bool>,
 ) -> Result<HashMap<String, VersionMedia>, String> {
+  if cached.unwrap_or(false) {
+    let file = index_media::load_media_cached(&cache_provider_order(&app, &service).await);
+    return Ok(index_media::localize_media(&file, &lang));
+  }
   let provider = current_provider_id(&service).await?;
   let file = index_media::load_media(&provider, force.unwrap_or(false)).await;
   Ok(index_media::localize_media(&file, &lang))
@@ -43,17 +70,31 @@ pub async fn get_version_media(
 
 /// Project news in `lang`: pinned first, then the newest.
 #[tauri::command]
-pub async fn get_news(service: tauri::State<'_, Arc<Mutex<Service>>>, lang: String, force: Option<bool>) -> Result<Vec<NewsItem>, String> {
+pub async fn get_news(
+  app: tauri::AppHandle,
+  service: tauri::State<'_, Arc<Mutex<Service>>>,
+  lang: String,
+  force: Option<bool>,
+  cached: Option<bool>,
+) -> Result<Vec<NewsItem>, String> {
+  if cached.unwrap_or(false) {
+    let file = index_media::load_news_cached(&cache_provider_order(&app, &service).await);
+    return Ok(index_media::localize_news(&file, &lang));
+  }
   let provider = current_provider_id(&service).await?;
   let file = index_media::load_news(&provider, force.unwrap_or(false)).await;
   Ok(index_media::localize_news(&file, &lang))
 }
 
-/// An image of the index repo (`media/…`, `news/…`) as a `data:` URL.
+/// An image of the index repo (`media/…`, `news/…`) as a `data:` URL: a cached copy right away (no provider needed),
+/// else downloaded from the current provider.
 #[tauri::command]
 pub async fn get_index_image(app: tauri::AppHandle, service: tauri::State<'_, Arc<Mutex<Service>>>, path: String) -> Result<String, String> {
-  let provider = current_provider_id(&service).await?;
   let dir = image_cache_dir(&app)?;
+  if let Some(url) = index_media::cached_image(&dir, &path) {
+    return Ok(url);
+  }
+  let provider = current_provider_id(&service).await?;
   index_media::load_image(&dir, &provider, &path).await.map_err(|e| format!("{:#}", e))
 }
 

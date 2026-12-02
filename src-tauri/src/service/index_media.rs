@@ -289,6 +289,28 @@ pub async fn load_news(provider_id: &str, force: bool) -> NewsFile {
   load_json(provider_id, NEWS_FILE, force).await
 }
 
+/// A file from the disk cache only, no network (the first paint on start, before the providers answer): the copy of
+/// the first of `provider_ids` that has one; nothing cached — empty.
+fn load_json_cached<T: serde::de::DeserializeOwned + Default>(provider_ids: &[String], file: &str) -> T {
+  for pid in provider_ids {
+    let Ok(url) = index_repo_file_url(pid, file) else { continue };
+    let Some(bytes) = http_cache::read_body(&url) else { continue };
+    match serde_json::from_slice::<T>(&bytes) {
+      Ok(v) => return v,
+      Err(e) => log::warn!("index_media: cached {} of '{}' is not valid: {}", file, pid, e),
+    }
+  }
+  T::default()
+}
+
+pub fn load_media_cached(provider_ids: &[String]) -> MediaFile {
+  load_json_cached(provider_ids, MEDIA_FILE)
+}
+
+pub fn load_news_cached(provider_ids: &[String]) -> NewsFile {
+  load_json_cached(provider_ids, NEWS_FILE)
+}
+
 /// Type of an image by its first bytes (the same check as the catalog images).
 fn image_mime(bytes: &[u8]) -> Option<&'static str> {
   crate::service::addon_media::image_mime(bytes).filter(|m| *m != "image/gif")
@@ -302,21 +324,45 @@ fn cache_path(cache_dir: &Path, provider_id: &str, path: &str) -> PathBuf {
   cache_dir.join(provider_id).join(path.replace('/', std::path::MAIN_SEPARATOR_STR))
 }
 
+/// A cached image file as a `data:` URL; a broken one is removed.
+fn read_cached_image(cached: &Path) -> Option<String> {
+  let bytes = std::fs::read(cached).ok()?;
+  match image_mime(&bytes).filter(|_| bytes.len() as u64 <= MAX_IMAGE_BYTES) {
+    Some(mime) => {
+      // The LRU goes by the time of the last use.
+      if let Ok(f) = std::fs::File::options().write(true).open(cached) {
+        let _ = f.set_modified(std::time::SystemTime::now());
+      }
+      Some(data_url(mime, &bytes))
+    }
+    None => {
+      let _ = std::fs::remove_file(cached);
+      None
+    }
+  }
+}
+
+/// An image of the index repo from the cache of any provider, no network and no provider needed (so it shows right
+/// on start). The address is a hash of the bytes and the providers mirror each other: every copy is the same file.
+pub fn cached_image(cache_dir: &Path, path: &str) -> Option<String> {
+  if !is_image_path(path) {
+    return None;
+  }
+  let entries = std::fs::read_dir(cache_dir).ok()?;
+  entries
+    .flatten()
+    .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+    .find_map(|e| e.file_name().to_str().and_then(|pid| read_cached_image(&cache_path(cache_dir, pid, path))))
+}
+
 /// An image of the index repo as a `data:` URL: from the cache, else downloaded once and kept.
 pub async fn load_image(cache_dir: &Path, provider_id: &str, path: &str) -> Result<String> {
   if !is_image_path(path) {
     bail!("'{}' is not an image of the release index repo", path);
   }
   let cached = cache_path(cache_dir, provider_id, path);
-  if let Ok(bytes) = std::fs::read(&cached) {
-    if let Some(mime) = image_mime(&bytes).filter(|_| bytes.len() as u64 <= MAX_IMAGE_BYTES) {
-      // The LRU goes by the time of the last use.
-      if let Ok(f) = std::fs::File::options().write(true).open(&cached) {
-        let _ = f.set_modified(std::time::SystemTime::now());
-      }
-      return Ok(data_url(mime, &bytes));
-    }
-    let _ = std::fs::remove_file(&cached);
+  if let Some(url) = read_cached_image(&cached) {
+    return Ok(url);
   }
 
   let url = index_repo_file_url(provider_id, path)?;
@@ -505,6 +551,24 @@ pub async fn publish_to(
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn cached_image_is_found_under_any_provider() {
+    let dir = std::env::temp_dir().join(format!("gw_index_media_cache_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = "media/gw/0a1b2c3d.png";
+    assert_eq!(cached_image(&dir, path), None, "no cache dir at all");
+    let file = cache_path(&dir, "gitlab", path);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, b"\x89PNG\r\n\x1a\nrest").unwrap();
+    assert!(cached_image(&dir, path).unwrap().starts_with("data:image/png;base64,"));
+    assert_eq!(cached_image(&dir, "../escape.png"), None, "not an index image path");
+    // A broken copy is dropped, not served.
+    std::fs::write(&file, b"not an image").unwrap();
+    assert_eq!(cached_image(&dir, path), None);
+    assert!(!file.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+  }
 
   fn loc(pairs: &[(&str, &str)]) -> Localized {
     pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
