@@ -129,6 +129,14 @@
     if (e.button === 3) goBack();
     else goForward();
   }
+  // Native drag & drop is off (tauri.conf `dragDropEnabled: false`) so drop zones get the files; a file dropped
+  // anywhere else must not make the WebView open it in place of the launcher.
+  function blockStrayDrop(e: DragEvent) {
+    if (e.defaultPrevented) return; // a drop zone took it
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "none";
+  }
+
   function onKeyDown(e: KeyboardEvent) {
     if (!e.altKey || e.ctrlKey || e.shiftKey || e.metaKey) return;
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
@@ -139,7 +147,7 @@
   }
 </script>
 
-<svelte:window onmouseup={onMouseUp} onkeydown={onKeyDown} />
+<svelte:window onmouseup={onMouseUp} onkeydown={onKeyDown} ondragover={blockStrayDrop} ondrop={blockStrayDrop} />
 
 <div class="app ui-metal">
   <Titlebar />
