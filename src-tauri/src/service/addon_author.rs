@@ -61,10 +61,11 @@ const RESERVED_IDS: [&str; 7] = ["gw_eoc", "gw_npc", "gw_release", "gw_native", 
 /// (`addon_install::MARKER_FILE`): a folder the launcher installed or made (a patch of the conflict editor) has one, the
 /// launcher keeps it there (the editor saves the patch again only with it), so the package goes without it — the
 /// launcher of the player writes its own on install (review G2). `.git` as a file is the gitdir pointer of a git
-/// worktree or a submodule checkout.
-pub const EXCLUDED_DIRS: [&str; 4] = [".git", ".github", "catalog", ".gw_merge"];
-pub const EXCLUDED_FILES: [&str; 5] =
-  [".gitignore", ".gitattributes", ".gitmodules", crate::service::addon_install::MARKER_FILE, ".git"];
+/// worktree or a submodule checkout. `.vscode`, `.idea` (an editor opened on the folder by the workshop),
+/// `desktop.ini`, `Thumbs.db` (written by Windows Explorer) are never a part of an addon either. Compared in lower case.
+pub const EXCLUDED_DIRS: [&str; 6] = [".git", ".github", "catalog", ".gw_merge", ".vscode", ".idea"];
+pub const EXCLUDED_FILES: [&str; 7] =
+  [".gitignore", ".gitattributes", ".gitmodules", crate::service::addon_install::MARKER_FILE, ".git", "desktop.ini", "thumbs.db"];
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Findings

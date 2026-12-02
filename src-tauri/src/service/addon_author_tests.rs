@@ -673,7 +673,7 @@ async fn a_published_release_missing_assets_is_blocked() {
   let p = packed_parts(&t);
   let api = FakeGitHub::new();
   // Published by hand with part1 only
-  api.create_release("o", "my_pack", &NewRelease { tag: "v1.2.0".into(), name: "1.2.0".into(), body: String::new(), draft: false, prerelease: false }).await.unwrap();
+  api.create_release("o", "my_pack", &NewRelease { tag: "v1.2.0".into(), name: "1.2.0".into(), body: String::new(), draft: false, prerelease: false, target_commitish: None }).await.unwrap();
   {
     let first = &p.assets[0];
     let asset = RemoteAsset { id: 1, name: first.name.clone(), size: first.size, state: "uploaded".into(), sha256: Some(first.sha256.clone()) };
@@ -692,7 +692,7 @@ async fn a_draft_loses_the_assets_of_another_split() {
   let api = FakeGitHub::new();
   let keep = PublishOptions { keep_draft: true, ..Default::default() };
   // An earlier attempt of the version as one zip, plus a foreign file
-  api.create_release("o", "my_pack", &NewRelease { tag: "v1.2.0".into(), name: "1.2.0".into(), body: String::new(), draft: true, prerelease: false }).await.unwrap();
+  api.create_release("o", "my_pack", &NewRelease { tag: "v1.2.0".into(), name: "1.2.0".into(), body: String::new(), draft: true, prerelease: false, target_commitish: None }).await.unwrap();
   {
     let mut s = api.state();
     s.releases[0].assets.push(RemoteAsset { id: 7, name: "my_pack-1.2.0.zip".into(), size: 5, state: "uploaded".into(), sha256: None });

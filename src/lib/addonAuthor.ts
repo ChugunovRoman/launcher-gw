@@ -94,6 +94,11 @@ export interface PublishOptions {
   prerelease: boolean;
   notes: string;
   allowChangePublished: boolean;
+  /**
+   * The commit the tag of a new release points to (the workshop: the commit of "Send the card", plan §8.6); none —
+   * the default branch. Backend: `target_commitish` of the release (serialized as `targetCommitish`).
+   */
+  targetCommitish?: string | null;
 }
 
 export interface PublishRequest {

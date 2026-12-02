@@ -105,6 +105,9 @@ pub struct NewRelease {
   pub body: String,
   pub draft: bool,
   pub prerelease: bool,
+  /// The commit (or branch) the tag of a new release is made at (`None` — the default branch of GitHub). The workshop
+  /// passes the commit of the card it has just pushed (plans/addon_workshop/plan.md D2, §8.6).
+  pub target_commitish: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -180,6 +183,10 @@ pub struct PublishOptions {
   /// a checked version whose assets change.
   #[serde(default)]
   pub allow_change_published: bool,
+  /// The commit the tag of a new release points to (the commit of the card the workshop pushed); `None` — the default
+  /// branch. A release that exists already keeps its tag.
+  #[serde(default, alias = "target_commitish", skip_serializing_if = "Option::is_none")]
+  pub target_commitish: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -424,7 +431,14 @@ pub async fn publish(api: &dyn ReleaseApi, input: &PublishInput<'_>, progress: &
   let mut release = match remote {
     Some(r) => r,
     None => {
-      let new = NewRelease { tag: tag.clone(), name: input.version.to_string(), body: input.options.notes.clone(), draft: true, prerelease: input.options.prerelease };
+      let new = NewRelease {
+        tag: tag.clone(),
+        name: input.version.to_string(),
+        body: input.options.notes.clone(),
+        draft: true,
+        prerelease: input.options.prerelease,
+        target_commitish: input.options.target_commitish.clone().map(|c| c.trim().to_string()).filter(|c| !c.is_empty()),
+      };
       report.created = true;
       api.create_release(input.owner, input.repo, &new).await?
     }
@@ -667,6 +681,15 @@ pub fn status_code(status: u16, body: &str) -> &'static str {
   }
 }
 
+/// The body of `POST /repos/{owner}/{repo}/releases`: `target_commitish` only when it is given.
+pub fn create_release_body(new: &NewRelease) -> serde_json::Value {
+  let mut body = serde_json::json!({ "tag_name": new.tag, "name": new.name, "body": new.body, "draft": new.draft, "prerelease": new.prerelease });
+  if let Some(target) = &new.target_commitish {
+    body["target_commitish"] = serde_json::Value::String(target.clone());
+  }
+  body
+}
+
 async fn json<T: serde::de::DeserializeOwned>(resp: reqwest::Response, what: &str) -> Result<T, PublishError> {
   resp.json::<T>().await.map_err(|e| perr(ERR_GITHUB, format!("{}: {}", what, e)))
 }
@@ -699,7 +722,7 @@ impl ReleaseApi for GitHubReleaseApi {
 
   async fn create_release(&self, owner: &str, repo: &str, new: &NewRelease) -> Result<RemoteRelease, PublishError> {
     let url = format!("{}/repos/{}/{}/releases", self.api, owner, repo);
-    let body = serde_json::json!({ "tag_name": new.tag, "name": new.name, "body": new.body, "draft": new.draft, "prerelease": new.prerelease });
+    let body = create_release_body(new);
     let resp = self.send(self.req(&self.client, reqwest::Method::POST, &url).json(&body), "create release").await?;
     Ok(json::<GhRelease>(resp, "create release").await?.into())
   }
