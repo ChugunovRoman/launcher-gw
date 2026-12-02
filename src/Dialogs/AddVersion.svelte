@@ -212,7 +212,7 @@
   </div>
 
   {#snippet footer()}
-    <UiButton variant="ghost" onclick={() => ($showDlgAddVersion = false)}>{$_("app.dlg.no")}</UiButton>
+    <UiButton variant="ghost" onclick={() => ($showDlgAddVersion = false)}>{$_("app.dlg.cancel")}</UiButton>
     <UiButton variant="primary" disabled={!newVersionName.trim() || !newVersionPath.trim()} onclick={handleAdd}>{$_("app.dlg.add")}</UiButton>
   {/snippet}
 </Modal>

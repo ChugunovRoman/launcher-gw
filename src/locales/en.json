@@ -43,6 +43,7 @@
       "yes": "Yes",
       "ok": "Ok",
       "no": "No",
+      "cancel": "Cancel",
       "close": "Close",
       "presetMaxPerformanceWarning": "Warning! This profile may cause minor visual bugs with light and shadows.",
       "dontShowAgain": "Do not show again",

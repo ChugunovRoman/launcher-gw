@@ -31,7 +31,7 @@
 
   {#snippet footer()}
     <Button onclick={continueHandler}>{$_("app.patches.saveBreakContinue")}</Button>
-    <Button isRed onclick={() => ($showDlgPatchSaveWarning = false)}>{$_("app.dlg.no")}</Button>
+    <Button isRed onclick={() => ($showDlgPatchSaveWarning = false)}>{$_("app.dlg.cancel")}</Button>
   {/snippet}
 </Modal>
 
