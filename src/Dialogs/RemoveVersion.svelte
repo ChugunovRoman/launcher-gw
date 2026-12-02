@@ -12,7 +12,8 @@
   import { Trash2, ListX } from "lucide-svelte";
   import { UiButton } from "../ui";
   import { invoke } from "@tauri-apps/api/core";
-  import { mainVersion, selectedVersion } from "../store/upload";
+  import { mainVersion, selectedVersion, versions } from "../store/upload";
+  import { currentView, routeParams, openSection } from "../store/menu";
   import { loadVersions } from "../lib/versions";
 
   let removeError = $state("");
@@ -60,6 +61,11 @@
       }
 
       $expandedKey = null;
+
+      // The page of the removed version would only say "not found": back to the list. A catalog version deleted from
+      // disk keeps its page (it can be downloaded again there).
+      const onItsPage = ($currentView === "version" || $currentView === "versionMedia") && [version.name, version.path].includes($routeParams.name);
+      if (onItsPage && (keepFiles || !$versions.some((v) => v.name === version.name))) openSection("versions");
       $showDlgRemoveVersion = false;
     } catch (e) {
       removeError = `${$_("app.dlg.removeVersionFailed")}${e}`;
