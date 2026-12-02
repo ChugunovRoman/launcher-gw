@@ -10,7 +10,7 @@
   import Onboarding from "../Components/Home/Onboarding.svelte";
   import ChangesPanel from "../Components/Home/ChangesPanel.svelte";
   import NewsPanel from "../Components/Home/NewsPanel.svelte";
-  import { NEWS } from "../lib/news";
+  import { visibleNews, mediaOf, indexImage } from "../lib/media";
   import CommunityPanel from "../Components/Home/CommunityPanel.svelte";
   import { launchableVersions, selectedVersionInfo } from "../lib/launch";
   import { patchInstallFor, patchInstallErrors } from "../lib/patchInstall";
@@ -33,10 +33,26 @@
     if (parts.length < 2) return { head: name, tail: "" };
     return { head: parts.slice(0, -1).join(" "), tail: parts[parts.length - 1] };
   });
+
+  // Art: the server background (get_launcher_bg) wins, then the banner of the selected version (stage9.md §1.5).
+  let bannerPath = $derived(empty ? null : ($mediaOf(v?.name)?.banner ?? null));
+  let bannerUrl = $state<string | null>(null);
+  $effect(() => {
+    const p = bannerPath;
+    bannerUrl = null;
+    if (!p) return;
+    let alive = true;
+    void indexImage(p).then((url) => {
+      if (alive) bannerUrl = url;
+    });
+    return () => {
+      alive = false;
+    };
+  });
 </script>
 
 <div class="home">
-  <div class="art" style:background-image="url('{$launcherBgUrl || FALLBACK_ART}')"></div>
+  <div class="art" style:background-image="url('{$launcherBgUrl || bannerUrl || FALLBACK_ART}')"></div>
   <div class="shade"></div>
 
   <div class="grid">
@@ -93,7 +109,7 @@
 
     <aside class="right">
       {#if !empty}<ChangesPanel version={v} installing={inst?.patch ?? null} />{/if}
-      {#if NEWS.length}<NewsPanel />{/if}
+      {#if $visibleNews.length}<NewsPanel />{/if}
       <CommunityPanel />
     </aside>
   </div>

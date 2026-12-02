@@ -7,7 +7,7 @@ import { isEmpty, isOffline } from "./scenario";
 type Loc = { ru: string; en?: string };
 const pick = (t: Loc | undefined, lang: string): string | null => (t ? ((lang === "en" && t.en) || t.ru) : null);
 
-const MEDIA: Record<string, { cover?: string; banner?: string; screenshots?: string[]; description?: Loc; tagline?: Loc }> = {
+let MEDIA: Record<string, { cover?: string; banner?: string; screenshots?: string[]; description?: Loc; tagline?: Loc }> = {
   [fx.DEV]: {
     cover: "media/global-war-dev/cover-2.jpg",
     banner: "media/global-war-dev/banner-1.jpg",
@@ -24,7 +24,7 @@ const MEDIA: Record<string, { cover?: string; banner?: string; screenshots?: str
   },
 };
 
-const NEWS = [
+let NEWS: any[] = [
   {
     id: "2026-11-20-testers",
     date: "2026-11-20",
@@ -61,6 +61,10 @@ const NEWS = [
 ];
 
 let seen: string[] = [];
+/** Images "published" in this session: path -> data URL. */
+const uploaded = new Map<string, string>();
+let mediaUpdatedAt = "2026-11-20T12:00:00Z";
+let newsUpdatedAt = "2026-11-20T12:00:00Z";
 
 export const mediaHandlers: Record<string, (args: any) => unknown> = {
   get_news_seen: () => [...seen],
@@ -100,12 +104,30 @@ export const mediaHandlers: Record<string, (args: any) => unknown> = {
     }));
   },
   get_index_image: ({ path }: { path: string }) => {
+    if (uploaded.has(path)) return uploaded.get(path);
     const file = String(path).split("/").pop() ?? "";
     if (!/^[a-z]+-\d\.jpg$/.test(file)) throw new Error(`mock: no image for ${path}`);
     return `/static/ui/art/${file}`;
   },
   get_index_media_raw: () => [
-    { schema: 1, updated_at: "2026-11-20T12:00:00Z", versions: MEDIA },
-    { schema: 1, updated_at: "2026-11-20T12:00:00Z", items: NEWS },
+    { schema: 1, updated_at: mediaUpdatedAt, versions: structuredClone(MEDIA) },
+    { schema: 1, updated_at: newsUpdatedAt, items: structuredClone(NEWS) },
   ],
+  publish_index_media: ({ media, news, images, baseMediaUpdatedAt, baseNewsUpdatedAt, providers }: any) => {
+    const ids: string[] = (providers ?? ["github", "gitlab"]).filter((p: string) => ["github", "gitlab"].includes(p));
+    if (isOffline) return ids.map((provider) => ({ provider, ok: false, error: "error sending request", uploaded: 0 }));
+    if ((media && baseMediaUpdatedAt !== mediaUpdatedAt) || (news && baseNewsUpdatedAt !== newsUpdatedAt))
+      return ids.map((provider, i) => ({ provider, ok: i > 0, error: i > 0 ? null : "MEDIA_CONFLICT: changed in the repo", uploaded: 0 }));
+    const now = new Date().toISOString();
+    for (const img of images ?? []) uploaded.set(img.path, `data:image/webp;base64,${img.data}`);
+    if (media) {
+      MEDIA = media.versions ?? {};
+      mediaUpdatedAt = now;
+    }
+    if (news) {
+      NEWS = news.items ?? [];
+      newsUpdatedAt = now;
+    }
+    return ids.map((provider) => ({ provider, ok: true, error: null, uploaded: (images ?? []).length }));
+  },
 };

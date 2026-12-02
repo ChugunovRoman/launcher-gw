@@ -193,6 +193,15 @@ pub struct AddFileContentBodyGitlab {
   pub branch: String,
 }
 
+/// Files API body of a binary file (`encoding: base64`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AddFileContentBodyGitlabBase64 {
+  pub commit_message: String,
+  pub content: String,
+  pub branch: String,
+  pub encoding: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreateReleaseAssetGitlab {
   pub name: String,

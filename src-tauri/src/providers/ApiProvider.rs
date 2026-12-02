@@ -49,6 +49,10 @@ pub trait ApiProvider: Send + Sync {
   async fn get_full_tree(&self, repo_id: String) -> Result<Vec<TreeItem>>;
   async fn get_file_content_size(&self, direct_url: &str) -> Result<u64>;
   async fn add_file_to_repo(&self, repo_id: &str, file_name: &str, content: &str, commmit_msg: &str, branch: &str) -> Result<()>;
+  /// A binary file (images of the version media / news) into a repo; `file_path` is `/`-separated.
+  async fn add_binary_file_to_repo(&self, repo_id: &str, file_path: &str, content: &[u8], commmit_msg: &str, branch: &str) -> Result<()>;
+  /// Does `file_path` exist on `branch` of a repo (through the API, not the raw CDN which may lag).
+  async fn repo_file_exists(&self, repo_id: &str, file_path: &str, branch: &str) -> Result<bool>;
   async fn upload_release_file(
     &self,
     url: &str,

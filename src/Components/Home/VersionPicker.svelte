@@ -13,6 +13,7 @@
   import { patchInstallFor } from "../../lib/patchInstall";
   import { launchableVersions, selectedVersionInfo, chooseVersion } from "../../lib/launch";
   import { lastInstalledPatch, onboardingTarget } from "../../lib/startup";
+  import { mediaOf } from "../../lib/media";
 
   let { compact = false }: { compact?: boolean } = $props();
 
@@ -67,7 +68,7 @@
 <div class="vp" class:compact class:empty={!v} bind:this={root}>
   {#if v}
     <button class="card" class:open onclick={() => (open = !open)} aria-haspopup="listbox" aria-expanded={open}>
-      <Cover kind="cover" seed={v.name} class="cov" />
+      <Cover kind="cover" path={$mediaOf(v.name)?.cover} seed={v.name} class="cov" />
       <span class="info">
         <span class="name"><b title={v.name}>{v.name}</b><ChevronDown size={compact ? 14 : 16} /></span>
         {#if compact}
@@ -114,7 +115,7 @@
           {@const st = statusOf(item.name)}
           {@const lp = lastInstalledPatch(item)}
           <button class="opt" class:cur={item.name === $selectedVersion} role="option" aria-selected={item.name === $selectedVersion} onclick={() => pick(item.name)}>
-            <Cover kind="cover" seed={item.name} class="mini" />
+            <Cover kind="cover" path={$mediaOf(item.name)?.cover} seed={item.name} class="mini" />
             <span class="opt-t">
               <b>{item.name}</b>
               <span class="ui-dim">{lp?.name ?? $_("ui.home.dock.noPatches")}</span>

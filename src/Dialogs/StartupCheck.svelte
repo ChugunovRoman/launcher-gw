@@ -10,6 +10,7 @@
   import { missingPatches, missingSize } from "../lib/patchCheck";
   import { installNextPatch, patchInstallFor } from "../lib/patchInstall";
   import { addonsWarning, addonsProblems, mergeWarning, fileConflicts, openAddons, openMerge, openConflicts, launchApp } from "../lib/launch";
+  import { launcherUpdateError, retryLauncherUpdate } from "../lib/launcherUpdate";
   import {
     showStartupCheck,
     selectedPatchCheck,
@@ -96,6 +97,14 @@
         state: "pending",
         title: $_("ui.home.check.launcher"),
         text: $_("ui.home.check.launcherDownloading", { values: { version: $launcherDwnVersion ?? "", pct: Math.round($launcherDwnProgress) } }),
+      });
+    } else if ($launcherUpdateError && $startupState.providers.status !== "error") {
+      out.push({
+        id: "launcher",
+        state: "warn",
+        title: $_("ui.home.check.launcher"),
+        text: $_(`ui.titlebar.launcher.failed.${$launcherUpdateError.stage}`),
+        action: { label: $_("ui.common.retry"), run: () => void retryLauncherUpdate() },
       });
     } else if ($launcherDwnVersion) {
       out.push({ id: "launcher", state: "ok", title: $_("ui.home.check.launcher"), text: $_("ui.home.check.launcherOk", { values: { version: $launcherDwnVersion } }) });

@@ -1,13 +1,16 @@
 <script lang="ts">
-  // "Project news" on the home screen: placeholder cards from lib/news.ts until get_news exists (plan §9.2).
+  // "Project news" on the home screen: the latest news for the selected version (news.json, pinned first as the
+  // backend sorts them). Opening home does not mark them seen — only the "All news" view does.
   import { _, locale } from "svelte-i18n";
   import { Panel } from "../../ui";
   import NewsCard from "./NewsCard.svelte";
-  import { NEWS, newsTitleKey, newsTextKey, formatDate } from "../../lib/news";
+  import { formatDate } from "../../lib/news";
+  import { visibleNews, isNewsNew, initNewsSeen } from "../../lib/media";
   import { navigate } from "../../store/menu";
 
   let { count = 2 }: { count?: number } = $props();
-  let items = $derived(NEWS.slice(0, count));
+  let items = $derived($visibleNews.slice(0, count));
+  initNewsSeen();
 </script>
 
 <Panel title={$_("ui.home.news.title")}>
@@ -15,10 +18,12 @@
     {#each items as n (n.id)}
       <NewsCard
         seed={n.id}
-        title={$_(newsTitleKey(n.id))}
+        path={n.image}
+        title={n.title}
         date={formatDate(n.date, $locale)}
-        text={$_(newsTextKey(n.id))}
-        onclick={() => navigate("news")} />
+        text={n.summary ?? ""}
+        fresh={$isNewsNew(n.id)}
+        onclick={() => navigate("news", { id: n.id })} />
     {/each}
   </div>
   <button class="ui-link all" onclick={() => navigate("news")}>{$_("ui.home.news.all")}</button>

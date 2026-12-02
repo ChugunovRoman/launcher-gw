@@ -359,6 +359,126 @@ pub fn prune_images(cache_dir: &Path, limit: u64) {
   }
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Publishing (dev section, stage9.md §1.4)
+
+/// A new image of the editors: its repo path and bytes.
+#[derive(Debug, Clone, Deserialize)]
+pub struct NewImage {
+  pub path: String,
+  /// Base64 of the file (the WebView sends it as a string).
+  pub data: String,
+}
+
+/// What one provider answered to a publish.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct PublishResult {
+  pub provider: String,
+  pub ok: bool,
+  /// Error text (or a code: `MEDIA_CONFLICT`, `MEDIA_INVALID`).
+  pub error: Option<String>,
+  /// Images uploaded by this call (already present ones are skipped).
+  pub uploaded: u32,
+}
+
+pub const ERR_MEDIA_CONFLICT: &str = "MEDIA_CONFLICT";
+pub const ERR_MEDIA_INVALID: &str = "MEDIA_INVALID";
+
+/// The repo id of the release index for the Files / Contents API of a provider.
+pub fn index_repo_id(provider_id: &str) -> Result<String> {
+  match provider_id {
+    GITHUB_PID => Ok(crate::consts::INDEX_REPO_NAME.to_string()),
+    GITLAB_PID if GITLAB_INDEX_PROJECT_ID != 0 => Ok(GITLAB_INDEX_PROJECT_ID.to_string()),
+    _ => bail!("Unknown provider '{}' or its index repo is not configured", provider_id),
+  }
+}
+
+/// Every image path the files name, and their validity: the editors must not publish a path the launchers refuse.
+pub fn validate(media: Option<&MediaFile>, news: Option<&NewsFile>, images: &[NewImage]) -> Result<()> {
+  let mut paths: Vec<&str> = Vec::new();
+  if let Some(m) = media {
+    for (name, v) in &m.versions {
+      if name.trim().is_empty() {
+        bail!("{}: a version without a name", ERR_MEDIA_INVALID);
+      }
+      paths.extend(v.cover.iter().map(String::as_str));
+      paths.extend(v.banner.iter().map(String::as_str));
+      paths.extend(v.screenshots.iter().map(String::as_str));
+    }
+  }
+  if let Some(n) = news {
+    let mut ids = std::collections::HashSet::new();
+    for item in &n.items {
+      if item.id.trim().is_empty() || !ids.insert(item.id.as_str()) {
+        bail!("{}: a news id is empty or repeated: '{}'", ERR_MEDIA_INVALID, item.id);
+      }
+      if item.title.get(FALLBACK_LANG).is_none_or(|t| t.trim().is_empty()) {
+        bail!("{}: news '{}' has no {} title", ERR_MEDIA_INVALID, item.id, FALLBACK_LANG);
+      }
+      if item.link.as_deref().is_some_and(|l| !l.starts_with("https://")) {
+        bail!("{}: news '{}' link is not https", ERR_MEDIA_INVALID, item.id);
+      }
+      paths.extend(item.image.iter().map(String::as_str));
+    }
+  }
+  paths.extend(images.iter().map(|i| i.path.as_str()));
+  if let Some(bad) = paths.iter().find(|p| !is_image_path(p)) {
+    bail!("{}: '{}' is not a valid image path", ERR_MEDIA_INVALID, bad);
+  }
+  Ok(())
+}
+
+/// Publish to one provider: new images (skipping those already in the repo), then the changed JSON files.
+/// `base` — `updated_at` of `media.json` / `news.json` as the editor loaded them from this provider: a file changed
+/// in the repo since then is refused with [`ERR_MEDIA_CONFLICT`]. `None` for a mirror provider (no check).
+pub async fn publish_to(
+  api: &(dyn crate::providers::ApiProvider::ApiProvider + Send + Sync),
+  media: Option<&MediaFile>,
+  news: Option<&NewsFile>,
+  images: &[(String, Vec<u8>)],
+  base: Option<(&str, &str)>,
+) -> Result<u32> {
+  let provider = api.id();
+  let repo = index_repo_id(provider)?;
+  let branch = crate::consts::DEFAULT_BRANCH;
+
+  // Conflict check against the live files (always revalidated).
+  if let (Some(_), Some((base_media_updated_at, _))) = (media, base) {
+    let live = load_media(provider, true).await;
+    if live.updated_at != base_media_updated_at {
+      bail!("{}: {} was changed in the repo ({} != {})", ERR_MEDIA_CONFLICT, MEDIA_FILE, live.updated_at, base_media_updated_at);
+    }
+  }
+  if let (Some(_), Some((_, base_news_updated_at))) = (news, base) {
+    let live = load_news(provider, true).await;
+    if live.updated_at != base_news_updated_at {
+      bail!("{}: {} was changed in the repo ({} != {})", ERR_MEDIA_CONFLICT, NEWS_FILE, live.updated_at, base_news_updated_at);
+    }
+  }
+
+  let mut uploaded = 0;
+  for (path, bytes) in images {
+    if api.repo_file_exists(&repo, path, branch).await? {
+      continue;
+    }
+    api.add_binary_file_to_repo(&repo, path, bytes, &format!("Add {}", path), branch).await?;
+    uploaded += 1;
+  }
+
+  for (file, json) in [
+    (MEDIA_FILE, media.map(serde_json::to_string_pretty).transpose()?),
+    (NEWS_FILE, news.map(serde_json::to_string_pretty).transpose()?),
+  ] {
+    let Some(json) = json else { continue };
+    api.add_file_to_repo(&repo, file, &json, &format!("Update {}", file), branch).await?;
+    // The launcher that published sees its own change at once (like the index publisher).
+    if let Ok(url) = index_repo_file_url(provider, file) {
+      let _ = http_cache::store(&url, json.as_bytes()).await;
+    }
+  }
+  Ok(uploaded)
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -430,6 +550,40 @@ mod tests {
     assert_eq!(out[2].title, "Старая");
     assert_eq!(out[3].image, None);
     assert_eq!(out[3].link, None);
+  }
+
+  #[test]
+  fn publish_input_is_validated() {
+    let img = |p: &str| NewImage { path: p.into(), data: String::new() };
+    let mut media = MediaFile::default();
+    media.versions.insert("GW".into(), VersionMediaEntry { cover: Some("media/gw/a1b2c3d4.webp".into()), ..Default::default() });
+    let news = NewsFile {
+      items: vec![NewsEntry { id: "a".into(), title: loc(&[("ru", "A")]), image: Some("news/a/0011aabb.webp".into()), ..Default::default() }],
+      ..Default::default()
+    };
+    assert!(validate(Some(&media), Some(&news), &[img("media/gw/a1b2c3d4.webp")]).is_ok());
+
+    let mut bad_media = media.clone();
+    bad_media.versions.get_mut("GW").unwrap().banner = Some("../index.json".into());
+    assert!(validate(Some(&bad_media), None, &[]).is_err());
+    assert!(validate(None, None, &[img("index.json")]).is_err());
+
+    let mut dup = news.clone();
+    dup.items.push(dup.items[0].clone());
+    assert!(validate(None, Some(&dup), &[]).is_err());
+    let mut no_ru = news.clone();
+    no_ru.items[0].title = loc(&[("en", "A")]);
+    assert!(validate(None, Some(&no_ru), &[]).is_err(), "ru title is required");
+    let mut http = news.clone();
+    http.items[0].link = Some("http://x".into());
+    assert!(validate(None, Some(&http), &[]).is_err());
+  }
+
+  #[test]
+  fn index_repo_ids() {
+    assert_eq!(index_repo_id(GITHUB_PID).unwrap(), crate::consts::INDEX_REPO_NAME);
+    assert_eq!(index_repo_id(GITLAB_PID).unwrap(), GITLAB_INDEX_PROJECT_ID.to_string());
+    assert!(index_repo_id("x").is_err());
   }
 
   #[test]

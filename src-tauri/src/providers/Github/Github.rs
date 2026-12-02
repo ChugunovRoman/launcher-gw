@@ -257,6 +257,12 @@ impl ApiProvider for Github {
   async fn add_file_to_repo(&self, repo_id: &str, file_name: &str, content: &str, commmit_msg: &str, branch: &str) -> Result<()> {
     __add_file_to_repo(self, repo_id, file_name, content, commmit_msg, branch).await
   }
+  async fn add_binary_file_to_repo(&self, repo_id: &str, file_path: &str, content: &[u8], commmit_msg: &str, branch: &str) -> Result<()> {
+    __add_binary_file_to_repo(self, repo_id, file_path, content, commmit_msg, branch).await
+  }
+  async fn repo_file_exists(&self, repo_id: &str, file_path: &str, branch: &str) -> Result<bool> {
+    __repo_file_exists(self, repo_id, file_path, branch).await
+  }
   async fn upload_release_file(
     &self,
     url: &str,

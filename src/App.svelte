@@ -44,6 +44,8 @@
   import DevView from "./Views/Dev.svelte";
   import NewsView from "./Views/News.svelte";
   import { initStartup } from "./lib/startup";
+  import { initMedia } from "./lib/media";
+  import { initLauncherUpdate } from "./lib/launcherUpdate";
 
   import { configReady, startupState, configLoadError } from "./store/main";
   import { currentView, routeParams, navDirection, goBack, goForward } from "./store/menu";
@@ -75,6 +77,8 @@
   };
 
   initStartup();
+  initMedia();
+  void initLauncherUpdate();
 
   let bgLoadFailed = false;
 

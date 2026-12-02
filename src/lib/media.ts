@@ -3,6 +3,7 @@ import { derived, get, writable, type Readable } from "svelte/store";
 import { locale } from "svelte-i18n";
 
 import { configReady, startupState } from "../store/main";
+import { selectedVersion } from "../store/upload";
 
 /**
  * Version media and project news of the release index repo (plans/launcher_redesigne/stage9.md §1):
@@ -117,3 +118,56 @@ export function indexImageStore(path: string | null | undefined): Readable<strin
 export function newsFor(list: NewsItem[], version: string | undefined | null): NewsItem[] {
   return list.filter((n) => n.versions.length === 0 || (!!version && n.versions.includes(version)));
 }
+
+/** News visible with the selected version (general ones and those naming it), in the order of `get_news`. */
+export const visibleNews: Readable<NewsItem[]> = derived([newsItems, selectedVersion], ([$n, $v]) => newsFor($n, $v));
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Read state (stage9.md §4.4): ids of the news the player has seen, kept by the backend.
+
+export const newsSeen = writable<Set<string>>(new Set());
+/** True once `get_news_seen` answered: until then nothing counts as unseen (no badge flash on start). */
+export const newsSeenReady = writable(false);
+
+let seenStarted = false;
+/** Idempotent: loads the seen list once. */
+export function initNewsSeen() {
+  if (seenStarted) return;
+  seenStarted = true;
+  invoke<string[]>("get_news_seen")
+    .then((ids) => {
+      newsSeen.update((s) => new Set([...s, ...ids]));
+      newsSeenReady.set(true);
+    })
+    .catch((e) => {
+      console.error("get_news_seen:", e);
+      seenStarted = false; // try again on the next use; the badge stays hidden meanwhile
+    });
+}
+
+/** Marks news as seen (no-op for already seen ones). */
+export async function markNewsSeen(ids: string[]) {
+  const cur = get(newsSeen);
+  const fresh = ids.filter((id) => !cur.has(id));
+  if (!fresh.length) return;
+  newsSeen.set(new Set([...cur, ...fresh]));
+  try {
+    const all = await invoke<string[]>("mark_news_seen", { ids: fresh });
+    newsSeen.update((s) => new Set([...s, ...all]));
+  } catch (e) {
+    console.error("mark_news_seen:", e);
+  }
+}
+
+/** Whether a news item is new for the player (false until the seen list is loaded). */
+export const isNewsNew = derived([newsSeen, newsSeenReady], ([$s, $r]) => (id: string) => $r && !$s.has(id));
+
+const unseenInner = derived([visibleNews, newsSeen, newsSeenReady], ([$n, $s, $r]) => ($r ? $n.filter((n) => !$s.has(n.id)).length : 0));
+
+/** Number of visible news the player has not seen yet (the "Home" badge). Subscribing loads the seen list. */
+export const unseenNewsCount: Readable<number> = {
+  subscribe(run, invalidate) {
+    initNewsSeen();
+    return unseenInner.subscribe(run, invalidate);
+  },
+};

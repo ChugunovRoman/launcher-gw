@@ -1,19 +1,29 @@
 <script lang="ts">
-  // SY-D6 "All news": feed of project news (placeholder, lib/news.ts) and patches of the versions (installed notes +
-  // last patch check). A patch opens the existing PatchNotes dialog.
+  // SY-D6 "All news": feed of project news (news.json, lib/media.ts) and patches of the versions (installed notes +
+  // last patch check). A news entry expands in place (markdown body + link); `routeParams.id` opens one expanded and
+  // scrolls to it. Opening the view marks the visible news seen; a patch opens the existing PatchNotes dialog.
   import { _, locale } from "svelte-i18n";
-  import { Newspaper } from "lucide-svelte";
+  import { tick } from "svelte";
+  import { get } from "svelte/store";
+  import { Newspaper, ExternalLink } from "lucide-svelte";
   import { PageHeader, Tabs, Panel, EmptyState, UiButton, type TabItem } from "../ui";
   import NewsCard from "../Components/Home/NewsCard.svelte";
+  import Markdown from "../Components/Home/Markdown.svelte";
   import CommunityPanel from "../Components/Home/CommunityPanel.svelte";
-  import { openSection } from "../store/menu";
+  import { openSection, routeParams } from "../store/menu";
   import { patchNotesData, showDlgPatchNotes } from "../store/main";
-  import { NEWS, newsTitleKey, newsTextKey, patchFeed, formatDate, notesPreview, type FeedEntry } from "../lib/news";
+  import { patchFeed, formatDate, notesPreview, type FeedEntry } from "../lib/news";
+  import { visibleNews, newsSeen, newsSeenReady, initNewsSeen, markNewsSeen } from "../lib/media";
+  import { openUrl, onMarkdownClick } from "../lib/addonPage";
   import { launchableVersions } from "../lib/launch";
+
+  const PAGE = 8;
+  const target = String(get(routeParams).id ?? "") || null;
 
   let filter = $state("all");
   let versionFilter = $state("");
-  let limit = $state(8);
+  let limit = $state(PAGE);
+  let expanded = $state<string | null>(target);
 
   let tabs = $derived<TabItem[]>([
     { id: "all", label: $_("ui.common.all") },
@@ -21,7 +31,9 @@
     { id: "patches", label: $_("ui.home.feed.filterPatches") },
   ]);
 
-  const newsEntries: FeedEntry[] = NEWS.map((n) => ({ kind: "news", id: n.id, date: n.date, pinned: !!n.pinned }));
+  let newsEntries = $derived<FeedEntry[]>(
+    $visibleNews.map((n) => ({ kind: "news", id: n.id, date: n.date, pinned: n.pinned, item: n })),
+  );
 
   let entries = $derived.by(() => {
     let list: FeedEntry[] = [];
@@ -33,6 +45,40 @@
   let pinned = $derived(filter !== "patches" ? entries.find((e) => e.kind === "news" && e.pinned) : undefined);
   let rest = $derived(entries.filter((e) => e !== pinned));
   let shown = $derived(rest.slice(0, limit));
+
+  // "New" markers of this visit: what was unseen when the view opened (the view marks everything seen right away).
+  let fresh = $state(new Set<string>());
+  initNewsSeen();
+  $effect(() => {
+    if (!$newsSeenReady) return;
+    const ids = $visibleNews.map((n) => n.id);
+    const unseen = ids.filter((id) => !$newsSeen.has(id) && !fresh.has(id));
+    if (unseen.length) fresh = new Set([...fresh, ...unseen]);
+    void markNewsSeen(ids);
+  });
+
+  // Deep link from the home panel: show the entry (raise the page limit) and scroll to it once it is rendered.
+  let scrolled = false;
+  let feedEl = $state<HTMLDivElement>();
+  $effect(() => {
+    if (!target || scrolled || !feedEl) return;
+    const idx = rest.findIndex((e) => e.kind === "news" && e.id === target);
+    if (idx < 0 && pinned?.id !== target) return;
+    if (idx >= limit) limit = Math.ceil((idx + 1) / PAGE) * PAGE;
+    scrolled = true;
+    // After the render and the view fly-in (App.svelte, 180 ms): a scroll during the transform lands short.
+    void tick().then(() =>
+      setTimeout(() => {
+        const el = feedEl?.querySelector(`[data-news="${CSS.escape(target)}"]`);
+        el?.scrollIntoView({ block: "start", behavior: "smooth" });
+      }, 220),
+    );
+  });
+
+  function toggle(id: string) {
+    expanded = expanded === id ? null : id;
+    void markNewsSeen([id]);
+  }
 
   // Archive: entries per month (dated ones).
   let archive = $derived.by(() => {
@@ -70,13 +116,41 @@
   }
 </script>
 
+{#snippet newsEntry(e: FeedEntry & { kind: "news" }, size: "md" | "lg")}
+  {@const open = expanded === e.id}
+  <div class="item" class:pinned={size === "lg"} class:open data-news={e.id}>
+    <NewsCard
+      {size}
+      seed={e.id}
+      path={e.item.image}
+      label={labelOf(e)}
+      title={e.item.title}
+      text={e.item.summary ?? ""}
+      fresh={fresh.has(e.id)}
+      full={open}
+      onclick={() => toggle(e.id)} />
+    {#if open && (e.item.body || e.item.link)}
+      <div class="body">
+        {#if e.item.body}
+          <div class="md-wrap" role="presentation" onclick={onMarkdownClick} onauxclick={onMarkdownClick}>
+            <Markdown text={e.item.body} />
+          </div>
+        {/if}
+        {#if e.item.link}
+          <UiButton size="sm" icon={ExternalLink} onclick={() => openUrl(e.item.link)}>{$_("ui.home.feed.openLink")}</UiButton>
+        {/if}
+      </div>
+    {/if}
+  </div>
+{/snippet}
+
 <div class="page">
   <PageHeader
     title={$_("ui.home.feed.title")}
     back
     crumbs={[{ label: $_("ui.nav.home"), onclick: () => openSection("home") }, { label: $_("ui.home.feed.title") }]}>
     <div class="filters">
-      <Tabs items={tabs} bind:value={filter} size="sm" onchange={() => (limit = 8)} />
+      <Tabs items={tabs} bind:value={filter} size="sm" onchange={() => (limit = PAGE)} />
       {#if filter !== "news" && $launchableVersions.length > 1}
         <select class="ui-select" bind:value={versionFilter} aria-label={$_("ui.home.feed.version")}>
           <option value="">{$_("ui.home.feed.allVersions")}</option>
@@ -89,17 +163,15 @@
   </PageHeader>
 
   <div class="cols">
-    <div class="feed">
+    <div class="feed" bind:this={feedEl}>
       {#if pinned && pinned.kind === "news"}
-        <div class="item pinned">
-          <NewsCard size="lg" seed={pinned.id} label={labelOf(pinned)} title={$_(newsTitleKey(pinned.id))} text={$_(newsTextKey(pinned.id))} />
-        </div>
+        {@render newsEntry(pinned, "lg")}
       {/if}
       {#each shown as e (e.kind + e.id)}
-        <div class="item">
-          {#if e.kind === "news"}
-            <NewsCard size="md" seed={e.id} label={labelOf(e)} title={$_(newsTitleKey(e.id))} text={$_(newsTextKey(e.id))} />
-          {:else}
+        {#if e.kind === "news"}
+          {@render newsEntry(e, "md")}
+        {:else}
+          <div class="item">
             <NewsCard
               size="md"
               seed={e.patch}
@@ -107,16 +179,15 @@
               title={e.patch}
               text={notesPreview(e.notes) || $_("ui.home.changes.noNotes")}
               onclick={() => openPatch(e)} />
-          {/if}
-        </div>
+          </div>
+        {/if}
       {/each}
       {#if !pinned && shown.length === 0}
         <EmptyState icon={Newspaper} title={$_("ui.home.feed.empty")} text={$_("ui.home.feed.emptyText")} />
       {/if}
       {#if rest.length > limit}
-        <UiButton full onclick={() => (limit += 8)}>{$_("ui.home.feed.more")}</UiButton>
+        <UiButton full onclick={() => (limit += PAGE)}>{$_("ui.home.feed.more")}</UiButton>
       {/if}
-      <p class="ui-dim note">{$_("ui.home.feed.stub")}</p>
     </div>
 
     <aside class="side">
@@ -169,9 +240,21 @@
     padding: 12px;
     border-color: var(--c-line-2);
   }
-  .note {
-    margin: 4px 0 0;
-    font-size: var(--fs-sm);
+  .body {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--c-line-soft);
+  }
+  .item.open {
+    border-color: var(--c-amber-line);
+  }
+  .md-wrap {
+    width: 100%;
+    min-width: 0;
   }
   .side {
     display: flex;

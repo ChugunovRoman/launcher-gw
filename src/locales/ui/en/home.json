@@ -73,20 +73,7 @@
       "news": {
         "title": "Project news",
         "all": "All news →",
-        "items": {
-          "testers": {
-            "title": "0.6 tester recruitment is open",
-            "text": "Looking for players for the closed test of the new faction war"
-          },
-          "devlog12": {
-            "title": "Dev diary #12",
-            "text": "The new faction war: how squads split the territory"
-          },
-          "devlog11": {
-            "title": "Dev diary #11",
-            "text": "Addons, slots and file merging: what changed in the launcher"
-          }
-        }
+        "new": "New"
       },
       "community": {
         "title": "Community"
@@ -193,9 +180,9 @@
         "empty": "No news yet",
         "emptyText": "Follow the project in the community",
         "more": "Show more",
-        "stub": "Project news are a placeholder for now: the feed arrives with the news server.",
         "archive": "Archive",
-        "communityText": "News and patches are discussed on Discord and Telegram."
+        "communityText": "News and patches are discussed on Discord and Telegram.",
+        "openLink": "Open link"
       }
     }
   }

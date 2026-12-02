@@ -15,6 +15,7 @@ import {
 import { allowPackMod, patchCheckResults } from "../store/main";
 import { addonUpdates } from "../store/addons";
 import { selectedVersion } from "../store/upload";
+import { unseenNewsCount } from "./media";
 
 /**
  * Sidebar registry (plan §3.1). The base uses its own registry instead of hard-coded markup,
@@ -29,6 +30,8 @@ export type NavItem = {
   group: NavGroup;
   visible?: Readable<boolean>;
   badge?: Readable<number>;
+  /** "red" (default) — a problem to fix; "amber" — something new, not a problem. */
+  badgeTone?: "red" | "amber";
   /** Extra views that keep this item highlighted (detail pages). */
   also?: string[];
 };
@@ -46,7 +49,7 @@ export const versionsBadge = derived(patchCheckResults, ($m) => {
 export const addonsBadge = derived([addonUpdates, selectedVersion], ([$u, $sel]) => ($sel && ($u as any)[$sel]?.count) || 0);
 
 export const NAV_ITEMS: NavItem[] = [
-  { id: "home", labelKey: "ui.nav.home", icon: House, group: "game", also: ["news"] },
+  { id: "home", labelKey: "ui.nav.home", icon: House, group: "game", badge: unseenNewsCount, badgeTone: "amber", also: ["news"] },
   { id: "versions", labelKey: "ui.nav.versions", icon: Layers, group: "game", badge: versionsBadge, also: ["version"] },
   { id: "addons", labelKey: "ui.nav.addons", icon: Puzzle, group: "game", badge: addonsBadge, also: ["addon", "addonAuthor"] },
   { id: "runParams", labelKey: "ui.nav.runParams", icon: SlidersHorizontal, group: "setup" },

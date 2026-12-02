@@ -205,6 +205,30 @@ pub async fn __get_file_content_size(s: &Github, direct_url: &str) -> Result<u64
 }
 
 pub async fn __add_file_to_repo(s: &Github, repo_id: &str, file_name: &str, content: &str, commmit_msg: &str, branch: &str) -> Result<()> {
+  __put_file_bytes(s, repo_id, file_name, content.as_bytes(), commmit_msg, branch).await
+}
+
+/// A binary file (an image of the version media / news) into a repo of the org: the same Contents API flow as
+/// [`__add_file_to_repo`], which base64-encodes the bytes anyway.
+pub async fn __add_binary_file_to_repo(s: &Github, repo_id: &str, file_path: &str, content: &[u8], commmit_msg: &str, branch: &str) -> Result<()> {
+  __put_file_bytes(s, repo_id, file_path, content, commmit_msg, branch).await
+}
+
+/// Does `file_path` exist on `branch` of a repo of the org (Contents API: 200 / 404).
+pub async fn __repo_file_exists(s: &Github, repo_id: &str, file_path: &str, branch: &str) -> Result<bool> {
+  let url = format!("{}/repos/{}/{}/contents/{}?ref={}", s.host, GITHUB_ORG, repo_id, file_path, branch);
+  let resp = s.get(&url).send().await.context("Failed to send request to Github (__repo_file_exists)")?;
+  match resp.status() {
+    st if st.is_success() => Ok(true),
+    reqwest::StatusCode::NOT_FOUND => Ok(false),
+    st => {
+      let body = resp.text().await.unwrap_or_default();
+      bail!("__repo_file_exists, Github API error {}: {} url: {}", st, body, url)
+    }
+  }
+}
+
+async fn __put_file_bytes(s: &Github, repo_id: &str, file_name: &str, content: &[u8], commmit_msg: &str, branch: &str) -> Result<()> {
   let url = format!("{}/repos/{}/{}/contents/{}", s.host, GITHUB_ORG, repo_id, file_name);
   let content_base64 = general_purpose::STANDARD.encode(content);
 

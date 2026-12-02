@@ -1,13 +1,17 @@
 <script lang="ts">
   // "Overview" section of the version page: gallery + description + facts.
-  // No version media in the index yet (plan §9.1): built-in art by seed and a neutral placeholder text.
+  // Screenshots and the markdown description come from media.json (lib/media.ts, stage9.md §1.5); without them —
+  // built-in art by seed and a neutral placeholder text.
   import { _, locale } from "svelte-i18n";
   import { onMount } from "svelte";
   import { ChevronLeft, ChevronRight, X, Maximize2 } from "lucide-svelte";
   import { Cover } from "../../ui";
+  import Markdown from "../Home/Markdown.svelte";
   import { fmtBytes, formatInstalledDate } from "../../lib/versionActions";
   import { formatDate, formatDateTime } from "../../lib/news";
   import { versionStats, statsFor, initVersionStats } from "../../lib/versionStats";
+  import { mediaOf } from "../../lib/media";
+  import { onMarkdownClick } from "../../lib/addonPage";
 
   let {
     version,
@@ -16,13 +20,25 @@
     releaseDate = null,
   }: { version: Version; installed: boolean; origin: VersionOrigin; releaseDate?: string | null } = $props();
 
+  type Item = { kind: "banner" | "shot"; seed: string; path?: string | null };
+
+  let media = $derived($mediaOf(version.name));
   const SHOTS = 3;
-  // Index 0 = banner, 1..SHOTS = screenshots.
-  let items = $derived([
-    { kind: "banner" as const, seed: version.name },
-    ...Array.from({ length: SHOTS }, (_v, i) => ({ kind: "shot" as const, seed: `${version.name}#${i + 1}` })),
-  ]);
+  /** Thumbnails next to the main image; the rest are reachable in the lightbox ("+N" on the last one). */
+  const MAX_THUMBS = 4;
+  let items = $derived.by<Item[]>(() => {
+    const shots = media?.screenshots ?? [];
+    if (shots.length) return shots.map((p, i) => ({ kind: "shot", seed: `${version.name}#${i + 1}`, path: p }));
+    // Placeholders: index 0 = banner, 1..SHOTS = built-in screenshots.
+    return [
+      { kind: "banner", seed: version.name, path: media?.banner },
+      ...Array.from({ length: SHOTS }, (_v, i): Item => ({ kind: "shot", seed: `${version.name}#${i + 1}` })),
+    ];
+  });
+  let thumbs = $derived(items.slice(0, MAX_THUMBS));
+  let more = $derived(items.length - thumbs.length);
   let current = $state(0);
+  let cur = $derived(Math.min(current, items.length - 1));
   let lightbox = $state<number | null>(null);
 
   let lastPatch = $derived(version.installed_updates?.length ? version.installed_updates[version.installed_updates.length - 1] : null);
@@ -48,21 +64,33 @@
 
 <div class="ov">
   <div class="gallery">
-    <button class="main" onclick={() => (lightbox = current)} title={$_("ui.versions.overview.fullscreen")}>
-      <Cover kind={items[current].kind} seed={items[current].seed} class="img" />
-      <span class="count"><Maximize2 size={12} /> {current + 1} / {items.length}</span>
+    <button class="main" onclick={() => (lightbox = cur)} title={$_("ui.versions.overview.fullscreen")}>
+      <Cover kind={items[cur].kind} path={items[cur].path} seed={items[cur].seed} class="img" />
+      <span class="count"><Maximize2 size={12} /> {cur + 1} / {items.length}</span>
     </button>
     <div class="thumbs">
-      {#each items as it, i}
-        <button class="th" class:on={i === current} onclick={() => (current = i)} aria-label={`${i + 1}`}>
-          <Cover kind={it.kind} seed={it.seed} class="img" />
+      {#each thumbs as it, i}
+        {@const last = more > 0 && i === thumbs.length - 1}
+        <button
+          class="th"
+          class:on={i === cur}
+          onclick={() => (last ? (lightbox = i) : (current = i))}
+          aria-label={`${i + 1}`}>
+          <Cover kind={it.kind} path={it.path} seed={it.seed} class="img" />
+          {#if last}<span class="more">+{more}</span>{/if}
         </button>
       {/each}
     </div>
   </div>
 
   <div class="side">
-    <p class="desc ui-muted">{$_("ui.versions.overview.descriptionPlaceholder")}</p>
+    {#if media?.description}
+      <div class="desc" role="presentation" onclick={onMarkdownClick} onauxclick={onMarkdownClick}>
+        <Markdown text={media.description} />
+      </div>
+    {:else}
+      <p class="desc ui-muted">{$_("ui.versions.overview.descriptionPlaceholder")}</p>
+    {/if}
     <dl class="facts">
       <dt>{$_("ui.versions.overview.source")}</dt>
       <dd>{$_(`ui.versions.overview.origin.${origin}`)}</dd>
@@ -109,7 +137,7 @@
   <div class="lb" role="dialog" aria-modal="true" tabindex="-1" onclick={() => (lightbox = null)} onkeydown={(e) => (onKey(e), e.stopPropagation())}>
     <button class="nav l" onclick={(e) => (e.stopPropagation(), step(-1))} aria-label={$_("ui.common.prev")}><ChevronLeft size={28} /></button>
     <div class="frame" role="presentation" onclick={(e) => e.stopPropagation()}>
-      <Cover kind={items[lightbox].kind} seed={items[lightbox].seed} class="img" />
+      <Cover kind={items[lightbox].kind} path={items[lightbox].path} seed={items[lightbox].seed} class="img" />
       <span class="count">{lightbox + 1} / {items.length}</span>
     </div>
     <button class="nav r" onclick={(e) => (e.stopPropagation(), step(1))} aria-label={$_("ui.common.next")}><ChevronRight size={28} /></button>
@@ -122,6 +150,7 @@
     display: grid;
     grid-template-columns: minmax(0, 1.45fr) minmax(260px, 1fr);
     gap: 20px;
+    align-items: start; /* a long description must not stretch the gallery */
   }
   .gallery {
     display: grid;
@@ -182,6 +211,17 @@
   .th:hover :global(.img),
   .th.on :global(.img) {
     opacity: 1;
+  }
+  .more {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(8, 9, 10, 0.6);
+    color: var(--c-text);
+    font-size: var(--fs-lg);
+    font-weight: 600;
   }
   .th.on {
     border-color: var(--c-amber);

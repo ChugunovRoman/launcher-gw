@@ -1,34 +1,16 @@
 import { derived, type Readable } from "svelte/store";
 import { patchChecks } from "./patchCheck";
 import { localVersions } from "../store/main";
+import type { NewsItem } from "./media";
 
 /**
- * Project news — placeholder until `news.json` + `get_news(lang)` exist (plan §9.2). Texts are locale keys
- * (`ui.home.news.items.<id>.*`), images are the built-in art (`Cover kind="news"` by seed).
+ * Feed helpers of the "All news" view and the home panels. Project news come from `news.json` of the release index
+ * repo (lib/media.ts, stage9.md §1.2); patches from the installed versions and the last patch check.
  */
-export type NewsItem = {
-  id: string;
-  /** ISO date */
-  date: string;
-  pinned?: boolean;
-};
-
-/** Sample items for the browser mock only: real builds show no project news until the backend feed exists. */
-export const NEWS: NewsItem[] =
-  import.meta.env.MODE === "mock"
-    ? [
-        { id: "testers", date: "2026-10-18", pinned: true },
-        { id: "devlog12", date: "2026-10-02" },
-        { id: "devlog11", date: "2026-09-14" },
-      ]
-    : [];
-
-export const newsTitleKey = (id: string) => `ui.home.news.items.${id}.title`;
-export const newsTextKey = (id: string) => `ui.home.news.items.${id}.text`;
 
 /** One entry of the "All news" feed: a project news item or a patch of a version. */
 export type FeedEntry =
-  | { kind: "news"; id: string; date: string | null; pinned: boolean }
+  | { kind: "news"; id: string; date: string | null; pinned: boolean; item: NewsItem }
   | { kind: "patch"; id: string; version: string; patch: string; notes: string | null; date: string | null; installed: boolean };
 
 /**

@@ -27,6 +27,8 @@ import {
   openMerge,
   refreshLaunchWarnings,
 } from "./launch";
+import { launcherUpdateError, retryLauncherUpdate } from "./launcherUpdate";
+import { translateBackendError } from "./errorCodes";
 
 /**
  * Startup checks (plan §5, concepts system/D): patch check of the selected version once the providers are reachable,
@@ -115,8 +117,9 @@ export const problems: Readable<Problem[]> = derived(
     mergeWarning,
     patchInstallFor,
     gameStatus,
+    launcherUpdateError,
   ],
-  ([t, $sel, $pc, $ready, $lver, $check, $s, $aw, $ap, $fc, $cu, $mw, $inst, $g]) => {
+  ([t, $sel, $pc, $ready, $lver, $check, $s, $aw, $ap, $fc, $cu, $mw, $inst, $g, $lue]) => {
     const out: Problem[] = [];
     const installing = !!$inst($sel);
 
@@ -145,6 +148,17 @@ export const problems: Readable<Problem[]> = derived(
         title: t("ui.home.problem.launcher.title", { values: { version: $lver ?? "" } }),
         text: installing ? t("ui.home.problem.launcher.textDeferred") : t("ui.home.problem.launcher.text"),
         action: { label: t("ui.home.problem.launcher.action"), run: restartApp, disabled: installing },
+      });
+    }
+
+    // Launcher self-update failed (A6). Offline is reported once, by the "check" problem below.
+    if ($lue && !$ready && $s.providers.status !== "error") {
+      out.push({
+        id: "launcherUpdate",
+        level: "warn",
+        title: t(`ui.titlebar.launcher.failed.${$lue.stage}`),
+        text: $lue.error ? translateBackendError($lue.error, t) : undefined,
+        action: { label: t("ui.common.retry"), run: () => void retryLauncherUpdate() },
       });
     }
 

@@ -19,6 +19,7 @@
     continueDownload,
   } from "../../lib/versionActions";
   import PatchChain from "./PatchChain.svelte";
+  import { mediaOf } from "../../lib/media";
 
   let {
     version,
@@ -28,6 +29,7 @@
   }: { version: Version; installed: boolean; isMain?: boolean; manual?: boolean } = $props();
 
   let name = $derived(version.name);
+  let media = $derived($mediaOf(name));
   let selected = $derived(installed && $selectedVersion === name);
   let busy = $derived(installed && $isVersionBusy(name));
   let task = $derived($versionTasks.get(name) ?? ($engineOps.get(name) ? "engine" : null));
@@ -74,7 +76,7 @@
   onclick={open}
   onkeydown={onKey}>
   <div class="cv">
-    <Cover kind="cover" seed={name} alt={name} class="art" />
+    <Cover kind="cover" path={media?.cover} seed={name} alt={name} class="art" />
 
     <div class="chips tl">
       {#if selected}
@@ -146,6 +148,7 @@
 
   <div class="tbd">
     <b>{name}</b>
+    {#if media?.tagline}<div class="tag" title={media.tagline}>{media.tagline}</div>{/if}
     <div class="sub ui-muted" title={subline}>
       {subline || "\u00a0"}{#if installed && missingCount > 0 && missingBytes}<span class="ui-dim">{" · "}{fmtBytes($_, missingBytes)}</span>{/if}
     </div>
@@ -350,6 +353,13 @@
     font-size: var(--fs-md);
     font-weight: 600;
     color: var(--c-text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .tag {
+    font-size: var(--fs-sm);
+    color: var(--c-text-2);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;

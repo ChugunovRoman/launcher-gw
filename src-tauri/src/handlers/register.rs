@@ -45,6 +45,7 @@ pub fn register_handlers(app: Builder<Wry>) -> Builder<Wry> {
     handlers::media::get_index_media_raw,
     handlers::media::get_news_seen,
     handlers::media::mark_news_seen,
+    handlers::media::publish_index_media,
     handlers::service::check_provider_token,
     handlers::updater::get_launcher_update_state,
     handlers::release::get_version_stats,

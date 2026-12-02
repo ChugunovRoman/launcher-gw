@@ -24,7 +24,7 @@
     aria-current={active ? "page" : undefined}>
     <span class="ic"><Icon size={18} strokeWidth={1.5} /></span>
     {#if !collapsed}<span class="lbl">{$_(item.labelKey)}</span>{/if}
-    {#if badge.current > 0}<span class="bd" class:dot={collapsed}>{collapsed ? "" : badge.current}</span>{/if}
+    {#if badge.current > 0}<span class="bd" class:dot={collapsed} class:amber={item.badgeTone === "amber"}>{collapsed ? "" : badge.current}</span>{/if}
   </button>
 {/if}
 
@@ -94,6 +94,10 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
+  }
+  .bd.amber {
+    background: var(--c-amber);
+    color: var(--c-text-inv);
   }
   .bd.dot {
     position: absolute;

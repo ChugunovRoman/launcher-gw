@@ -2,6 +2,8 @@
 
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
+use base64::Engine as _;
+
 use tauri::Manager;
 use tauri::path::BaseDirectory;
 use tokio::sync::Mutex;
@@ -10,7 +12,7 @@ use crate::{
   configs::AppConfig::AppConfig,
   consts::BASE_DIR,
   service::{
-    index_media::{self, MediaFile, NewsFile, NewsItem, VersionMedia},
+    index_media::{self, MediaFile, NewImage, NewsFile, NewsItem, PublishResult, VersionMedia},
     main::Service,
   },
 };
@@ -89,3 +91,80 @@ pub async fn mark_news_seen(app_config: tauri::State<'_, Arc<Mutex<AppConfig>>>,
   }
   Ok(cfg.news_seen.clone())
 }
+
+/// Publish the version media and / or the news (with their new images) to every provider: the current one first
+/// (checked against `base_*_updated_at` — the files the editor loaded), then the others as mirrors. Each provider gets
+/// its own result, so a failed one can be retried alone (`providers`).
+#[tauri::command]
+#[allow(non_snake_case)]
+pub async fn publish_index_media(
+  service: tauri::State<'_, Arc<Mutex<Service>>>,
+  media: Option<MediaFile>,
+  news: Option<NewsFile>,
+  images: Vec<NewImage>,
+  baseMediaUpdatedAt: String,
+  baseNewsUpdatedAt: String,
+  providers: Option<Vec<String>>,
+) -> Result<Vec<PublishResult>, String> {
+  index_media::validate(media.as_ref(), news.as_ref(), &images).map_err(|e| format!("{:#}", e))?;
+  if media.is_none() && news.is_none() && images.is_empty() {
+    return Ok(vec![]);
+  }
+  let decoded: Vec<(String, Vec<u8>)> = images
+    .iter()
+    .map(|i| {
+      let bytes = base64::engine::general_purpose::STANDARD.decode(&i.data).map_err(|e| format!("{}: {}: {}", index_media::ERR_MEDIA_INVALID, i.path, e))?;
+      if bytes.len() as u64 > index_media::MAX_IMAGE_BYTES {
+        return Err(format!("{}: {} is larger than {} bytes", index_media::ERR_MEDIA_INVALID, i.path, index_media::MAX_IMAGE_BYTES));
+      }
+      Ok((i.path.clone(), bytes))
+    })
+    .collect::<Result<_, String>>()?;
+
+  // One time stamp for every provider: the mirrors carry the same files.
+  let now = chrono::Utc::now().to_rfc3339();
+  let media = media.map(|mut m| {
+    m.schema = index_media::MEDIA_SCHEMA_VERSION;
+    m.updated_at = now.clone();
+    m
+  });
+  let news = news.map(|mut n| {
+    n.schema = index_media::MEDIA_SCHEMA_VERSION;
+    n.updated_at = now.clone();
+    n
+  });
+
+  let (api_client, current) = {
+    let guard = service.lock().await;
+    let current = guard.api_client.current_provider().map_err(|e| e.to_string())?.id().to_string();
+    (guard.api_client.clone(), current)
+  };
+  let mut ids = api_client.get_provider_ids();
+  ids.sort_by_key(|id| *id != current); // the current provider first
+  if let Some(only) = &providers {
+    ids.retain(|id| only.contains(id));
+  }
+
+  let _guard = PUBLISH_MEDIA_LOCK.lock().await;
+  let mut out = Vec::new();
+  for id in ids {
+    let result = match api_client.get_provider(&id) {
+      Ok(api) => {
+        let base = (id == current).then_some((baseMediaUpdatedAt.as_str(), baseNewsUpdatedAt.as_str()));
+        index_media::publish_to(api, media.as_ref(), news.as_ref(), &decoded, base).await
+      }
+      Err(e) => Err(e),
+    };
+    out.push(match result {
+      Ok(uploaded) => PublishResult { provider: id, ok: true, error: None, uploaded },
+      Err(e) => {
+        log::error!("publish_index_media: {}: {:#}", id, e);
+        PublishResult { provider: id, ok: false, error: Some(format!("{:#}", e)), uploaded: 0 }
+      }
+    });
+  }
+  Ok(out)
+}
+
+/// One publish of the media / news at a time.
+static PUBLISH_MEDIA_LOCK: std::sync::LazyLock<Mutex<()>> = std::sync::LazyLock::new(|| Mutex::new(()));

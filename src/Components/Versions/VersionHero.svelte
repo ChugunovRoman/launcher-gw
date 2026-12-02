@@ -19,6 +19,7 @@
     moveVersion,
     deleteVersion,
   } from "../../lib/versionActions";
+  import { mediaOf } from "../../lib/media";
 
   let {
     version,
@@ -37,6 +38,7 @@
   } = $props();
 
   let name = $derived(version.name);
+  let media = $derived($mediaOf(name));
   let selected = $derived(installed && $selectedVersion === name);
   let busy = $derived(installed && $isVersionBusy(name));
   let task = $derived($versionTasks.get(name) ?? ($engineOps.get(name) ? "engine" : null));
@@ -68,17 +70,18 @@
 
 <section class="hero" class:menu-open={menuOpen}>
   <div class="bgwrap">
-    <Cover kind="banner" seed={name} class="bg" />
+    <Cover kind="banner" path={media?.banner ?? media?.cover} seed={name} class="bg" />
     <div class="shade"></div>
   </div>
   <div class="inner">
-    <Cover kind="cover" seed={name} alt={name} class="cover" />
+    <Cover kind="cover" path={media?.cover} seed={name} alt={name} class="cover" />
     <div class="info">
       <div class="over">
         {$_("ui.versions.page.overline")} ·
         {installed ? $_("ui.versions.tile.installed") : $_("ui.versions.tile.notInstalled")}
       </div>
       <h1 title={name}>{name}</h1>
+      {#if media?.tagline}<div class="tagline" title={media.tagline}>{media.tagline}</div>{/if}
       <div class="meta">
         {#if installed}
           {#if lastPatch}<span class="ui-value">{lastPatch}</span>{" · "}{/if}
@@ -245,6 +248,14 @@
     line-height: 1.1;
     letter-spacing: 0.03em;
     text-transform: uppercase;
+    color: var(--c-text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .tagline {
+    margin-top: -2px;
+    font-size: var(--fs-md);
     color: var(--c-text);
     white-space: nowrap;
     overflow: hidden;

@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use base64::Engine as _;
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt};
 use std::collections::HashMap;
@@ -257,6 +258,56 @@ pub async fn __add_file_to_repo(s: &Gitlab, repo_id: &str, file_name: &str, cont
   }
 
   bail!("__add_file_to_repo, Gitlab API error {}: {} data: {:?} url: {}", post_status, post_body, data, url);
+}
+
+/// A binary file (an image of the version media / news): the Files API with `encoding: base64`; the path is
+/// URL-encoded (`media%2Fgw%2Fa.webp`). POST creates, a 400 "already exists" falls back to PUT.
+pub async fn __add_binary_file_to_repo(s: &Gitlab, repo_id: &str, file_path: &str, content: &[u8], commmit_msg: &str, branch: &str) -> Result<()> {
+  let url = format!("{}/projects/{}/repository/files/{}", s.host, repo_id, encode_file_path(file_path));
+  let data = AddFileContentBodyGitlabBase64 {
+    content: base64::engine::general_purpose::STANDARD.encode(content),
+    commit_message: commmit_msg.to_string(),
+    branch: branch.to_string(),
+    encoding: "base64".to_string(),
+  };
+  let resp = s.post(&url).json(&data).send().await.context("Failed to send request to Gitlab (__add_binary_file_to_repo POST)")?;
+  if resp.status().is_success() {
+    return Ok(());
+  }
+  let post_status = resp.status();
+  let post_body = resp.text().await.unwrap_or_else(|_| "No body".to_string());
+  if post_status == reqwest::StatusCode::BAD_REQUEST {
+    let resp_put = s.put(&url).json(&data).send().await.context("Failed to send request to Gitlab (__add_binary_file_to_repo PUT)")?;
+    if resp_put.status().is_success() {
+      return Ok(());
+    }
+    let put_status = resp_put.status();
+    let put_body = resp_put.text().await.unwrap_or_else(|_| "No body".to_string());
+    bail!("__add_binary_file_to_repo, Gitlab API error (POST {}: {} then PUT {}: {}), url: {}", post_status, post_body, put_status, put_body, url);
+  }
+  bail!("__add_binary_file_to_repo, Gitlab API error {}: {} url: {}", post_status, post_body, url)
+}
+
+/// Does `file_path` exist on `branch` (Files API HEAD: 200 / 404).
+pub async fn __repo_file_exists(s: &Gitlab, repo_id: &str, file_path: &str, branch: &str) -> Result<bool> {
+  let url = format!("{}/projects/{}/repository/files/{}?ref={}", s.host, repo_id, encode_file_path(file_path), branch);
+  let resp = s.head(&url).send().await.context("Failed to send request to Gitlab (__repo_file_exists)")?;
+  match resp.status() {
+    st if st.is_success() => Ok(true),
+    reqwest::StatusCode::NOT_FOUND => Ok(false),
+    st => bail!("__repo_file_exists, Gitlab API error {} url: {}", st, url),
+  }
+}
+
+/// A repo path for the Files API: `/` and the characters a URL path cannot hold are percent-encoded.
+fn encode_file_path(path: &str) -> String {
+  path
+    .bytes()
+    .map(|b| match b {
+      b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+      _ => format!("%{:02X}", b),
+    })
+    .collect()
 }
 
 pub async fn __upload_release_file(
