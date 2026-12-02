@@ -13,6 +13,7 @@ use crate::{
   consts::{BASE_DIR, GITHUB_PID, GITLAB_PID},
   service::{
     index_media::{self, MediaFile, NewImage, NewsFile, NewsItem, PublishResult, VersionMedia},
+    local_media::{self, LocalMediaInput},
     main::Service,
   },
 };
@@ -41,6 +42,12 @@ async fn cache_provider_order(app: &tauri::AppHandle, service: &tauri::State<'_,
   let mut seen = std::collections::HashSet::new();
   ids.retain(|id| seen.insert(id.clone()));
   ids
+}
+
+/// `<launcher data>\local-media`: the media of the versions the player added himself (`local_media`).
+pub(crate) fn local_media_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+  let base = app.path().resolve(BASE_DIR, BaseDirectory::AppConfig).map_err(|e| e.to_string())?;
+  Ok(base.parent().map(|p| p.to_path_buf()).unwrap_or(base).join("local-media"))
 }
 
 fn image_cache_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
@@ -90,12 +97,40 @@ pub async fn get_news(
 /// else downloaded from the current provider.
 #[tauri::command]
 pub async fn get_index_image(app: tauri::AppHandle, service: tauri::State<'_, Arc<Mutex<Service>>>, path: String) -> Result<String, String> {
+  // An image of a version the player decorated himself (only on this PC).
+  if path.starts_with(local_media::LOCAL_PREFIX) {
+    let root = local_media_root(&app)?;
+    return local_media::load_image(&root, &path).ok_or_else(|| format!("LOCAL_IMAGE_MISSING: {}", path));
+  }
   let dir = image_cache_dir(&app)?;
   if let Some(url) = index_media::cached_image(&dir, &path) {
     return Ok(url);
   }
   let provider = current_provider_id(&service).await?;
   index_media::load_image(&dir, &provider, &path).await.map_err(|e| format!("{:#}", e))
+}
+
+/// Media of the versions the player added himself, by the version name (read from disk, no network).
+#[tauri::command]
+pub async fn get_local_media(app: tauri::AppHandle) -> Result<HashMap<String, VersionMedia>, String> {
+  let root = local_media_root(&app)?;
+  Ok(tokio::task::spawn_blocking(move || local_media::load_all(&root)).await.map_err(|e| e.to_string())?)
+}
+
+/// Saves the media of a version the player added himself; `None` — nothing left (the media was removed).
+/// `images` — the new images the media names as `local/_new/<file>`.
+#[tauri::command]
+pub async fn save_local_media(
+  app: tauri::AppHandle,
+  name: String,
+  media: LocalMediaInput,
+  images: Vec<NewImage>,
+) -> Result<Option<VersionMedia>, String> {
+  let root = local_media_root(&app)?;
+  tokio::task::spawn_blocking(move || local_media::save(&root, &name, media, images))
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| format!("LOCAL_MEDIA_SAVE_FAILED: {:#}", e))
 }
 
 /// Both files with every language, for the editors of the dev section (always revalidated).

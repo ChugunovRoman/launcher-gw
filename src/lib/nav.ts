@@ -52,7 +52,7 @@ export const addonsBadge = derived([addonUpdates, selectedVersion], ([$u, $sel])
 export const NAV_ITEMS: NavItem[] = [
   { id: "home", labelKey: "ui.nav.home", icon: House, group: "game" },
   { id: "news", labelKey: "ui.nav.news", icon: Newspaper, group: "game", badge: unseenNewsCount, badgeTone: "amber" },
-  { id: "versions", labelKey: "ui.nav.versions", icon: Layers, group: "game", badge: versionsBadge, also: ["version"] },
+  { id: "versions", labelKey: "ui.nav.versions", icon: Layers, group: "game", badge: versionsBadge, also: ["version", "versionMedia"] },
   { id: "addons", labelKey: "ui.nav.addons", icon: Puzzle, group: "game", badge: addonsBadge, also: ["addon", "addonAuthor"] },
   { id: "runParams", labelKey: "ui.nav.runParams", icon: SlidersHorizontal, group: "setup" },
   { id: "keybindings", labelKey: "ui.nav.keybindings", icon: Keyboard, group: "setup" },

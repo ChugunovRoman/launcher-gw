@@ -312,11 +312,11 @@ pub fn load_news_cached(provider_ids: &[String]) -> NewsFile {
 }
 
 /// Type of an image by its first bytes (the same check as the catalog images).
-fn image_mime(bytes: &[u8]) -> Option<&'static str> {
+pub(crate) fn image_mime(bytes: &[u8]) -> Option<&'static str> {
   crate::service::addon_media::image_mime(bytes).filter(|m| *m != "image/gif")
 }
 
-fn data_url(mime: &str, bytes: &[u8]) -> String {
+pub(crate) fn data_url(mime: &str, bytes: &[u8]) -> String {
   format!("data:{};base64,{}", mime, base64::engine::general_purpose::STANDARD.encode(bytes))
 }
 

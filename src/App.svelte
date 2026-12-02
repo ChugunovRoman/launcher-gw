@@ -34,6 +34,7 @@
   import KeybindingsView from "./Views/Keybindings.svelte";
   import VersionsView from "./Views/Versions.svelte";
   import VersionPageView from "./Views/VersionPage.svelte";
+  import VersionMediaEditView from "./Views/VersionMediaEdit.svelte";
   import TokensView from "./Views/Tokens.svelte";
   import FactionSettingsView from "./Views/FactionSettings.svelte";
   import SlotsView from "./Views/Slots.svelte";
@@ -61,6 +62,7 @@
     keybindings: KeybindingsView,
     versions: VersionsView,
     version: VersionPageView,
+    versionMedia: VersionMediaEditView,
     factionSettings: FactionSettingsView,
     addons: AddonsView,
     addon: AddonPageView,

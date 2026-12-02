@@ -100,6 +100,16 @@ export function isManualVersion(v: Version, main: Version | undefined): boolean 
   return !v.manifest && !v.engine_pin && (v.installed_updates?.length ?? 0) === 0;
 }
 
+/**
+ * The player may give a version his own cover, banner, screenshots and description (kept only on this PC) when it is
+ * not from the catalog: added by hand or found by a scan. Old records without an origin fall back to the rule above.
+ */
+export function canEditLocalMedia(v: Version | undefined, main: Version | undefined): boolean {
+  if (!v || (main && main.name === v.name)) return false;
+  if (v.origin === "manual" || v.origin === "scan") return true;
+  return (!v.origin || v.origin === "unknown") && isManualVersion(v, main);
+}
+
 export function getStatusText(tr: T, status: DownloadStatus | string) {
   switch (status) {
     case DownloadStatus.Init:

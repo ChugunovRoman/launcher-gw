@@ -37,8 +37,49 @@ export const newsItems = writable<NewsItem[]>([]);
 /** "idle" before the first load, "loading", "ok"; a failed load leaves the previous data and goes back to "ok". */
 export const mediaState = writable<"idle" | "loading" | "ok">("idle");
 
+/**
+ * Media the player gave the versions he added himself (not from the catalog): kept only on this PC
+ * (`get_local_media` / `save_local_media`, images as `local/<key>/<file>`). Wins over the media of the index.
+ */
+export const localMedia = writable<Map<string, VersionMedia>>(new Map());
+
 /** Media of one version (undefined when it has none). */
-export const mediaOf = derived(versionMedia, ($m) => (name: string | undefined | null) => (name ? $m.get(name) : undefined));
+export const mediaOf = derived(
+  [versionMedia, localMedia],
+  ([$m, $l]) =>
+    (name: string | undefined | null) =>
+      name ? ($l.get(name) ?? $m.get(name)) : undefined,
+);
+
+export async function loadLocalMedia() {
+  try {
+    const all = await invoke<Record<string, VersionMedia>>("get_local_media");
+    localMedia.set(new Map(Object.entries(all)));
+  } catch (e) {
+    console.error("get_local_media:", e);
+  }
+}
+
+/** What the local media editor saves: images as `local/...` paths (new ones as `local/_new/<file>` in `images`). */
+export type LocalMediaInput = {
+  cover: string | null;
+  banner: string | null;
+  screenshots: string[];
+  description: string | null;
+  tagline: string | null;
+};
+
+/** Saves the media of a version the player added himself; the store follows. Throws on failure. */
+export async function saveLocalMedia(name: string, media: LocalMediaInput, images: { path: string; data: string }[]) {
+  const saved = await invoke<VersionMedia | null>("save_local_media", { name, media, images });
+  localMedia.update((m) => {
+    const next = new Map(m);
+    if (saved) next.set(name, saved);
+    else next.delete(name);
+    return next;
+  });
+  return saved;
+}
 
 let loadSeq = 0;
 
@@ -71,6 +112,8 @@ let started = false;
 export function initMedia() {
   if (started) return;
   started = true;
+  // The player's own media is on disk: no language, no network, no wait.
+  void loadLocalMedia();
   let lastLang: string | null | undefined;
   let cachedLang: string | null | undefined;
   derived([configReady, startupState, locale], ([$r, $s, $l]) => ({ ready: $r, settled: $s.providers.status !== "pending", lang: $l })).subscribe(

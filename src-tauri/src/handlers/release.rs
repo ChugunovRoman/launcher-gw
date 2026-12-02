@@ -324,6 +324,10 @@ pub async fn delete_installed_version(
     })?;
     emit_version_stats_changed(&app, &config_guard);
   }
+  // The media the player gave the version goes with it.
+  if let Ok(root) = crate::handlers::media::local_media_root(&app) {
+    crate::service::local_media::remove(&root, &v.name);
+  }
 
   Ok(())
 }

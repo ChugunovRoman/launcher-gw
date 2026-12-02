@@ -1,45 +1,48 @@
 <script lang="ts">
   // "Overview" section of the version page: gallery + description + facts.
-  // Screenshots and the markdown description come from media.json (lib/media.ts, stage9.md §1.5); without them —
-  // built-in art by seed and a neutral placeholder text.
+  // Screenshots and the markdown description come from media.json (lib/media.ts, stage9.md §1.5) or, for a version the
+  // player added himself, from his own media (VersionMediaEdit). Without them — a "no data" frame and a neutral text;
+  // an editable version offers to add them.
   import { _, locale } from "svelte-i18n";
   import { onMount } from "svelte";
-  import { ChevronLeft, ChevronRight, X, Maximize2 } from "lucide-svelte";
-  import { Cover, ZoomPan } from "../../ui";
+  import { ChevronLeft, ChevronRight, X, Maximize2, ImagePlus, Palette } from "lucide-svelte";
+  import { Cover, ZoomPan, UiButton } from "../../ui";
   import Markdown from "../Home/Markdown.svelte";
   import { fmtBytes, formatInstalledDate } from "../../lib/versionActions";
   import { formatDate, formatDateTime } from "../../lib/news";
   import { versionStats, statsFor, initVersionStats } from "../../lib/versionStats";
   import { mediaOf } from "../../lib/media";
   import { onMarkdownClick } from "../../lib/addonPage";
+  import { navigate } from "../../store/menu";
 
   let {
     version,
     installed,
     origin,
     releaseDate = null,
-  }: { version: Version; installed: boolean; origin: VersionOrigin; releaseDate?: string | null } = $props();
+    editable = false,
+  }: { version: Version; installed: boolean; origin: VersionOrigin; releaseDate?: string | null; editable?: boolean } = $props();
 
-  type Item = { kind: "banner" | "shot"; seed: string; path?: string | null };
+  type Item = { kind: "banner" | "shot"; path: string };
 
   let media = $derived($mediaOf(version.name));
-  const SHOTS = 3;
   /** Thumbnails next to the main image; the rest are reachable in the lightbox ("+N" on the last one). */
   const MAX_THUMBS = 4;
+  // Real pictures only: the screenshots, else the banner; nothing — the "no data" frame.
   let items = $derived.by<Item[]>(() => {
     const shots = media?.screenshots ?? [];
-    if (shots.length) return shots.map((p, i) => ({ kind: "shot", seed: `${version.name}#${i + 1}`, path: p }));
-    // Placeholders: index 0 = banner, 1..SHOTS = built-in screenshots.
-    return [
-      { kind: "banner", seed: version.name, path: media?.banner },
-      ...Array.from({ length: SHOTS }, (_v, i): Item => ({ kind: "shot", seed: `${version.name}#${i + 1}` })),
-    ];
+    if (shots.length) return shots.map((p): Item => ({ kind: "shot", path: p }));
+    return media?.banner ? [{ kind: "banner", path: media.banner }] : [];
   });
-  let thumbs = $derived(items.slice(0, MAX_THUMBS));
-  let more = $derived(items.length - thumbs.length);
+  let thumbs = $derived(items.length > 1 ? items.slice(0, MAX_THUMBS) : []);
+  let more = $derived(thumbs.length ? items.length - thumbs.length : 0);
   let current = $state(0);
-  let cur = $derived(Math.min(current, items.length - 1));
+  let cur = $derived(Math.max(0, Math.min(current, items.length - 1)));
   let lightbox = $state<number | null>(null);
+
+  function openEditor() {
+    navigate("versionMedia", { name: version.name });
+  }
 
   let lastPatch = $derived(version.installed_updates?.length ? version.installed_updates[version.installed_updates.length - 1] : null);
   // Stage 9 A3/A5: install date and last launch of the version.
@@ -63,24 +66,37 @@
 <svelte:window onkeydown={onKey} />
 
 <div class="ov">
-  <div class="gallery">
-    <button class="main" onclick={() => (lightbox = cur)} title={$_("ui.versions.overview.fullscreen")}>
-      <Cover kind={items[cur].kind} path={items[cur].path} seed={items[cur].seed} class="img" />
-      <span class="count"><Maximize2 size={12} /> {cur + 1} / {items.length}</span>
-    </button>
-    <div class="thumbs">
-      {#each thumbs as it, i}
-        {@const last = more > 0 && i === thumbs.length - 1}
-        <button
-          class="th"
-          class:on={i === cur}
-          onclick={() => (last ? (lightbox = i) : (current = i))}
-          aria-label={`${i + 1}`}>
-          <Cover kind={it.kind} path={it.path} seed={it.seed} class="img" />
-          {#if last}<span class="more">+{more}</span>{/if}
-        </button>
-      {/each}
-    </div>
+  <div class="gallery" class:single={thumbs.length === 0}>
+    {#if items.length}
+      <button class="main" onclick={() => (lightbox = cur)} title={$_("ui.versions.overview.fullscreen")}>
+        <Cover kind={items[cur].kind} path={items[cur].path} class="img" />
+        <span class="count"><Maximize2 size={12} /> {cur + 1} / {items.length}</span>
+      </button>
+    {:else}
+      <div class="main empty">
+        <Cover kind="shot" class="img" />
+        {#if editable}
+          <div class="add">
+            <UiButton size="sm" icon={ImagePlus} onclick={openEditor}>{$_("ui.versions.overview.addShots")}</UiButton>
+          </div>
+        {/if}
+      </div>
+    {/if}
+    {#if thumbs.length}
+      <div class="thumbs">
+        {#each thumbs as it, i}
+          {@const last = more > 0 && i === thumbs.length - 1}
+          <button
+            class="th"
+            class:on={i === cur}
+            onclick={() => (last ? (lightbox = i) : (current = i))}
+            aria-label={`${i + 1}`}>
+            <Cover kind={it.kind} path={it.path} class="img" />
+            {#if last}<span class="more">+{more}</span>{/if}
+          </button>
+        {/each}
+      </div>
+    {/if}
   </div>
 
   <div class="side">
@@ -88,8 +104,15 @@
       <div class="desc" role="presentation" onclick={onMarkdownClick} onauxclick={onMarkdownClick}>
         <Markdown text={media.description} />
       </div>
+    {:else if editable}
+      <p class="desc ui-muted">{$_("ui.versions.overview.noDescriptionLocal")}</p>
     {:else}
       <p class="desc ui-muted">{$_("ui.versions.overview.descriptionPlaceholder")}</p>
+    {/if}
+    {#if editable}
+      <div class="edit">
+        <UiButton size="sm" variant="ghost" icon={Palette} onclick={openEditor}>{$_("ui.versions.overview.editMedia")}</UiButton>
+      </div>
     {/if}
     <dl class="facts">
       <dt>{$_("ui.versions.overview.source")}</dt>
@@ -133,13 +156,13 @@
   </div>
 </div>
 
-{#if lightbox !== null}
+{#if lightbox !== null && items[lightbox]}
   <div class="lb" role="dialog" aria-modal="true" tabindex="-1" onclick={() => (lightbox = null)} onkeydown={(e) => (onKey(e), e.stopPropagation())}>
     <button class="nav l" onclick={(e) => (e.stopPropagation(), step(-1))} aria-label={$_("ui.common.prev")}><ChevronLeft size={28} /></button>
     <div class="frame" role="presentation" onclick={(e) => e.stopPropagation()}>
       {#key lightbox}
         <ZoomPan>
-          <Cover kind={items[lightbox].kind} path={items[lightbox].path} seed={items[lightbox].seed} class="img" />
+          <Cover kind={items[lightbox].kind} path={items[lightbox].path} class="img" />
         </ZoomPan>
       {/key}
       <span class="count">{lightbox + 1} / {items.length}</span>
@@ -162,6 +185,23 @@
     gap: 8px;
     min-width: 0;
     max-width: 760px;
+  }
+  .gallery.single {
+    grid-template-columns: minmax(0, 1fr);
+    max-width: 632px;
+  }
+  .main.empty {
+    cursor: default;
+  }
+  .add {
+    position: absolute;
+    left: 50%;
+    bottom: 14%;
+    transform: translateX(-50%);
+  }
+  .edit {
+    display: flex;
+    margin-top: -6px;
   }
   button {
     font: inherit;

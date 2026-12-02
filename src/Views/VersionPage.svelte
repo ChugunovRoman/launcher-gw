@@ -11,7 +11,7 @@
   import { engineStates } from "../store/engine";
   import { refreshEngineState } from "../lib/engine";
   import { patchChecks, missingPatches, checkVersionPatches } from "../lib/patchCheck";
-  import { initVersionActionListeners, isManualVersion, fetchVersionManifest, versionAddons } from "../lib/versionActions";
+  import { initVersionActionListeners, isManualVersion, canEditLocalMedia, fetchVersionManifest, versionAddons } from "../lib/versionActions";
   import VersionHero from "../Components/Versions/VersionHero.svelte";
   import VersionOverview from "../Components/Versions/VersionOverview.svelte";
   import VersionPatches from "../Components/Versions/VersionPatches.svelte";
@@ -30,6 +30,8 @@
   let version = $derived(local ?? remote);
   let isMain = $derived(!!$mainVersion && $mainVersion.name === name);
   let manual = $derived(!!local && isManualVersion(local, $mainVersion));
+  /** The player may give this version his own look (cover, banner, screenshots, description; only on this PC). */
+  let editable = $derived(!!local && canEditLocalMedia(local, $mainVersion));
   // Stage 9 A1: the origin the backend recorded; the main version is detected here, old data falls back to the rule.
   let origin = $derived<VersionOrigin>(
     isMain ? "main" : version?.origin && version.origin !== "unknown" ? version.origin : manual ? "manual" : "catalog",
@@ -151,7 +153,7 @@
       <UiButton onclick={() => openSection("versions")}>{$_("ui.versions.page.toList")}</UiButton>
     </EmptyState>
   {:else}
-    <VersionHero {version} {installed} {isMain} {manual} {addonsCount} onanchor={(id) => goTo(id)} />
+    <VersionHero {version} {installed} {isMain} {manual} {editable} {addonsCount} onanchor={(id) => goTo(id)} />
 
     <div class="anchors">
       <Tabs items={sections} value={active} onchange={(id) => goTo(id)} />
@@ -164,12 +166,12 @@
       </section>
       <section data-sec="overview">
         <h2 class="ui-caption">{$_("ui.versions.nav.overview")}</h2>
-        <VersionOverview {version} {installed} {origin} {releaseDate} />
+        <VersionOverview {version} {installed} {origin} {releaseDate} {editable} />
       </section>
     {:else if local}
       <section data-sec="overview">
         <h2 class="ui-caption">{$_("ui.versions.nav.overview")}</h2>
-        <VersionOverview version={local} {installed} {origin} {releaseDate} />
+        <VersionOverview version={local} {installed} {origin} {releaseDate} {editable} />
       </section>
       <section data-sec="patches">
         <h2 class="ui-caption">{$_("ui.versions.nav.patches")}</h2>

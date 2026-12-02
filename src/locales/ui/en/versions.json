@@ -104,7 +104,10 @@
         "releaseDate": "Release date",
         "installedAt": "Installed",
         "lastLaunch": "Last launch",
-        "neverLaunched": "Not launched yet"
+        "neverLaunched": "Not launched yet",
+        "addShots": "Add screenshots",
+        "noDescriptionLocal": "No description yet — add one in the version look",
+        "editMedia": "Edit the look"
       },
       "patches": {
         "notChecked": "Updates have not been checked yet",
@@ -181,6 +184,33 @@
         "failed": "Failed to load in game",
         "incompatible": "Incompatible with the version",
         "consent": "Plugin awaits consent"
+      },
+      "media": {
+        "menu": "Look",
+        "title": "Version look",
+        "subtitle": "The cover, banner, screenshots and description are kept only on this computer",
+        "cover": "Cover",
+        "coverHint": "Portrait 3:4, e.g. 600×800",
+        "banner": "Banner",
+        "bannerHint": "Wide 3:1, e.g. 1920×640, better without lettering",
+        "tagline": "Tagline",
+        "taglinePh": "The version in one line",
+        "screenshots": "Screenshots",
+        "shotsHint": "The first one leads the gallery; reorder with the arrows",
+        "addShots": "Add screenshots",
+        "description": "Description",
+        "descriptionPh": "What this build is and what is inside",
+        "descriptionHint": "Markdown works: headings, lists, **bold**, links",
+        "moveLeft": "Move left",
+        "moveRight": "Move right",
+        "removeShot": "Remove the screenshot",
+        "save": "Save",
+        "unsaved": "Not saved",
+        "clearAll": "Clear all",
+        "saveFailed": "Could not save: {error}",
+        "imageFailed": "Could not prepare the image: {error}",
+        "notEditableTitle": "The look cannot be changed",
+        "notEditable": "Only versions added by hand can get their own look"
       }
     }
   }

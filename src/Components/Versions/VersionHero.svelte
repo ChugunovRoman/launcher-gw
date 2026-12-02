@@ -1,7 +1,8 @@
 <script lang="ts">
   // Hero of the version page (VP-B1 / VP-B1n): banner, cover, name, status, path, chips, main actions.
   import { _ } from "svelte-i18n";
-  import { Play, Check, RefreshCw, FolderOpen, MoreVertical, MoveRight, Trash2, Download, ChevronDown } from "lucide-svelte";
+  import { Play, Check, RefreshCw, FolderOpen, MoreVertical, MoveRight, Trash2, Download, ChevronDown, Palette } from "lucide-svelte";
+  import { navigate } from "../../store/menu";
   import { Cover, UiButton, ProgressBar } from "../../ui";
   import { selectedVersion } from "../../store/upload";
   import { gameStatus, moveProgress } from "../../store/main";
@@ -26,6 +27,7 @@
     installed,
     isMain = false,
     manual = false,
+    editable = false,
     addonsCount = null,
     onanchor,
   }: {
@@ -33,6 +35,8 @@
     installed: boolean;
     isMain?: boolean;
     manual?: boolean;
+    /** The player may give the version his own look (VersionMediaEdit). */
+    editable?: boolean;
     addonsCount?: number | null;
     onanchor: (id: string) => void;
   } = $props();
@@ -70,7 +74,7 @@
 
 <section class="hero" class:menu-open={menuOpen}>
   <div class="bgwrap">
-    <Cover kind="banner" path={media?.banner ?? media?.cover} seed={name} class="bg" />
+    <Cover kind="banner" path={media?.banner ?? media?.cover} seed={name} placeholder="blank" class="bg" />
     <div class="shade"></div>
   </div>
   <div class="inner">
@@ -155,6 +159,11 @@
                 <button role="menuitem" onclick={() => menuAction(() => openGameDir(version))}>
                   <FolderOpen size={14} />{$_("app.releases.openDir")}
                 </button>
+                {#if editable}
+                  <button role="menuitem" onclick={() => menuAction(() => navigate("versionMedia", { name }))}>
+                    <Palette size={14} />{$_("ui.versions.media.menu")}
+                  </button>
+                {/if}
                 <button role="menuitem" class="danger" disabled={busy} onclick={() => menuAction(() => deleteVersion(version))}>
                   <Trash2 size={14} />{$_("app.releases.delete")}
                 </button>

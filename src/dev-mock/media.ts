@@ -66,7 +66,44 @@ const uploaded = new Map<string, string>();
 let mediaUpdatedAt = "2026-11-20T12:00:00Z";
 let newsUpdatedAt = "2026-11-20T12:00:00Z";
 
+/** The player's own media of local versions (mock of local_media.rs, in memory): name -> view media. */
+const localMedia = new Map<string, { cover: string | null; banner: string | null; screenshots: string[]; description: string | null; tagline: string | null }>();
+function localKey(name: string): string {
+  let h = 0xcbf29ce4;
+  let g = 0x84222325;
+  for (let i = 0; i < name.length; i++) {
+    h = Math.imul(h ^ name.charCodeAt(i), 16777619) >>> 0;
+    g = Math.imul(g ^ name.charCodeAt(i), 2166136261) >>> 0;
+  }
+  return h.toString(16).padStart(8, "0") + g.toString(16).padStart(8, "0");
+}
+
 export const mediaHandlers: Record<string, (args: any) => unknown> = {
+  get_local_media: () => Object.fromEntries(localMedia),
+  save_local_media: ({ name, media, images }: { name: string; media: any; images: { path: string; data: string }[] }) => {
+    const key = localKey(name);
+    const fresh = new Map(images.map((i) => [i.path, i.data]));
+    const resolve = (p: string | null): string | null => {
+      if (!p) return null;
+      const file = p.split("/").pop()!;
+      const real = `local/${key}/${file}`;
+      const data = fresh.get(p);
+      if (data) uploaded.set(real, `data:image/${file.endsWith(".jpg") ? "jpeg" : "webp"};base64,${data}`);
+      else if (!uploaded.has(real)) throw new Error(`LOCAL_MEDIA_SAVE_FAILED: unknown image '${p}'`);
+      return real;
+    };
+    const out = {
+      cover: resolve(media.cover),
+      banner: resolve(media.banner),
+      screenshots: (media.screenshots ?? []).map((s: string) => resolve(s)!),
+      description: media.description?.trim() || null,
+      tagline: media.tagline?.trim() || null,
+    };
+    const empty = !out.cover && !out.banner && !out.screenshots.length && !out.description && !out.tagline;
+    if (empty) localMedia.delete(name);
+    else localMedia.set(name, out);
+    return empty ? null : out;
+  },
   get_news_seen: () => [...seen],
   mark_news_seen: ({ ids }: { ids?: string[] }) => {
     for (const id of ids ?? []) if (!seen.includes(id)) seen.push(id);

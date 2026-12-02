@@ -23,6 +23,7 @@ pub mod get_release;
 pub mod index;
 pub mod index_publisher;
 pub mod index_media;
+pub mod local_media;
 pub mod keybind_manager;
 pub mod main;
 pub mod merge_delta;
