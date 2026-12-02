@@ -237,6 +237,8 @@ declare interface AppConfig {
   bg_etag?: string | null;
   faction_bundle_author?: string | null;
   faction_settings_version?: string | null;
+  /** Scale of the launcher UI (webview zoom), 0.5..1.5; 1 = 100 %. */
+  ui_scale?: number;
 }
 
 

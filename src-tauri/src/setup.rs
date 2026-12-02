@@ -95,6 +95,10 @@ pub fn tauri_setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
   // Capture the saved provider selection and uuid before the config is moved into the Arc.
   let saved_provider_id = config.selected_provider_id.clone();
   let client_uuid = config.client_uuid.clone();
+  // The saved UI scale, before the view shows anything.
+  if config.ui_scale != 1.0 {
+    crate::handlers::configs::apply_ui_scale(app.handle(), config.ui_scale);
+  }
 
   // Emit a non-fatal event so the frontend can warn the user that the config
   // could not be loaded and is running from in-memory defaults.

@@ -92,7 +92,12 @@
         "version": "Version",
         "langHint": "The interface language is switched in the window title bar.",
         "saveTitle": "Saved automatically",
-        "saveText": "the server and folders are written to the launcher config right after you pick them"
+        "saveText": "the server, scale and folders are written to the launcher config right after you pick them",
+        "interface": "Interface",
+        "uiScale": "UI scale",
+        "uiScaleHint": "Size of every element and the text of the launcher: 0.5 to 1.5, normal is 1.0",
+        "uiScaleReset": "Reset",
+        "uiScaleUnit": "×"
       },
       "kb": {
         "subtitle": "Control profiles for user.ltx of the selected version",

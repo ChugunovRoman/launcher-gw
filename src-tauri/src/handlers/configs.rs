@@ -140,6 +140,30 @@ pub async fn delete_run_preset(app: tauri::AppHandle, name: String) -> Result<Ve
   Ok(cfg.run_presets.clone())
 }
 
+/// Applies the UI scale to the main window (the webview zoom scales every element and the text alike).
+pub fn apply_ui_scale(app: &tauri::AppHandle, scale: f64) {
+  if let Some(win) = app.get_webview_window("main") {
+    if let Err(e) = win.set_zoom(scale) {
+      log::warn!("set_zoom({}) failed: {}", scale, e);
+    }
+  }
+}
+
+/// Sets the UI scale of the launcher: clamped to `UI_SCALE_MIN..=UI_SCALE_MAX`, applied at once and saved.
+/// Returns the scale actually set.
+#[tauri::command]
+pub async fn set_ui_scale(app: tauri::AppHandle, scale: f64) -> Result<f64, String> {
+  let scale = crate::configs::AppConfig::clamp_ui_scale(scale);
+  apply_ui_scale(&app, scale);
+  let state = app.try_state::<Arc<Mutex<AppConfig>>>().ok_or("Config not initialized")?;
+  let mut cfg = state.lock().await;
+  if cfg.ui_scale != scale {
+    cfg.ui_scale = scale;
+    cfg.save().map_err(|e| e.to_string())?;
+  }
+  Ok(scale)
+}
+
 /// "Don't remind until the next patch" of the startup check (stage 9 A8):
 /// version -> signature of the snoozed patch set.
 #[tauri::command]

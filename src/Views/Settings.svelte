@@ -9,8 +9,8 @@
   import { updateEachVersion } from "../store/upload";
   import { switchProvider, pingProvider, getBackendProviderSwitch, setBackendProviderSwitch } from "../lib/providers";
 
-  import { Badge } from "../ui";
-  import { SettingsPage, Section, FieldRow, Callout, PathField, CopyField, type SaveStatus } from "../ui/settings";
+  import { Badge, UiButton } from "../ui";
+  import { SettingsPage, Section, FieldRow, Callout, PathField, CopyField, Slider, type SaveStatus } from "../ui/settings";
 
   let uuid = $state("");
   let providerSwitchError = $state("");
@@ -62,6 +62,35 @@
       });
     }
   });
+
+  // UI scale (webview zoom). Applied once the slider rests: zooming mid-drag moves the track under the cursor.
+  const UI_SCALE_DEFAULT = 1;
+  const UI_SCALE_APPLY_DELAY_MS = 400;
+  let uiScale = $state(UI_SCALE_DEFAULT);
+  let uiScaleSeeded = false;
+  let uiScaleTimer: ReturnType<typeof setTimeout> | undefined;
+  $effect(() => {
+    if (!uiScaleSeeded && $configReady && $appConfig) {
+      uiScaleSeeded = true;
+      uiScale = $appConfig.ui_scale ?? UI_SCALE_DEFAULT;
+    }
+  });
+  $effect(() => () => clearTimeout(uiScaleTimer));
+
+  function setUiScale(v: number, now = false) {
+    uiScale = v;
+    clearTimeout(uiScaleTimer);
+    uiScaleTimer = setTimeout(() => void applyUiScale(v), now ? 0 : UI_SCALE_APPLY_DELAY_MS);
+  }
+  async function applyUiScale(v: number) {
+    try {
+      const applied = await invoke<number>("set_ui_scale", { scale: v });
+      updateConfig("ui_scale", applied);
+      markSaved();
+    } catch (e) {
+      console.error("set_ui_scale:", e);
+    }
+  }
 
   $effect(() => {
     getVersion()
@@ -194,6 +223,17 @@
     {/if}
   </Section>
 
+  <Section id="interface" title={$_("ui.service.st.interface")} filterable={false}>
+    <FieldRow label={$_("ui.service.st.uiScale")} hint={$_("ui.service.st.uiScaleHint")}>
+      <div class="scale">
+        <Slider value={uiScale} min={0.5} max={1.5} step={0.05} unit={$_("ui.service.st.uiScaleUnit")} onchange={(v) => setUiScale(v)} />
+        <UiButton size="sm" variant="ghost" disabled={uiScale === UI_SCALE_DEFAULT} onclick={() => setUiScale(UI_SCALE_DEFAULT, true)}>
+          {$_("ui.service.st.uiScaleReset")}
+        </UiButton>
+      </div>
+    </FieldRow>
+  </Section>
+
   <Section id="paths" title={$_("ui.service.st.paths")} filterable={false}>
     <FieldRow label={$_("app.download.defaultInstallPath")} hint={$_("ui.service.st.installHint")} layout="stack">
       <PathField value={$appConfig?.default_installed_path ?? ""} placeholder={$_("app.download.installPath")} onBrowse={selectInstallPath} />
@@ -211,6 +251,11 @@
 </SettingsPage>
 
 <style>
+  .scale {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
   .servers {
     display: flex;
     flex-direction: column;

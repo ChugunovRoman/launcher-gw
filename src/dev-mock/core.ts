@@ -23,6 +23,7 @@ const live = {
   keyProfiles: fx.keyProfiles(),
   factionProfiles: fx.factionProfiles(),
   hidePerfWarning: false,
+  uiScale: 1,
   tokens: { github: "ghp_************************3f9a", gitlab: "" } as Dict<string>,
   // Stage 9 A3-A5 / A8: per-version stats and the startup snooze map (in memory).
   versionStats: fx.versionStats() as Record<string, VersionStats>,
@@ -35,6 +36,7 @@ function currentConfig(): AppConfig {
   cfg.selected_version = live.selectedVersion;
   cfg.selected_provider_id = live.provider;
   cfg.hide_max_perf_preset_warning = live.hidePerfWarning;
+  cfg.ui_scale = live.uiScale;
   cfg.tokens = { ...live.tokens };
   return cfg;
 }
@@ -100,6 +102,12 @@ const handlers: Record<string, Handler> = {
   set_hide_max_perf_preset_warning: ({ value }) => {
     live.hidePerfWarning = !!value;
     return null;
+  },
+  set_ui_scale: ({ scale }) => {
+    // The real backend zooms the webview; in the browser the CSS zoom of the page is the closest stand-in.
+    live.uiScale = Math.round(Math.min(1.5, Math.max(0.5, Number(scale) || 1)) * 100) / 100;
+    (document.documentElement.style as any).zoom = String(live.uiScale);
+    return live.uiScale;
   },
 
   // --- providers / tokens ------------------------------------------------------------------------------------------

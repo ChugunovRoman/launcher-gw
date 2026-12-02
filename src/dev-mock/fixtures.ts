@@ -276,6 +276,7 @@ export function config(): AppConfig {
     installed_versions: installed,
     tokens: { github: "ghp_************************3f9a", gitlab: "" },
     hide_max_perf_preset_warning: false,
+    ui_scale: 1,
     progress_download: {},
     tracked_game: null,
     bg_etag: null,

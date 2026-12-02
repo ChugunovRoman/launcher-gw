@@ -639,6 +639,9 @@ pub struct AppConfig {
   /// The player's own presets of the run params page (stage 9 A13), in the order they were saved.
   #[serde(default, deserialize_with = "de_or_default")]
   pub run_presets: Vec<RunPreset>,
+  /// Scale of the launcher UI (the webview zoom: every element and the text), `UI_SCALE_MIN..=UI_SCALE_MAX`.
+  #[serde(default = "default_ui_scale", deserialize_with = "de_ui_scale")]
+  pub ui_scale: f64,
 
   // SKIPED PROPS
   #[serde(skip)]
@@ -699,8 +702,31 @@ impl Default for AppConfig {
       startup_snooze: HashMap::new(),
       news_seen: Vec::new(),
       run_presets: Vec::new(),
+      ui_scale: default_ui_scale(),
     }
   }
+}
+
+/// Range of `AppConfig::ui_scale`.
+pub const UI_SCALE_MIN: f64 = 0.5;
+pub const UI_SCALE_MAX: f64 = 1.5;
+
+fn default_ui_scale() -> f64 {
+  1.0
+}
+
+/// A stored or requested UI scale brought into range and rounded to 1 %; what is not a finite number is 1.0.
+pub fn clamp_ui_scale(v: f64) -> f64 {
+  if !v.is_finite() {
+    return default_ui_scale();
+  }
+  (v.clamp(UI_SCALE_MIN, UI_SCALE_MAX) * 100.0).round() / 100.0
+}
+
+/// A broken `ui_scale` (not a number, out of range) never fails the whole config.
+fn de_ui_scale<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<f64, D::Error> {
+  let v = Value::deserialize(d)?;
+  Ok(v.as_f64().map(clamp_ui_scale).unwrap_or_else(default_ui_scale))
 }
 
 impl AppConfig {
@@ -1290,6 +1316,17 @@ mod tests {
     assert_eq!(cfg.installed_versions["GW"].origin, VersionOrigin::Catalog);
     assert_eq!(cfg.installed_versions["Mine"].origin, VersionOrigin::Manual);
     assert!(!cfg.migrate_version_origins(), "second run changes nothing");
+  }
+
+  #[test]
+  fn ui_scale_defaults_and_is_clamped() {
+    let cfg: AppConfig = serde_json::from_str(r#"{"lang": "ru"}"#).unwrap();
+    assert_eq!(cfg.ui_scale, 1.0);
+    for (raw, want) in [("1.25", 1.25), ("0.1", UI_SCALE_MIN), ("9", UI_SCALE_MAX), ("\"big\"", 1.0), ("null", 1.0), ("1.234", 1.23)] {
+      let cfg: AppConfig = serde_json::from_str(&format!(r#"{{"lang": "ru", "ui_scale": {}}}"#, raw)).unwrap();
+      assert_eq!(cfg.ui_scale, want, "{}", raw);
+    }
+    assert_eq!(clamp_ui_scale(f64::NAN), 1.0);
   }
 
   #[test]

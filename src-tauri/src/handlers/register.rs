@@ -57,6 +57,7 @@ pub fn register_handlers(app: Builder<Wry>) -> Builder<Wry> {
     handlers::release::get_version_stats,
     handlers::configs::get_startup_snooze,
     handlers::configs::set_startup_snooze,
+    handlers::configs::set_ui_scale,
     handlers::addons::addons_list_installed,
     handlers::service::get_launcher_bg,
     handlers::service::set_token_for_provider,
