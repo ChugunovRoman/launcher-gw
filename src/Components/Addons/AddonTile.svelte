@@ -1,14 +1,14 @@
 <script lang="ts">
-  // A tile of the catalog (concept AD-B2): the cover (the first screenshot of the card — from the list (`cover`) or
-  // the card once read — else the icon on a built-in art), the badges of the state, name, summary, authors, ★ / ⬇; the
-  // actions on hover / focus. A click anywhere else opens the addon page.
+  // A tile of the catalog, as on the site (gw-site AddonCard): a square art over the whole top — the icon of the card
+  // (256×256), else its first screenshot, else a built-in art; the badges of the state, name, tags, authors, ★ / ⬇
+  // (no summary: it is on the addon page); the actions on hover / focus. A click anywhere else opens the addon page.
   import { _ } from "svelte-i18n";
   import { Download, Star } from "lucide-svelte";
   import { Badge, Cover, UiButton } from "../../ui";
   import AddonImage from "./AddonImage.svelte";
   import CompatTag from "./CompatTag.svelte";
   import { addonCovers, coverKey, tileCover } from "../../lib/addonPage";
-  import { cardCompat, type AvailableView } from "../../lib/addons";
+  import { cardCompat, cardGames, isBlockedCompat, type AvailableView } from "../../lib/addons";
   import { addonsUi, type AddonsCtl } from "./addonsCtl.svelte";
 
   let { ctl, a, onOpen }: { ctl: AddonsCtl; a: AvailableView; onOpen: () => void } = $props();
@@ -18,8 +18,13 @@
   let otherSource = $derived(!!mine && mine.source === "index" && !a.installedHere);
   let position = $derived(mine ? ctl.installed.indexOf(mine) + 1 : 0);
   let beta = $derived(!!a.recommended && !!a.versions.find((v) => v.v === a.recommended)?.pre);
-  let cover = $derived(tileCover($addonCovers[coverKey(a.source, a.id)], a.cover, a.rev, a.source));
+  let cover = $derived(
+    a.icon ? { path: a.icon, rev: a.rev, source: a.source } : tileCover($addonCovers[coverKey(a.source, a.id)], a.cover, a.rev, a.source),
+  );
   let why = $derived(ctl.lockReason || undefined);
+  let compat = $derived(cardCompat(a));
+  // `[addon] game`: made for another release or none named — the install stays off, the reason in its hint
+  let blocked = $derived(!a.recommended && isBlockedCompat(compat));
 
   function key(e: KeyboardEvent) {
     if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
@@ -52,9 +57,6 @@
       <Cover kind="shot" seed={a.id} class="art" />
     {/if}
     <div class="shade"></div>
-    <div class="icon">
-      <AddonImage id={a.id} rev={a.rev} path={a.icon} placeholder={a.name} versionName={ctl.versionName} source={a.source} style="width: 40px; height: 40px;" />
-    </div>
     <div class="badges">
       {#if mine && otherSource}
         <Badge title={$_("app.addons.sources.installedFrom", { values: { version: mine.version ?? "?", source: ctl.sourceNames.get(mine.catalog ?? "") ?? mine.catalog ?? "?" } })}>
@@ -86,6 +88,8 @@
         <UiButton size="sm" title={why} disabled={ctl.locked} onclick={() => ctl.openInstall({ kind: "install", ids: [a.id], source: a.source, switchSource: true })}>
           {$_("app.addons.sources.switch")}
         </UiButton>
+      {:else if !mine && blocked}
+        <UiButton size="sm" variant="primary" disabled title={$_(`app.addons.compatHint.${compat}`)}>{$_("app.addons.install")}</UiButton>
       {:else if mine?.update && mine.source === "index"}
         <UiButton size="sm" variant="primary" title={why} disabled={ctl.locked} onclick={() => ctl.openInstall({ kind: "update", ids: [a.id] })}>
           {$_("app.addons.update")}
@@ -97,11 +101,10 @@
   <div class="body">
     <div class="name">{a.name}</div>
     <div class="tags">
-      <CompatTag compat={cardCompat(a)} />
+      <CompatTag {compat} games={cardGames(a)} />
       {#if beta}<Badge tone="amber">{$_("app.addons.beta")}</Badge>{/if}
       <span class="type" title={a.tags.join(", ")}>{$_(`app.addons.types.${a.typeName}`, { default: a.typeName })}{#if a.tags.length > 0}&nbsp;· {a.tags.join(", ")}{/if}</span>
     </div>
-    <p class="summary">{a.summary}</p>
     <div class="meta">
       <span class="authors" title={a.authors.join(", ")}>{a.authors.join(", ")}</span>
       <span class="stat"><Star size={11} />{num(a.stars)}</span>
@@ -127,7 +130,7 @@
   }
   .cover {
     position: relative;
-    aspect-ratio: 2.3 / 1;
+    aspect-ratio: 1 / 1;
     overflow: hidden;
     margin: 1px 1px 0;
   }
@@ -140,13 +143,7 @@
   .shade {
     position: absolute;
     inset: 0;
-    background: linear-gradient(180deg, rgba(0, 0, 0, 0.45), rgba(0, 0, 0, 0) 40%, rgba(0, 0, 0, 0.55));
-  }
-  .icon {
-    position: absolute;
-    left: 10px;
-    bottom: 8px;
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.6);
+    background: linear-gradient(180deg, rgba(0, 0, 0, 0.4), rgba(0, 0, 0, 0) 30%, rgba(0, 0, 0, 0) 75%, rgba(0, 0, 0, 0.45));
   }
   .badges {
     position: absolute;
@@ -222,18 +219,6 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-  }
-  .summary {
-    margin: 0;
-    font-size: var(--fs-sm);
-    line-height: 1.35;
-    color: var(--c-text-2);
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
-    min-height: 2.7em;
   }
   .meta {
     display: flex;
