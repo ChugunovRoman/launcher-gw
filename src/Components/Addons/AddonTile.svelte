@@ -78,8 +78,9 @@
     {#if a.recommended}
       <span class="ver">v{a.recommended}</span>
     {/if}
+    <!-- A click on the shade opens the addon (the tile); one on a button (even a disabled one) only does its action -->
     <!-- svelte-ignore a11y_click_events_have_key_events -->
-    <div class="hover" onclick={(e) => e.stopPropagation()}>
+    <div class="hover" onclick={(e) => (e.target as Element | null)?.closest("button") && e.stopPropagation()}>
       {#if !mine && a.recommended}
         <UiButton size="sm" variant="primary" title={why} disabled={ctl.locked} onclick={() => ctl.openInstall({ kind: "install", ids: [a.id], source: a.source })}>
           {$_("app.addons.install")}
