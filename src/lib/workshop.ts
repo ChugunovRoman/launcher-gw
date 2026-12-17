@@ -72,6 +72,7 @@ export type CreateRequest = {
   maintainer: string | null;
   license: string;
   root: string;
+  game: string;
   game_version: string | null;
 };
 
@@ -108,6 +109,8 @@ export type Manifest = {
   version: string;
   type: string;
   api_min: string | null;
+  /** `[addon] game`: the releases of the game the addon is made for (`0.5*-Beta, Global-War-Dev >= patch`); null — not set. */
+  game: string | null;
   depends: string[];
   load_after: string[];
   conflicts: string[];
@@ -150,6 +153,7 @@ export type ReleaseStatus = { version: string; status: ReleaseState; reason: str
 // Commands (impl.md §3)
 
 export const workshopEnvCheck = () => invoke<EnvCheck>("workshop_env_check");
+export const workshopGameReleases = () => invoke<string[]>("workshop_game_releases");
 export const workshopSetGitIdentity = (name: string, email: string) => invoke<EnvCheck>("workshop_set_git_identity", { name, email });
 export const workshopSetRoot = (path: string) => invoke<EnvCheck>("workshop_set_root", { path });
 export const workshopList = () => invoke<WorkshopAddon[]>("workshop_list");
@@ -350,6 +354,8 @@ export const SCRIPT_TYPES = ["script", "library"];
 export const LICENSES = ["CC-BY-NC-4.0", "CC-BY-4.0", "MIT"] as const;
 export const CAPABILITIES = ["fs_write", "ffi", "os_exec"] as const;
 export const ID_MAX = 64;
+export const SCRIPT_ID_MAX = ID_MAX - "_main".length;
+export const DEFAULT_GAME = "Global-War-Dev";
 export const NAME_MAX = 80;
 export const SUMMARY_MAX = 200;
 export const TAGS_MAX = 10;
@@ -365,14 +371,15 @@ const TRANSLIT: Record<string, string> = {
 };
 
 /** `Оружейный пак Вектор` -> `oruzheyny_pak_vektor` (a-z 0-9 _, up to 64). */
-export function idFromName(name: string): string {
-  return Array.from(name.toLowerCase(), (ch) => TRANSLIT[ch] ?? ch)
+export function idFromName(name: string, type?: string): string {
+  const id = Array.from(name.toLowerCase(), (ch) => TRANSLIT[ch] ?? ch)
     .join("")
     .normalize("NFKD")
     .replace(/[^a-z0-9]+/g, "_")
-    .replace(/^_+|_+$/g, "")
-    .slice(0, ID_MAX)
-    .replace(/_+$/g, "");
+    .replace(/^_+|_+$/g, "");
+  const script = type === "script";
+  const prefix = script && /^\d/.test(id) ? "mod_" : "";
+  return (prefix + id).slice(0, script ? SCRIPT_ID_MAX : ID_MAX).replace(/_+$/g, "");
 }
 
 /** SemVer bump of MAJOR.MINOR.PATCH (a pre-release suffix is dropped). */
@@ -387,6 +394,21 @@ export function bumpVersion(v: string, part: "patch" | "minor" | "major"): strin
 }
 
 export const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+
+/**
+ * `[addon] game` by the grammar of the validator and the launcher (`addon_catalog::parse_games`, gwcat `parse_games`):
+ * `mask [>= patch_tag]` through commas, a mask of `A-Z a-z 0-9 . _ ( ) + - *`, a patch tag without `*`; at most 32
+ * items of up to 100 characters. An empty value is valid (not set). The blanks are those of the launcher's
+ * `trim_blank` (space, TAB, CR, LF) — `\s` / `trim()` would let a no-break space through, the backend refuses it.
+ */
+export function gamesValid(value: string | null | undefined): boolean {
+  const trimBlank = (s: string) => s.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, "");
+  const text = trimBlank(value ?? "");
+  if (!text) return true;
+  const items = text.split(",");
+  const item = /^[ \t\r\n]*[A-Za-z0-9._()+*-]+[ \t\r\n]*(>=[ \t\r\n]*[A-Za-z0-9._()+-]+[ \t\r\n]*)?$/;
+  return items.length <= 32 && items.every((s) => trimBlank(s).length <= 100 && item.test(s));
+}
 
 /** A line of `GitState.dirty`: `XY path` (porcelain) or a bare path. */
 export function parseDirty(line: string): { code: "M" | "A" | "D" | "R"; path: string } {

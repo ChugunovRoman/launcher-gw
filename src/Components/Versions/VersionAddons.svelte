@@ -9,7 +9,7 @@
   import { UiButton, Badge, Alert, EmptyState } from "../../ui";
   import AddonImage from "../Addons/AddonImage.svelte";
   import { navigate, openSection } from "../../store/menu";
-  import { isBadCompat, addonsError, listInstalledAddons, type InstalledLight, type InstalledView } from "../../lib/addons";
+  import { isBadCompat, isBlockedCompat, addonsError, listInstalledAddons, type InstalledLight, type InstalledView } from "../../lib/addons";
   import { versionAddons, loadVersionAddons, installedAddonSource } from "../../lib/versionActions";
 
   let { versionName, autoload = false }: { versionName: string; autoload?: boolean } = $props();
@@ -138,6 +138,10 @@
                 <Badge>{$_("ui.versions.addons.disabled")}</Badge>
               {/if}
               {#if a?.update}<Badge tone="amber">{$_("ui.versions.addons.update")}</Badge>{/if}
+              <!-- `[addon] game`: not for this release — a mark, not a problem (the game still loads it) -->
+              {#if a && isBlockedCompat(a.compat)}
+                <Badge tone="amber" title={$_(`app.addons.compatHint.${a.compat}`)}>{$_(`app.addons.compat.${a.compat}`)}</Badge>
+              {/if}
             </div>
             {#if p}
               <span class="prob ui-danger"><AlertTriangle size={11} /> {p}</span>

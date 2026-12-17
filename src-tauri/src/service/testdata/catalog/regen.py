@@ -14,6 +14,7 @@ The addons of the local organization:
                v2.0.0 (api 0.2.0: another major before 1.0)
     big_pack   content, no api_min (compatibility unknown), two parts (.part1.zip, .part2.zip)
     rival      script, api 0.1.0, conflicts = my_addon
+Every manifest has `game = Global-War-Dev` (`games` of index.json; the tests' install is that release).
 No delta (gw_merge is not needed): the tests give files/<id>/<ver>.merge.json themselves.
 """
 
@@ -44,7 +45,7 @@ def quiet(_msg):
 
 def manifest(addon_id, version, addon_type, api="0.1.0", extra=""):
     api_line = "api_min = %s\n" % api if api else ""
-    return ("[addon]\nid = %s\nversion = %s\ntype = %s\n%s%s\n[lua]\nentry = %s_main\n"
+    return ("[addon]\nid = %s\nversion = %s\ntype = %s\ngame = Global-War-Dev\n%s%s\n[lua]\nentry = %s_main\n"
             % (addon_id, version, addon_type, api_line, extra, addon_id))
 
 

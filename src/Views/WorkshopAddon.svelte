@@ -59,7 +59,12 @@
   let check = $state<FolderCheck | null>(null);
   let checkedAt = $state<string | null>(null);
   let checkBusy = $state(false);
+  let checkId = 0;
+  let manifestReadId = 0;
   let manifest = $state<Manifest | null>(null);
+  let publisher = $state<PublishTab | null>(null);
+  let repoRevision = $state(0);
+  let pulling = $state(false);
   let notice = $state("");
   let cardDirty = $state(false);
   let manifestDirty = $state(false);
@@ -113,30 +118,64 @@
     }
     const a = addon;
     if (!a || !a.exists) return;
-    workshopReadManifest(a.path)
-      .then((m) => (manifest = m))
-      .catch(() => null);
+    void readManifest(a.path);
     void loadRemote(a).catch(() => null);
     void runCheck();
   });
 
   function pick(id: string) {
     const t = id as Tab;
+    if (pulling && (t === "card" || t === "manifest" || t === "publish")) return;
     tab = t;
     if (!visited.has(t)) visited = new Set([...visited, t]);
   }
 
+  async function readManifest(folder: string) {
+    const id = ++manifestReadId;
+    const result = await workshopReadManifest(folder).catch(() => null);
+    if (id === manifestReadId) manifest = result;
+  }
+
+  function saved(m?: Manifest) {
+    if (m) {
+      manifestReadId++;
+      manifest = m;
+    }
+    publisher?.filesChanged(!!m);
+    repoRevision++;
+    void refreshWorkshop().catch(() => null);
+    void runCheck();
+  }
+
+  function pulled() {
+    // Pull is allowed only with clean editors. Reload both from disk when next opened.
+    visited = new Set([...visited].filter((t) => t !== "card" && t !== "manifest"));
+    manifest = null;
+    publisher?.filesChanged(true);
+    void readManifest(path);
+    void runCheck();
+  }
+
+  function checked(result: FolderCheck) {
+    checkId++;
+    check = result;
+    checkedAt = new Date().toISOString();
+    checkBusy = false;
+  }
+
   async function runCheck() {
     const a = addon;
-    if (!a || checkBusy) return;
+    if (!a) return;
+    const id = ++checkId;
+    check = null;
     checkBusy = true;
     try {
-      check = await authorCheck(a.path, "", a.repo ?? "");
-      checkedAt = new Date().toISOString();
+      const result = await authorCheck(a.path, "", a.repo ?? "");
+      if (id === checkId) checked(result);
     } catch (e) {
-      error = errorText($_, e);
+      if (id === checkId) error = errorText($_, e);
     } finally {
-      checkBusy = false;
+      if (id === checkId) checkBusy = false;
     }
   }
 
@@ -263,7 +302,7 @@
         </div>
       {/if}
       {#if visited.has("card")}
-        <div hidden={tab !== "card"} class="tabp"><CardTab {addon} active={tab === "card"} bind:dirty={cardDirty} onsaved={() => void refreshWorkshop().catch(() => null)} /></div>
+        <div hidden={tab !== "card"} class="tabp"><CardTab {addon} active={tab === "card"} bind:dirty={cardDirty} onsaved={() => saved()} /></div>
       {/if}
       {#if visited.has("manifest")}
         <div hidden={tab !== "manifest"} class="tabp">
@@ -272,30 +311,29 @@
             external={manifest}
             active={tab === "manifest"}
             bind:dirty={manifestDirty}
-            onsaved={(m) => {
-              manifest = m;
-              void refreshWorkshop().catch(() => null);
-            }} />
+            onsaved={saved} />
         </div>
       {/if}
       {#if visited.has("check")}
         <div hidden={tab !== "check"} class="tabp"><CheckTab {check} {checkedAt} busy={checkBusy} path={addon.path} onrecheck={runCheck} ontab={pick} /></div>
       {/if}
       {#if visited.has("repo")}
-        <div hidden={tab !== "repo"} class="tabp"><RepoTab {addon} active={tab === "repo"} editsDirty={cardDirty || manifestDirty} /></div>
+        <div hidden={tab !== "repo"} class="tabp">
+          <RepoTab {addon} active={tab === "repo"} editsDirty={cardDirty || manifestDirty} {repoRevision} bind:pulling onpulled={pulled} />
+        </div>
       {/if}
       {#if visited.has("publish")}
         <div hidden={tab !== "publish"} class="tabp">
           <PublishTab
+            bind:this={publisher}
             {addon}
+            {manifest}
             {check}
             {checkBusy}
+            onchecked={checked}
             onrecheck={runCheck}
             ontab={pick}
-            onmanifest={(m) => {
-              manifest = m;
-              void refreshWorkshop().catch(() => null);
-            }} />
+            onmanifest={saved} />
         </div>
       {/if}
     {/if}

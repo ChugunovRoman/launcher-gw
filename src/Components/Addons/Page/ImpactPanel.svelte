@@ -5,7 +5,7 @@
   import { _ } from "svelte-i18n";
   import { Check, AlertTriangle, CircleDot, XCircle } from "lucide-svelte";
   import { Panel, UiButton } from "../../../ui";
-  import { cmpVersions, isBadCompat, sizeText, type AddonDetails, type InstalledView } from "../../../lib/addons";
+  import { cmpVersions, isBadCompat, isBlockedCompat, sizeText, type AddonDetails, type InstalledView } from "../../../lib/addons";
   import { installable, versionImpact, type ImpactTone } from "../../../lib/addonPage";
   import type { AddonsCtl } from "../addonsCtl.svelte";
 
@@ -45,7 +45,8 @@
     const id = details.id;
     if (installed && installed.version === v.v) return { label: $_("ui.addons.page.isInstalled"), primary: false };
     if (!installable(v)) {
-      const reason = isBadCompat(v.compat) ? $_(`app.addons.compatHint.${v.compat}`) : $_("ui.addons.page.impact.withdrawn");
+      const reason =
+        isBadCompat(v.compat) || isBlockedCompat(v.compat) ? $_(`app.addons.compatHint.${v.compat}`) : $_("ui.addons.page.impact.withdrawn");
       return { label: $_("ui.addons.page.installVersion", { values: { version: v.v } }), reason, primary: false };
     }
     if (installed && fromCatalog) {
@@ -85,7 +86,7 @@
     if (x.breaksSaves) tags.push($_("app.addons.breaksSaves"));
     if (x.yanked) tags.push($_("app.addons.yanked"));
     if (x.revoked) tags.push($_("app.addons.status.revoked"));
-    if (isBadCompat(x.compat)) tags.push($_(`app.addons.compat.${x.compat}`));
+    if (isBadCompat(x.compat) || isBlockedCompat(x.compat)) tags.push($_(`app.addons.compat.${x.compat}`));
     return [x.v, x.date, ...tags].filter(Boolean).join(" · ");
   }
 </script>

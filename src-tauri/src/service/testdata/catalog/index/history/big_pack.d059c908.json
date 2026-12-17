@@ -5,8 +5,8 @@
       {
         "kind": "content",
         "name": "big_pack-1.0.0.part1.zip",
-        "sha256": "8d0fcadc94b8555ff59bc78818f1ac99299d072728cf6a28c0b6b2a977d34763",
-        "size": 593
+        "sha256": "6040b3fcf3d8f56635296c2a7b6fab9578ca24a5c7872b85778b0b3c74d5b80e",
+        "size": 613
       },
       {
         "kind": "content",
@@ -27,6 +27,7 @@
     "date": "2026-10-06",
     "depends": "",
     "game": "",
+    "games": "Global-War-Dev",
     "load_after": "",
     "merge_files": 0,
     "notes": "Changes of v1.0.0",
@@ -34,7 +35,7 @@
     "plugin_api": "",
     "pre": false,
     "save_compat": 0,
-    "size": 12126,
+    "size": 12148,
     "tag": "v1.0.0",
     "v": "1.0.0",
     "yanked": false

@@ -70,6 +70,7 @@ pub const ERR_LOCAL_EXISTS: &str = "ADDONS_ERR_LOCAL_EXISTS";
 /// A folder of development is linked under an id another folder has already (linked from elsewhere, or a folder of
 /// the player in `addons\` without the launcher's marker): not the launcher's install, never replaced (G7).
 pub const ERR_ID_TAKEN: &str = "ADDONS_ERR_ID_TAKEN";
+pub const ERR_LINK_CHANGED: &str = "ADDONS_ERR_LINK_CHANGED";
 /// The id is reserved (`core` and the service repos of a catalog, [`cat::SERVICE_IDS`]): never installed (E5).
 pub const ERR_RESERVED_ID: &str = "ADDONS_ERR_RESERVED_ID";
 pub const ERR_FIRST_PARTY: &str = "ADDONS_ERR_FIRST_PARTY";
@@ -669,6 +670,10 @@ pub struct AddonsContext {
   pub layout: Option<GameLayout>,
   /// The Addons API of the install (K1); `None` — unknown, no filter (§6).
   pub engine_api: Option<ApiVersion>,
+  /// The release of the game of the install and its patches (`[addon] game`, plans/addon_game_compat/plan.md §4.2):
+  /// [`game_release_of`] its entry of the index of releases; `None` — no entry (a local engine, a folder of a
+  /// developer): a version with `games` is installed with a grey mark.
+  pub game_release: Option<cat::GameRelease>,
   /// `first_party_addons` of the installed release and its patches (E6); `None` or empty — not known: no addon is
   /// `first_party` (the prefix `gw_` is no proof).
   pub first_party: Option<Vec<String>>,
@@ -1724,6 +1729,7 @@ impl<'a> Planner<'a> {
     }
 
     let engine = self.ctx.engine_api;
+    let game = self.ctx.game_release.as_ref();
     let entry: CatalogVersion = match explicit {
       Some(v) => {
         let found = addon.latest.iter().find(|e| e.v == v).or_else(|| self.versions_of(&source, id).and_then(|h| h.iter().find(|e| e.v == v)));
@@ -1736,7 +1742,7 @@ impl<'a> Planner<'a> {
         if found.yanked {
           return Err(AddonError::new(ERR_YANKED, format!("{} {}", id, v)).into());
         }
-        let compat = cat::version_compat(found, engine);
+        let compat = cat::version_compat(found, engine, game);
         if !compat.installable() {
           return Err(AddonError::new(ERR_INCOMPATIBLE, format!("{} {}: {:?}", id, v, compat)).into());
         }
@@ -1745,19 +1751,20 @@ impl<'a> Planner<'a> {
       None => {
         let beta = self.ctx.allow_beta;
         let index = &catalog.index;
-        let from_latest = pick_version(index, &addon.latest, engine, beta, wanted);
+        let from_latest = pick_version(index, &addon.latest, engine, game, beta, wanted);
         // A newer version of `latest` passed over may hide a fitting older one of its major in the history
-        let hidden = latest_hides(index, addon, from_latest, engine, beta, wanted);
+        let hidden = latest_hides(index, addon, from_latest, engine, game, beta, wanted);
         match from_latest.filter(|_| !hidden) {
           Some(v) => v.clone(),
           None => match self.versions_of(&source, id) {
             None => return Err(PlanFail::NeedHistory(source.clone(), id.to_string())),
-            Some(history) => match pick_version(index, history.iter().chain(addon.latest.iter()), engine, beta, wanted) {
+            Some(history) => match pick_version(index, history.iter().chain(addon.latest.iter()), engine, game, beta, wanted) {
               Some(v) => v.clone(),
               None => {
                 let why = wanted.map(|d| d.text.clone()).unwrap_or_else(|| id.to_string());
                 let api = engine.map(|e| e.to_string()).unwrap_or_else(|| "?".into());
-                return Err(AddonError::new(ERR_NO_COMPATIBLE_VERSION, format!("{} (Addons API {})", why, api)).into());
+                let release = game.map(|g| g.tag.as_str()).unwrap_or("?");
+                return Err(AddonError::new(ERR_NO_COMPATIBLE_VERSION, format!("{} (Addons API {}, game {})", why, api, release)).into());
               }
             },
           },
@@ -1820,11 +1827,15 @@ impl<'a> Planner<'a> {
         std::cmp::Ordering::Equal => StepAction::Reinstall,
       },
     };
-    let compat = cat::version_compat(&entry, engine);
-    match compat {
+    let compat = cat::version_compat(&entry, engine, game);
+    // The grey marks of the API and of the release apart: one result may hide the other
+    match cat::version_api_compat(&entry, engine) {
       Compat::Unknown => self.warnings.push(AddonWarning::new("compatUnknown", id, entry.v.clone())),
       Compat::EngineUnknown => self.warnings.push(AddonWarning::new("engineApiUnknown", id, entry.v.clone())),
       _ => {}
+    }
+    if cat::games_compat(&entry.games, game) == Some(Compat::GameUnknown) {
+      self.warnings.push(AddonWarning::new("gameUnknown", id, entry.games.clone()));
     }
     if entry.breaks_saves {
       self.warnings.push(AddonWarning::new("breaksSaves", id, entry.v.clone()));
@@ -1870,11 +1881,12 @@ fn pick_version<'a>(
   index: &CatalogIndex,
   versions: impl IntoIterator<Item = &'a CatalogVersion>,
   engine: Option<ApiVersion>,
+  game: Option<&cat::GameRelease>,
   allow_beta: bool,
   wanted: Option<&Dependency>,
 ) -> Option<&'a CatalogVersion> {
   let not_revoked = versions.into_iter().filter(|v| !v.assets.iter().any(|a| index.is_revoked_sha(&a.sha256)));
-  cat::select_version(not_revoked, engine, allow_beta, wanted)
+  cat::select_version(not_revoked, engine, game, allow_beta, wanted)
 }
 
 /// [`cat::latest_may_hide`], and a newer version of `latest` whose archive is revoked: an older one of the history
@@ -1884,6 +1896,7 @@ fn latest_hides(
   addon: &cat::CatalogAddon,
   chosen: Option<&CatalogVersion>,
   engine: Option<ApiVersion>,
+  game: Option<&cat::GameRelease>,
   allow_beta: bool,
   wanted: Option<&Dependency>,
 ) -> bool {
@@ -1893,7 +1906,7 @@ fn latest_hides(
       && chosen.is_none_or(|c| cat::cmp_versions(&v.v, &c.v) == std::cmp::Ordering::Greater)
       && v.assets.iter().any(|a| index.is_revoked_sha(&a.sha256))
   });
-  revoked_newer || cat::latest_may_hide(&addon.latest, chosen, engine, allow_beta, wanted)
+  revoked_newer || cat::latest_may_hide(&addon.latest, chosen, engine, game, allow_beta, wanted)
 }
 
 /// The version an install of `addon` would take now (the planner's choice without dependents' conditions): nothing
@@ -1904,24 +1917,26 @@ pub fn recommended_version<'a>(
   addon: &'a cat::CatalogAddon,
   history: Option<&'a [CatalogVersion]>,
   engine: Option<ApiVersion>,
+  game: Option<&cat::GameRelease>,
   allow_beta: bool,
 ) -> Option<&'a CatalogVersion> {
   if addon.status != "listed" {
     return None;
   }
-  let from_latest = pick_version(index, &addon.latest, engine, allow_beta, None);
-  if !latest_hides(index, addon, from_latest, engine, allow_beta, None) {
+  let from_latest = pick_version(index, &addon.latest, engine, game, allow_beta, None);
+  if !latest_hides(index, addon, from_latest, engine, game, allow_beta, None) {
     return from_latest;
   }
   match history {
-    Some(history) => pick_version(index, history.iter().chain(addon.latest.iter()), engine, allow_beta, None),
+    Some(history) => pick_version(index, history.iter().chain(addon.latest.iter()), engine, game, allow_beta, None),
     None => from_latest,
   }
 }
 
 /// [`recommended_version`] of `addon` depends on its `history`.
-pub fn needs_history(index: &CatalogIndex, addon: &cat::CatalogAddon, engine: Option<ApiVersion>, allow_beta: bool) -> bool {
-  addon.status == "listed" && latest_hides(index, addon, pick_version(index, &addon.latest, engine, allow_beta, None), engine, allow_beta, None)
+pub fn needs_history(index: &CatalogIndex, addon: &cat::CatalogAddon, engine: Option<ApiVersion>, game: Option<&cat::GameRelease>, allow_beta: bool) -> bool {
+  addon.status == "listed"
+    && latest_hides(index, addon, pick_version(index, &addon.latest, engine, game, allow_beta, None), engine, game, allow_beta, None)
 }
 
 /// The steps in order (dependencies first). Fetches the `history` of an addon only when `latest` does not have the
@@ -2681,6 +2696,50 @@ pub struct RemoveOptions {
   pub remove_settings: bool,
 }
 
+/// Read the exact list we will edit under the caller's list lock. The workshop may have a stale tile:
+/// neither the same id in another folder nor the same folder listed under another id is its link.
+pub(crate) fn checked_link(ctx: &AddonsContext, id: &str, dir: &Path) -> AResult<(Vec<u8>, Installation)> {
+  ensure_first_party_known(ctx)?;
+  let changed = || AddonError::new(ERR_LINK_CHANGED, id);
+  let text = read_list_text(ctx)?.ok_or_else(changed)?;
+  let installed = scan_text(ctx, &text);
+  let addon = installed.find(id).ok_or_else(changed)?;
+  if addon.explicit_path.is_none() || addon.in_addons_dir || !same_path(&addon.dir, dir)
+    || installed.list.find(id).is_some_and(|e| e.path_not_utf8)
+    || addon.manifest.as_ref().is_some_and(|m| m.id != id)
+  {
+    return Err(changed());
+  }
+  Ok((text, installed))
+}
+
+/// Workshop disconnect can only edit the list. Never enter the removal path for files or settings.
+pub fn unlink_addon(ctx: &AddonsContext, id: &str, dir: &Path, disable_dependents: bool) -> AResult<Vec<AddonWarning>> {
+  let _list = addons_ltx::lock_list();
+  let (text, installed) = checked_link(ctx, id, dir)?;
+  let addon = installed.find(id).expect("checked link");
+  if addon.manifest.is_none() {
+    return Err(AddonError::new(ERR_LINK_CHANGED, id));
+  }
+  let dependents = installed.enabled_dependents(id);
+  if !dependents.is_empty() && !disable_dependents {
+    return Err(AddonError::new(ERR_HAS_DEPENDENTS, dependents.join(", ")));
+  }
+  let mut warnings: Vec<AddonWarning> = saves_warning(addon).into_iter().collect();
+  let out = without_addon(&text, id, &dependents, &mut warnings);
+  write_list_text(ctx, Some(&text), &out)?;
+  Ok(warnings)
+}
+
+fn without_addon(text: &[u8], id: &str, dependents: &[String], warnings: &mut Vec<AddonWarning>) -> Vec<u8> {
+  let mut out = text.to_vec();
+  for d in dependents {
+    out = upsert(Some(&out), d, &[(KEY_ENABLED, "false".to_string())]);
+    warnings.push(AddonWarning::new("dependentDisabled", d, id));
+  }
+  addons_ltx::remove_entry(&out, id).unwrap_or(out)
+}
+
 /// Removes an addon (§8.4): the folder through `.trash` (a folder of development outside `addons\` stays, only its
 /// section goes), the section of the list, optionally its settings. Official addons are not removed (R13).
 pub fn remove_addon(ctx: &AddonsContext, id: &str, opts: &RemoveOptions, revoked: &[String]) -> AResult<Vec<AddonWarning>> {
@@ -2719,16 +2778,7 @@ pub fn remove_addon(ctx: &AddonsContext, id: &str, opts: &RemoveOptions, revoked
   }
 
   if let Some(text) = old.as_deref().filter(|t| addons_ltx::read_list(t).is_list) {
-    let mut out = text.to_vec();
-    if opts.disable_dependents {
-      for d in &dependents {
-        out = upsert(Some(&out), d, &[(KEY_ENABLED, "false".to_string())]);
-        warnings.push(AddonWarning::new("dependentDisabled", d, id));
-      }
-    }
-    if let Some(next) = addons_ltx::remove_entry(&out, id) {
-      out = next;
-    }
+    let out = without_addon(text, id, &dependents, &mut warnings);
     if let Err(e) = write_list_text(ctx, old.as_deref(), &out) {
       if let Some(place) = &trash {
         let _ = std::fs::rename(place, &addon.dir);
@@ -3045,6 +3095,51 @@ pub fn installed_first_party_plugins(
   first_party_plugin_hashes(sources)
 }
 
+/// Resolve `[addon] game` patch requirements once per installation (plans/addon_game_compat/plan.md §3).
+/// Only following `base_patch` backwards preserves separate roots and sibling branches.
+pub fn game_release_of(entry: &crate::service::index::ReleaseIndexEntry, installed: &[String]) -> cat::GameRelease {
+  let mut bases = HashMap::new();
+  for patch in &entry.patches {
+    // A self-reference (as published for 0.5.5-patch3) is a root.
+    let tag = patch.tag.to_ascii_lowercase();
+    let base = patch
+      .base_patch
+      .as_deref()
+      .map(str::trim)
+      .filter(|b| !b.is_empty() && !b.eq_ignore_ascii_case(&tag));
+    bases.insert(tag, base.map(str::to_ascii_lowercase));
+  }
+
+  let mut covered_patches = HashSet::new();
+  let mut cyclic = HashSet::new();
+  for marker in installed {
+    let tag = marker.to_ascii_lowercase();
+    if !bases.contains_key(&tag) {
+      continue;
+    }
+    let mut path = HashSet::new();
+    let mut current = &tag;
+    while let Some(base) = bases.get(current) {
+      // A cycle gives no reliable ordering. Keep only the actual markers on such paths.
+      if cyclic.contains(current) || !path.insert(current.clone()) {
+        cyclic.extend(path.drain());
+        break;
+      }
+      if covered_patches.contains(current) {
+        break;
+      }
+      let Some(next) = base else { break };
+      current = next;
+    }
+    covered_patches.extend(path);
+    covered_patches.insert(tag);
+  }
+  cat::GameRelease {
+    tag: entry.tag.clone(),
+    covered_patches,
+  }
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // The overview for the frontend
 
@@ -3057,6 +3152,8 @@ pub struct VersionView {
   pub api: String,
   pub plugin_api: String,
   pub compat: Compat,
+  /// `[addon] game` of the version (the releases of the game it is made for), `""` — not set.
+  pub games: String,
   pub breaks_saves: bool,
   pub size: u64,
   pub download_size: u64,
@@ -3071,14 +3168,15 @@ pub struct VersionView {
 }
 
 impl VersionView {
-  fn of(index: &CatalogIndex, v: &CatalogVersion, engine: Option<ApiVersion>) -> Self {
+  fn of(index: &CatalogIndex, v: &CatalogVersion, engine: Option<ApiVersion>, game: Option<&cat::GameRelease>) -> Self {
     Self {
       v: v.v.clone(),
       date: v.date.clone(),
       pre: v.pre,
       api: v.api.clone(),
       plugin_api: v.plugin_api.clone(),
-      compat: cat::version_compat(v, engine),
+      compat: cat::version_compat(v, engine, game),
+      games: v.games.clone(),
       breaks_saves: v.breaks_saves,
       size: v.size,
       download_size: v.assets.iter().map(|a| a.size).sum(),
@@ -3155,6 +3253,8 @@ pub struct InstalledView {
   pub catalog: Option<String>,
   pub pinned: bool,
   pub compat: Compat,
+  /// `[addon] game` of its addon.ltx (the releases of the game it is made for), `""` — not set.
+  pub games: String,
   /// A newer compatible version of its catalog, the history counted (not offered for a pinned one, nor when the catalog
   /// blocked or revoked the addon, nor a version whose archive is revoked).
   pub update: Option<String>,
@@ -3291,14 +3391,23 @@ pub struct AddonsOverview {
   pub game_running: bool,
 }
 
-pub(crate) fn installed_compat(a: &InstalledAddon, engine: Option<ApiVersion>) -> Compat {
+/// An installed addon against the install. The engine loads it whatever its `[addon] game` (it does not read the
+/// key): an API it cannot load is the answer first ("broken"), then the releases of the game (only a mark). An
+/// official addon (`first_party`: shipped with the release) is of this release, a compatibility patch the launcher
+/// made here ([`merge_patch::is_own_patch`](super::merge_patch::is_own_patch)) of this install: their `[addon] game`
+/// is not checked.
+pub(crate) fn installed_compat(a: &InstalledAddon, engine: Option<ApiVersion>, game: Option<&cat::GameRelease>, first_party: bool) -> Compat {
   let Some(m) = &a.manifest else { return Compat::Unknown };
-  manifest_compat(m, engine)
+  let api = manifest_api_compat(m, engine);
+  if first_party || !api.installable() || super::merge_patch::is_own_patch(a) {
+    return api;
+  }
+  manifest_compat(m, engine, game)
 }
 
-/// §6 of a manifest: `[addon] api_min` and `[plugin] api_min` against the Addons API of the install.
-pub(crate) fn manifest_compat(m: &ManifestInfo, engine: Option<ApiVersion>) -> Compat {
-  let fake = CatalogVersion {
+/// A manifest as a version of the catalog (for [`cat::version_compat`]).
+fn manifest_version(m: &ManifestInfo) -> CatalogVersion {
+  CatalogVersion {
     v: m.version.clone(),
     tag: String::new(),
     date: String::new(),
@@ -3315,11 +3424,21 @@ pub(crate) fn manifest_compat(m: &ManifestInfo, engine: Option<ApiVersion>) -> C
     size: 0,
     assets: Vec::new(),
     game: String::new(),
+    games: m.games.clone(),
     merge_files: 0,
     notes: String::new(),
     yanked: false,
-  };
-  cat::version_compat(&fake, engine)
+  }
+}
+
+/// §6 of a manifest: `[addon] api_min` and `[plugin] api_min` against the Addons API of the install.
+pub(crate) fn manifest_api_compat(m: &ManifestInfo, engine: Option<ApiVersion>) -> Compat {
+  cat::version_api_compat(&manifest_version(m), engine)
+}
+
+/// [`manifest_api_compat`] with the releases of the game first (`[addon] game`, [`cat::version_compat`]).
+pub(crate) fn manifest_compat(m: &ManifestInfo, engine: Option<ApiVersion>, game: Option<&cat::GameRelease>) -> Compat {
+  cat::version_compat(&manifest_version(m), engine, game)
 }
 
 /// The installed addons and the catalogs, as the view "Addons" needs them (K6, K10): `catalogs` — one catalog or the
@@ -3330,6 +3449,7 @@ pub fn overview(ctx: &AddonsContext, catalogs: impl Catalogs, histories: &HashMa
   let inst = scan(ctx);
   let revoked = catalogs.trust_revoked();
   let engine = ctx.engine_api;
+  let game = ctx.game_release.as_ref();
   let history_of = |c: &LoadedCatalog, id: &str| histories.get(&history_key(c.source_id(), id)).map(Vec::as_slice);
   let installed = inst
     .addons
@@ -3345,7 +3465,7 @@ pub fn overview(ctx: &AddonsContext, catalogs: impl Catalogs, histories: &HashMa
       let update = from
         .zip(entry)
         .filter(|_| !pinned)
-        .and_then(|(c, e)| recommended_version(&c.index, e, history_of(c, &e.id), engine, ctx.allow_beta))
+        .and_then(|(c, e)| recommended_version(&c.index, e, history_of(c, &e.id), engine, game, ctx.allow_beta))
         .filter(|v| a.version().is_some_and(|have| cat::cmp_versions(&v.v, have) == std::cmp::Ordering::Greater))
         .map(|v| v.v.clone());
       InstalledView {
@@ -3359,7 +3479,8 @@ pub fn overview(ctx: &AddonsContext, catalogs: impl Catalogs, histories: &HashMa
         source: a.marker.as_ref().map(|m| m.source.clone()),
         catalog: a.marker.as_ref().filter(|m| !m.catalog.is_empty()).map(|m| m.catalog.clone()),
         pinned,
-        compat: installed_compat(a, engine),
+        compat: installed_compat(a, engine, game, trust == TRUST_FIRST_PARTY),
+        games: a.manifest.as_ref().map(|m| m.games.clone()).unwrap_or_default(),
         update,
         catalog_status: entry.map(|e| e.status.clone()).filter(|s| s != "listed"),
         dir: a.dir.to_string_lossy().into_owned(),
@@ -3410,8 +3531,8 @@ pub fn overview(ctx: &AddonsContext, catalogs: impl Catalogs, histories: &HashMa
         rev: Some(e.rev.clone()).filter(|r| cat::is_valid_rev(r)),
         downloads,
         stars,
-        versions: e.latest.iter().map(|v| VersionView::of(&c.index, v, engine)).collect(),
-        recommended: recommended_version(&c.index, e, history_of(c, &e.id), engine, ctx.allow_beta).map(|v| v.v.clone()),
+        versions: e.latest.iter().map(|v| VersionView::of(&c.index, v, engine, game)).collect(),
+        recommended: recommended_version(&c.index, e, history_of(c, &e.id), engine, game, ctx.allow_beta).map(|v| v.v.clone()),
         installed_version: mine.and_then(|a| a.version()).map(str::to_string),
         installed_here: mine.is_some_and(|a| a.bound_to(c)),
         cover: cover_of(e),
@@ -3641,15 +3762,16 @@ pub async fn addon_details_of(
     Err(e) => (None, Some(e)),
   };
   // The history first: its entries have the changelog
-  let mut versions: Vec<VersionView> = history.iter().map(|v| VersionView::of(index, v, ctx.engine_api)).collect();
+  let game = ctx.game_release.as_ref();
+  let mut versions: Vec<VersionView> = history.iter().map(|v| VersionView::of(index, v, ctx.engine_api, game)).collect();
   for v in &addon.latest {
     if !versions.iter().any(|x| x.v == v.v) {
-      versions.push(VersionView::of(index, v, ctx.engine_api));
+      versions.push(VersionView::of(index, v, ctx.engine_api, game));
     }
   }
   versions.sort_by(|a, b| cat::cmp_versions(&b.v, &a.v));
   let history_ref = (!history.is_empty()).then_some(history.as_slice());
-  let recommended = recommended_version(index, addon, history_ref, ctx.engine_api, ctx.allow_beta).map(|v| v.v.clone());
+  let recommended = recommended_version(index, addon, history_ref, ctx.engine_api, game, ctx.allow_beta).map(|v| v.v.clone());
   // What the base loses to it (A6): of the version asked for, else of the version an install takes, else the newest
   let replaces_version = replaces_version_of(version, recommended.as_deref(), versions.first().map(|v| v.v.as_str()));
   let replaces = match &replaces_version {

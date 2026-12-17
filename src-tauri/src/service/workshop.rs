@@ -20,6 +20,8 @@ use super::workshop_template as tpl;
 use crate::configs::AppConfig::{WorkshopEntry, WorkshopMode};
 
 pub const ERR_BAD_ID: &str = "WORKSHOP_ERR_BAD_ID";
+pub const ERR_SCRIPT_ID: &str = "WORKSHOP_ERR_SCRIPT_ID";
+pub const ERR_BAD_GAME: &str = "WORKSHOP_ERR_BAD_GAME";
 pub const ERR_ID_RESERVED: &str = "WORKSHOP_ERR_ID_RESERVED";
 pub const ERR_ID_TAKEN: &str = "WORKSHOP_ERR_ID_TAKEN";
 pub const ERR_ID_MISMATCH: &str = "WORKSHOP_ERR_ID_MISMATCH";
@@ -155,6 +157,9 @@ pub struct CreateRequest {
   #[serde(default)]
   pub license: String,
   pub root: String,
+  /// Target release masks, independent of the installed version used for testing.
+  #[serde(default)]
+  pub game: Option<String>,
   #[serde(default)]
   pub game_version: Option<String>,
 }
@@ -208,6 +213,9 @@ pub struct Manifest {
   #[serde(rename = "type")]
   pub type_name: String,
   pub api_min: Option<String>,
+  /// `[addon] game`: the releases of the game the addon is made for (`0.5*-Beta, Global-War-Dev >= 0.5.5-patch3`,
+  /// plans/addon_game_compat/plan.md §3); `None` — not set (the launcher does not install it from the catalog).
+  pub game: Option<String>,
   pub depends: Vec<String>,
   pub load_after: Vec<String>,
   pub conflicts: Vec<String>,
@@ -793,6 +801,7 @@ pub fn read_manifest(dir: &Path) -> Result<Manifest, String> {
     version: ini.get("addon", "version").unwrap_or("").to_string(),
     type_name: ini.get("addon", "type").unwrap_or("").to_ascii_lowercase(),
     api_min: ini.get("addon", "api_min").map(str::to_string),
+    game: ini.get("addon", "game").map(str::to_string),
     depends: split_items(ini.get("addon", "depends")),
     load_after: split_items(ini.get("addon", "load_after")),
     conflicts: split_items(ini.get("addon", "conflicts")),
@@ -831,6 +840,19 @@ pub fn manifest_text(old: &str, m: &Manifest) -> Result<String, String> {
       return Err(werr(ERR_MANIFEST, format!("api_min {}", api)));
     }
   }
+  // [addon] game: written only when the form changed it (the grammar of the validator, as it normalizes it); an
+  // unchanged value stays as the author wrote it. `None` — keep the line, `Some(None)` — remove it
+  let blank = |s: &str| s.trim_matches([' ', '\t', '\r', '\n']).to_string();
+  let old_game = Ltx::parse(old, false).ok().and_then(|ini| ini.get("addon", "game").map(blank)).filter(|g| !g.is_empty());
+  let new_game = m.game.as_deref().map(blank).filter(|g| !g.is_empty());
+  let game: Option<Option<String>> = if new_game == old_game {
+    None
+  } else {
+    match new_game {
+      Some(g) => Some(Some(cat::games_text(&cat::parse_games(&g).map_err(|e| werr(ERR_MANIFEST, format!("game: {}", e)))?))),
+      None => Some(None),
+    }
+  };
   if let Some(cap) = m.capabilities.iter().find(|c| !KNOWN_CAPS.contains(&c.as_str())) {
     return Err(werr(ERR_MANIFEST, format!("capability {}", cap)));
   }
@@ -853,6 +875,11 @@ pub fn manifest_text(old: &str, m: &Manifest) -> Result<String, String> {
   match api {
     Some(api) => doc.set("addon", "api_min", api),
     None => doc.remove_key("addon", "api_min"),
+  }
+  match &game {
+    Some(Some(game)) => doc.set("addon", "game", game),
+    Some(None) => doc.remove_key("addon", "game"),
+    None => {}
   }
   for (key, value) in [("depends", depends), ("load_after", load_after), ("conflicts", conflicts)] {
     if value.is_empty() { doc.remove_key("addon", key) } else { doc.set("addon", key, &value) }
@@ -1206,6 +1233,16 @@ pub fn validate_create(req: &CreateRequest) -> Result<(), String> {
   if !CREATE_TYPES.contains(&req.type_name.as_str()) {
     return Err(werr(ERR_BAD_TYPE, &req.type_name));
   }
+  // The generated Lua module is <id>_main. Content-only addons can still use the full id grammar.
+  if req.type_name == "script" && (req.id.as_bytes()[0].is_ascii_digit() || req.id.len() + "_main".len() > 64) {
+    return Err(werr(ERR_SCRIPT_ID, &req.id));
+  }
+  if let Some(game) = &req.game {
+    if game.trim().is_empty() || game.contains(['\n', '\r']) {
+      return Err(werr(ERR_BAD_GAME, game));
+    }
+    cat::parse_games(game).map_err(|e| werr(ERR_BAD_GAME, e))?;
+  }
   let name = req.name.trim();
   if name.is_empty() || name.chars().count() > author::NAME_MAX_CHARS || name.contains(['\n', '\r']) {
     return Err(werr(ERR_BAD_NAME, name));
@@ -1257,6 +1294,11 @@ pub fn new_addon_files(req: &CreateRequest, api_min: &str) -> Vec<(String, Vec<u
         }
         if script {
           text = tpl::enable_lua(&text);
+        }
+        if let Some(game) = &req.game {
+          let mut doc = LtxDoc::parse(&text, false);
+          doc.set("addon", "game", game.trim());
+          text = doc.render();
         }
         text.into_bytes()
       }
@@ -1431,19 +1473,23 @@ pub fn apply_template(dir: &Path, files: &[String], workflows: bool) -> Result<V
   Ok(written)
 }
 
-/// "Own GitHub" without an index (F7): the workflows of the template go (they would fail without the index). Only the
-/// files the template has; their paths.
-pub fn remove_template_workflows(dir: &Path) -> Vec<String> {
+/// "Own GitHub" without an index (F7). Preserve custom workflows even if the filename is the same.
+pub fn remove_template_workflows(dir: &Path) -> Result<Vec<String>, String> {
   let mut removed = Vec::new();
-  for (path, _) in tpl::service_files(true) {
+  for (path, template) in tpl::service_files(true) {
     if path.starts_with(tpl::WORKFLOWS_DIR) {
       let p = dir.join(path.replace('/', std::path::MAIN_SEPARATOR_STR));
-      if p.is_file() && std::fs::remove_file(&p).is_ok() {
+      if !p.is_file() || p.is_symlink() || !is_inside(&p, dir) {
+        continue;
+      }
+      let local = std::fs::read_to_string(&p).map_err(|e| io_err(&p, e))?;
+      if matches!(tpl::file_state(&path, Some(&local), &tpl::text_lf(&template)), tpl::FileState::Same | tpl::FileState::Changed) {
+        std::fs::remove_file(&p).map_err(|e| io_err(&p, e))?;
         removed.push(path);
       }
     }
   }
-  removed
+  Ok(removed)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1451,9 +1497,16 @@ pub fn remove_template_workflows(dir: &Path) -> Vec<String> {
 
 /// Puts the history of the clone `clone` under the folder of the addon `dir`: the local card goes over the files of
 /// the clone and is committed ("Move card from the local folder"), the files of the repo the folder does not have are
-/// copied into it, then `.git` of the clone replaces the one of the folder (the local history of the template commit
-/// is not kept). The clone is removed.
+/// copied into it. Keep the original repository intact under the new git directory, outside the package and
+/// the history that gets pushed. A linked worktree must keep its gitdir at the original location.
 pub fn adopt_clone(dir: &Path, clone: &Path) -> Result<(), String> {
+  let local_git = dir.join(".git");
+  let had_git = match std::fs::symlink_metadata(&local_git) {
+    Ok(meta) if meta.file_type().is_dir() && !local_git.join("worktrees").exists() && is_inside(&local_git, dir) => true,
+    Ok(_) => return Err(werr(ERR_UNSAFE_PATH, local_git.display())),
+    Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+    Err(e) => return Err(io_err(&local_git, e)),
+  };
   let local = git::card_files(dir);
   for rel in &local {
     let from = dir.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
@@ -1478,22 +1531,29 @@ pub fn adopt_clone(dir: &Path, clone: &Path) -> Result<(), String> {
       std::fs::copy(entry.path(), &to).map_err(|e| io_err(&to, e))?;
     }
   }
-  let local_git = dir.join(".git");
-  let backup = dir.join(format!(".git.gw-old-{}", uuid::Uuid::new_v4().simple()));
-  let had_git = local_git.exists();
-  if had_git {
-    std::fs::rename(&local_git, &backup).map_err(|e| io_err(&local_git, e))?;
-  }
-  if let Err(e) = move_dir(&clone.join(".git"), &local_git) {
-    let _ = remove_dir_force(&local_git);
+  // Finish any cross-volume copy before touching the author's .git. The staging folder is a sibling of
+  // the addon, so neither the packer nor the cleanup of the temporary clone can take the backup.
+  let staging = dir.with_file_name(format!(".gw-link-{}", uuid::Uuid::new_v4().simple()));
+  std::fs::create_dir(&staging).map_err(|e| io_err(&staging, e))?;
+  let incoming = staging.join(".git");
+  let backup = incoming.join("gw-local-backup");
+  let result = (|| {
+    move_dir(&clone.join(".git"), &incoming)?;
     if had_git {
-      let _ = std::fs::rename(&backup, &local_git);
+      std::fs::rename(&local_git, &backup).map_err(|e| io_err(&local_git, e))?;
     }
-    return Err(e);
+    if let Err(e) = std::fs::rename(&incoming, &local_git) {
+      if had_git {
+        std::fs::rename(&backup, &local_git).map_err(|restore| io_err(&backup, restore))?;
+      }
+      return Err(io_err(&local_git, e));
+    }
+    Ok(())
+  })();
+  if matches!(backup.try_exists(), Ok(false)) {
+    let _ = remove_dir_force(&staging);
   }
-  if had_git {
-    let _ = remove_dir_force(&backup);
-  }
+  result?;
   let _ = remove_dir_force(clone);
   Ok(())
 }

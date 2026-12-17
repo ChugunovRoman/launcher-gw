@@ -41,6 +41,7 @@ fn context(root: &Path) -> AddonsContext {
     },
     layout: None,
     engine_api: crate::service::addon_catalog::parse_api("0.1.0"),
+    game_release: Some(crate::service::addon_catalog::GameRelease { tag: "Global-War-Dev".into(), ..Default::default() }),
     first_party: Some(Vec::new()),
     dev_first_party: Vec::new(),
     first_party_plugins: HashMap::new(),

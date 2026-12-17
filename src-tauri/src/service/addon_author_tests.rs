@@ -136,6 +136,22 @@ fn manifest_rules() {
   let (_, f) = run("[addon]\nid = my_pack\nversion = 1.0.0\ntype = content\napi_min = 0.0.0\n");
   assert!(!codes(&f, Level::Warning).contains(&"manifest_no_api_min".into()), "{:?}", f);
 
+  // [addon] game (plans/addon_game_compat/plan.md): the grammar and the warnings of the validator
+  let game = |line: &str| run(&format!("[addon]\nid = my_pack\nversion = 1.0.0\ntype = content\n{}", line)).1;
+  let f = game("");
+  let warnings = codes(&f, Level::Warning);
+  assert!(warnings.contains(&"manifest_no_game".into()) && !warnings.contains(&"manifest_empty_game".into()), "{:?}", f);
+  let f = game("game =\n");
+  let warnings = codes(&f, Level::Warning);
+  assert!(warnings.contains(&"manifest_empty_game".into()) && warnings.contains(&"manifest_no_game".into()), "{:?}", f);
+  let f = game("game = 0.5*-Beta, Global-War-Dev >= 0.5.5-patch3\n");
+  assert!(f.iter().all(|x| !x.code.contains("game")), "{:?}", f);
+  // `" "`: the quotes go, a blank stays — an empty item, as the validator says
+  for bad in ["0.4-Alpha,, Global-War-Dev", "Global-War-Dev >=", "0.4 Alpha", "Global-War-Dev >= p*", "\" \""] {
+    let f = game(&format!("game = {}\n", bad));
+    assert_eq!(codes(&f, Level::Error), ["manifest_bad_game"], "{}: {:?}", bad, f);
+  }
+
   // A manifest of content whose package has scripts: they need api_min too (api_min_needed_for_scripts)
   let layout = |manifest: &str, names: &[&str]| {
     let mut f = Findings::default();
@@ -410,6 +426,70 @@ fn small_package_is_one_zip_reproducible_and_reused() {
   let header = bytes[..pos].windows(4).rposition(|w| w == b"PK\x01\x02").unwrap();
   let flags = u16::from_le_bytes([bytes[header + 8], bytes[header + 9]]);
   assert_ne!(flags & 0x800, 0);
+}
+
+#[test]
+fn a_same_version_manifest_edit_invalidates_a_restored_pack() {
+  let t = tmp("manifest_changed");
+  let src = t.0.join("src");
+  let out = t.0.join("out");
+  addon_folder(&src, 0, 0);
+  let file = src.join("addon.ltx");
+  let before = check(&src);
+  let mtime = file.metadata().unwrap().modified().unwrap();
+  let first = do_pack(&src, &out, Compression::Deflate, pack::default_part_max()).unwrap();
+  write(&file, MANIFEST.replace("0.1.0", "0.2.0").as_bytes());
+  std::fs::File::options().write(true).open(&file).unwrap().set_modified(mtime).unwrap();
+  let after = check(&src);
+  assert_eq!(before.tag, after.tag);
+  assert_ne!(before.manifest_sha256, after.manifest_sha256);
+  assert!(pack::current_manifest(&first).is_none());
+  let second = do_pack(&src, &out, Compression::Deflate, pack::default_part_max()).unwrap();
+  assert!(!second.reused);
+  assert_ne!(first.assets[0].sha256, second.assets[0].sha256);
+}
+
+#[tokio::test]
+async fn workshop_release_requires_the_packed_manifest_at_the_card_commit() {
+  use crate::handlers::addon_author::{PublishRequest, verify_workshop_pack};
+  use crate::service::workshop_git as git;
+
+  let t = tmp("release_commit");
+  let src = t.0.join("src");
+  addon_folder(&src, 2, 45_000);
+  let file = src.join("addon.ltx");
+  write(&file, MANIFEST.replace('\n', "\r\n").as_bytes());
+  let packed = do_pack(&src, &t.0.join("out"), Compression::Deflate, 64 * 1024).unwrap();
+  assert!(packed.assets.len() > 1);
+  let mut request: PublishRequest = serde_json::from_str(r#"{"repo":"o/my_pack"}"#).unwrap();
+  verify_workshop_pack(&request, &packed).await.unwrap(); // Legacy author mode needs no repository.
+  if git::version().is_none() {
+    return;
+  }
+  git::init(&src).unwrap();
+  for (key, value) in [("user.name", "Test"), ("user.email", "test@example.org"), ("core.autocrlf", "false")] {
+    git::run_ok(Some(&src), &["config", key, value], None, std::time::Duration::from_secs(30)).unwrap();
+  }
+  let paths = ["addon.ltx".to_string()];
+  write(&file, MANIFEST.as_bytes());
+  git::commit_paths(&src, &paths, "v1").unwrap();
+  let v1 = git::head(&src).unwrap();
+  write(&file, MANIFEST.replace('\n', "\r\n").as_bytes());
+  request.options.target_commitish = Some(v1.clone());
+  request.pack_sha256 = Some(packed.assets.iter().map(|a| a.sha256.clone()).collect());
+  verify_workshop_pack(&request, &packed).await.unwrap(); // CRLF in the zip, LF in git.
+  write(&file, MANIFEST.replace("1.2.0", "2.0.0").as_bytes());
+  git::commit_paths(&src, &paths, "v2").unwrap();
+  request.options.target_commitish = git::head(&src);
+  assert_eq!(verify_workshop_pack(&request, &packed).await.unwrap_err(), "AUTHOR_ERR_MANIFEST_CHANGED");
+  write(&file, MANIFEST.replace('\n', "\r\n").as_bytes());
+  // Restoring the working file still leaves the requested commit pointing at v2.
+  assert_eq!(verify_workshop_pack(&request, &packed).await.unwrap_err(), "AUTHOR_ERR_MANIFEST_CHANGED");
+  request.options.target_commitish = Some(v1);
+  verify_workshop_pack(&request, &packed).await.unwrap();
+  request.pack_sha256.as_mut().unwrap().pop();
+  assert_eq!(verify_workshop_pack(&request, &packed).await.unwrap_err(), "AUTHOR_ERR_NOT_PACKED");
+  crate::service::workshop::remove_dir_force(&src).unwrap();
 }
 
 #[test]

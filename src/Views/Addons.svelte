@@ -26,7 +26,7 @@
   import { selectedVersion as launchVersion } from "../store/upload";
   import { navigate, openSection, routeParams } from "../store/menu";
   import { addonsOpenTab } from "../store/addons";
-  import { sourceLabel, type AvailableView, type InstalledView } from "../lib/addons";
+  import { cardCompat, sourceLabel, type AvailableView, type InstalledView } from "../lib/addons";
 
   const ctl = new AddonsCtl();
 
@@ -38,14 +38,16 @@
 
   let types = $derived([...new Set((overview?.available ?? []).map((a) => a.typeName))].sort());
   let tags = $derived([...new Set((overview?.available ?? []).flatMap((a) => a.tags))].sort());
-  // Listed addons (blocked / revoked only when installed: their warning), compatible unless asked otherwise
+  // Listed addons (blocked / revoked only when installed: their warning), compatible unless asked otherwise. An addon
+  // that names no release of the game (`[addon] game`, `noGame`) stays shown: its warning and the install off
   let visible = $derived((overview?.available ?? []).filter((a) => a.status === "listed" || installedById.has(a.id)));
-  let hiddenIncompatible = $derived(visible.filter((a) => !a.recommended && !installedById.has(a.id)).length);
+  let shown = (a: AvailableView) => !!a.recommended || installedById.has(a.id) || cardCompat(a) === "noGame";
+  let hiddenIncompatible = $derived(visible.filter((a) => !shown(a)).length);
   let catalogItems = $derived.by(() => {
     const q = addonsUi.search.trim().toLowerCase();
     const items = visible.filter(
       (a) =>
-        (addonsUi.showIncompatible || a.recommended || installedById.has(a.id)) &&
+        (addonsUi.showIncompatible || shown(a)) &&
         (!addonsUi.typeFilter || a.typeName === addonsUi.typeFilter) &&
         (!addonsUi.tagFilter || a.tags.includes(addonsUi.tagFilter)) &&
         (!addonsUi.sourceFilter || a.source === addonsUi.sourceFilter) &&

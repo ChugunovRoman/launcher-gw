@@ -64,8 +64,9 @@ const RESERVED_IDS: [&str; 7] = ["gw_eoc", "gw_npc", "gw_release", "gw_native", 
 /// worktree or a submodule checkout. `.vscode`, `.idea` (an editor opened on the folder by the workshop),
 /// `desktop.ini`, `Thumbs.db` (written by Windows Explorer) are never a part of an addon either. Compared in lower case.
 pub const EXCLUDED_DIRS: [&str; 6] = [".git", ".github", "catalog", ".gw_merge", ".vscode", ".idea"];
-pub const EXCLUDED_FILES: [&str; 7] =
-  [".gitignore", ".gitattributes", ".gitmodules", crate::service::addon_install::MARKER_FILE, ".git", "desktop.ini", "thumbs.db"];
+/// `bump.sh` — the release helper of the author (catalog/template/bump.sh): an OS script, never a part of the package.
+pub const EXCLUDED_FILES: [&str; 8] =
+  [".gitignore", ".gitattributes", ".gitmodules", crate::service::addon_install::MARKER_FILE, ".git", "desktop.ini", "thumbs.db", "bump.sh"];
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Findings
@@ -471,8 +472,24 @@ pub fn check_manifest(data: &[u8], f: &mut Findings, expect_id: Option<&str>) ->
       Some(_) => m.api_min = api.to_string(),
     },
   }
-  if ini.get("addon", "game").is_some() {
-    f.note("manifest_game_reserved", "[addon] game is reserved and not used for compatibility (11 section 6)", PATH);
+  // [addon] game (plans/addon_game_compat/plan.md, as the validator): the releases of the game the addon is made for;
+  // the launcher does not install an addon of the catalog without it
+  match ini.get("addon", "game") {
+    None => {
+      if ini.has_key("addon", "game") {
+        f.warning("manifest_empty_game", "[addon] game is empty: not set", PATH);
+      }
+      f.warning(
+        "manifest_no_game",
+        "[addon] game is not set: the launcher does not install an addon without [addon] game, write the game releases it is made for (game = Global-War-Dev)",
+        PATH,
+      );
+    }
+    Some(games) => {
+      if let Err(e) = cat::parse_games(games) {
+        f.error("manifest_bad_game", format!("invalid [addon] game: {}", e), PATH);
+      }
+    }
   }
   for (key, _) in ini.items("addon") {
     if !KNOWN_ADDON_KEYS.contains(&key.to_lowercase().as_str()) {
@@ -1105,6 +1122,8 @@ pub fn check_catalog(catalog_dir: &Path, f: &mut Findings) -> Option<CardSummary
 pub struct FolderCheck {
   pub folder: String,
   pub manifest: Option<ManifestSummary>,
+  /// The complete file, including fields outside ManifestSummary. Used to match a restored packing to a fresh check.
+  pub manifest_sha256: String,
   pub card: Option<CardSummary>,
   /// The folder the card was read from ("" — none found).
   pub catalog_folder: String,
@@ -1133,7 +1152,11 @@ pub fn check_folder(root: &Path, catalog_dir: Option<&Path>, expect_id: Option<&
   let listing = folder_files(root, &mut f);
   out.excluded = listing.excluded;
   let manifest = match std::fs::read(root.join("addon.ltx")) {
-    Ok(bytes) => check_manifest(&bytes, &mut f, expect_id),
+    Ok(bytes) => {
+      use sha2::{Digest, Sha256};
+      out.manifest_sha256 = crate::utils::hash::hex_lower(&Sha256::digest(&bytes));
+      check_manifest(&bytes, &mut f, expect_id)
+    }
     Err(_) => None,
   };
   check_layout(&listing.files, manifest.as_ref(), &mut f);

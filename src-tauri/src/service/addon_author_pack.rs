@@ -298,7 +298,9 @@ pub fn pack(input: &PackInput<'_>, progress: &dyn Fn(PackProgress), cancel: &Ato
     return Err(e);
   }
   let fp = fingerprint(input.root, input.files, input.compression, input.part_max);
-  if let Some(prev) = reusable(input.out_dir, &fp) {
+  if let Some(prev) = reusable(input.out_dir, &fp).filter(|p| {
+    p.folder == input.root.display().to_string() && p.id == id && p.version == version && current_manifest(p).is_some()
+  }) {
     return Ok(prev);
   }
   remove_old_assets(input.out_dir, id, version);
@@ -565,6 +567,31 @@ pub fn merge_parts(parts: &[(String, BTreeMap<String, u64>)], f: &mut Findings) 
   out
 }
 
+fn archived_manifest(path: &Path) -> Option<Vec<u8>> {
+  let mut archive = zip::ZipArchive::new(std::fs::File::open(path).ok()?).ok()?;
+  let entry = archive.by_name("addon.ltx").ok()?;
+  let mut bytes = Vec::new();
+  entry.take(author::MANIFEST_MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
+  Some(bytes)
+}
+
+/// The metadata fingerprint can miss a same-size edit with a preserved timestamp. Compare the first part itself.
+pub fn current_manifest(packed: &PackResult) -> Option<String> {
+  let bytes = archived_manifest(Path::new(&packed.assets.first()?.path))?;
+  let mut findings = Findings::default();
+  let manifest = author::check_manifest(&bytes, &mut findings, Some(&packed.id))?;
+  if findings.errors() > 0 || manifest.version != packed.version {
+    return None;
+  }
+  let file = std::fs::File::open(Path::new(&packed.folder).join("addon.ltx")).ok()?;
+  let mut current = Vec::new();
+  file.take(author::MANIFEST_MAX_BYTES + 1).read_to_end(&mut current).ok()?;
+  if current != bytes {
+    return None;
+  }
+  String::from_utf8(bytes).ok()
+}
+
 /// The assets of a version as the CI checks them before it unpacks them: names, sizes, zips, the layout of the whole.
 pub fn check_assets(paths: &[PathBuf], id: &str, version: &str, part_max: u64, f: &mut Findings) {
   let names: Vec<String> = paths.iter().map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).collect();
@@ -580,11 +607,7 @@ pub fn check_assets(paths: &[PathBuf], id: &str, version: &str, part_max: u64, f
   let files = merge_parts(&parts, f);
   let manifest = parts.first().and_then(|(name, _)| {
     let path = paths.iter().find(|p| p.file_name().is_some_and(|n| n.to_string_lossy() == name.as_str()))?;
-    let mut archive = zip::ZipArchive::new(std::fs::File::open(path).ok()?).ok()?;
-    let mut entry = archive.by_name("addon.ltx").ok()?;
-    let mut bytes = Vec::new();
-    entry.read_to_end(&mut bytes).ok()?;
-    Some(bytes)
+    archived_manifest(path)
   });
   let summary = manifest.and_then(|bytes| author::check_manifest(&bytes, f, Some(id)));
   if let Some(m) = &summary {

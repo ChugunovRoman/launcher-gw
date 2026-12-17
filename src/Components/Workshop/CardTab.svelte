@@ -51,8 +51,8 @@
       saved = c;
       card = structuredClone($state.snapshot(c));
       newShots = new Set();
-      // The description without a language (description.md) when there is no Russian one
-      descLang = !c.description.ru?.trim() && c.description[""]?.trim() ? "" : "ru";
+      // Start on an existing description, including an untagged description.md.
+      descLang = c.description.ru?.trim() ? "ru" : c.description[""]?.trim() ? "" : c.description.en?.trim() ? "en" : "ru";
     } catch (e) {
       loadError = errorText($_, e);
     }
@@ -95,7 +95,7 @@
       { id: "ru", label: $_("ui.workshop.card.langRu"), badge: card.description.ru?.trim() ? undefined : "!" },
       { id: "en", label: $_("ui.workshop.card.langEn"), badge: card.description.en?.trim() ? undefined : "!" },
     ];
-    if (card.description[""]?.trim()) list.unshift({ id: "", label: $_("ui.workshop.card.langNone"), badge: undefined });
+    if (card.description[""] !== undefined) list.unshift({ id: "", label: $_("ui.workshop.card.langNone"), badge: undefined });
     return list;
   });
   let descFile = $derived(descLang === "" ? "catalog/description.md" : `catalog/description.${descLang}.md`);
@@ -227,7 +227,9 @@
 
       <Section id="desc" title={$_("ui.workshop.form.description")} hint={!card.description.en?.trim() ? $_("ui.workshop.card.noEnDescription") : undefined} changed={changed.includes("description")} filterable={false}>
         <div class="pad">
-          <MdEditor bind:value={card.description[descLang]} langs={descLangs} bind:lang={descLang} file={descFile} placeholder={$_("ui.workshop.form.descriptionPh")} />
+          <MdEditor
+            bind:value={() => card?.description[descLang] ?? "", (text) => { if (card) card.description[descLang] = text; }}
+            langs={descLangs} bind:lang={descLang} file={descFile} placeholder={$_("ui.workshop.form.descriptionPh")} />
         </div>
       </Section>
 

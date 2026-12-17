@@ -1428,6 +1428,9 @@ pub struct ManifestInfo {
   pub private_masks: Vec<String>,
   /// `[addon] name`, empty — not set (the light list of installed addons shows the id then).
   pub name: String,
+  /// `[addon] game` as written (plans/addon_game_compat/plan.md §3), empty — not set. Read by the launcher only (the
+  /// engine skips the key).
+  pub games: String,
 }
 
 /// The manifest of `dir`; `Err` with the reason the engine would give.
@@ -1441,6 +1444,7 @@ pub fn read_manifest_info(dir: &Path) -> Result<ManifestInfo, String> {
     load_after: get("addon", "load_after"),
     patches: get("addon", "patches"),
     api_min: get("addon", "api_min"),
+    games: get("addon", "game"),
     plugin_api_min: get("plugin", "api_min"),
     has_plugin: addon.manifest.find("plugin").is_some(),
     plugin_name: get("plugin", "name"),

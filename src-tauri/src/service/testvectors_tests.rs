@@ -17,7 +17,7 @@ use super::addon_slots;
 use super::addons_ltx;
 use super::unpack;
 
-const FILES: [&str; 4] = ["api_version.json", "game_tags.json", "addons_ltx.json", "package_paths.json"];
+const FILES: [&str; 5] = ["api_version.json", "game_tags.json", "addons_ltx.json", "package_paths.json", "addon_game.json"];
 
 fn copy_dir() -> PathBuf {
   Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata").join("vectors")
@@ -98,8 +98,59 @@ fn api_compat() {
       Compat::NeedsNewerGame => "newer_game",
       Compat::NeedsAddonUpdate => "addon_update",
       Compat::EngineUnknown => "engine_unknown",
+      // The releases of the game (`[addon] game`) are not a result of api_compat
+      other @ (Compat::OtherGame | Compat::NoGame | Compat::GameUnknown) => panic!("api_compat gave {:?}", other),
     };
     assert_eq!(got, str_of(c, "expect"), "{}", c);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// [addon] game (addon_catalog parse_games / mask_matches / the condition of a patch; gwcat parse_games)
+
+fn strings<'a>(v: &'a Value, key: &str) -> Vec<&'a str> {
+  cases(v, key).iter().map(|s| s.as_str().unwrap_or_else(|| panic!("'{}' of {}: not a string", key, v))).collect()
+}
+
+#[test]
+fn game_parse() {
+  let v = load("addon_game.json");
+  for c in cases(&v, "parse") {
+    let input = str_of(c, "in");
+    let expect = &c["expect"];
+    let got = addon_catalog::parse_games(input);
+    match str_of(expect, "kind") {
+      "unset" => assert_eq!(got.as_deref().ok(), Some(&[][..]), "{:?}: {:?}", input, got),
+      "ok" => assert_eq!(got.map(|items| addon_catalog::games_text(&items)).as_deref(), Ok(str_of(expect, "value")), "{:?}", input),
+      "error" => assert!(got.is_err(), "{:?} ({}): {:?}", input, str_of(expect, "why"), got),
+      other => panic!("unknown kind '{}' in {}", other, c),
+    }
+  }
+}
+
+#[test]
+fn game_match() {
+  let v = load("addon_game.json");
+  for c in cases(&v, "match") {
+    let (mask, tag) = (str_of(c, "mask"), str_of(c, "tag"));
+    let expect = c["expect"].as_bool().unwrap();
+    assert_eq!(addon_catalog::mask_matches(mask, tag), expect, "{} ~ {}", mask, tag);
+    // The same through an item of `[addon] game` against a release of that tag
+    let release = addon_catalog::GameRelease { tag: tag.to_string(), ..Default::default() };
+    assert_eq!(addon_catalog::games_compat(mask, Some(&release)).is_none(), expect, "games = {} on {}", mask, tag);
+  }
+}
+
+#[test]
+fn game_patch() {
+  let v = load("addon_game.json");
+  for c in cases(&v, "patch") {
+    let release = addon_catalog::tests::release("Global-War-Dev", &strings(c, "chain"), &strings(c, "installed"));
+    let cond = str_of(c, "cond");
+    let expect = c["expect"].as_bool().unwrap();
+    assert_eq!(release.has_patch_or_later(cond), expect, "{}", c);
+    let games = format!("Global-War-Dev >= {}", cond);
+    assert_eq!(addon_catalog::games_compat(&games, Some(&release)).is_none(), expect, "games = {}: {}", games, c);
   }
 }
 

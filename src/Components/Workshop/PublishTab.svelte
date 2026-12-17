@@ -45,7 +45,6 @@
     workshopBumpVersion,
     workshopGitCommitPush,
     workshopGitLog,
-    workshopReadManifest,
     releaseChip,
     samePath,
     shortHash,
@@ -59,21 +58,24 @@
 
   let {
     addon,
+    manifest,
     check,
+    onchecked,
     checkBusy = false,
     onrecheck,
     ontab,
     onmanifest,
   }: {
     addon: WorkshopAddon;
+    manifest: Manifest | null;
     check: FolderCheck | null;
+    onchecked: (result: FolderCheck) => void;
     checkBusy?: boolean;
     onrecheck: () => void;
     ontab: (tab: string) => void;
     onmanifest: (m: Manifest) => void;
   } = $props();
 
-  let manifest = $state<Manifest | null>(null);
   let notes = $state("");
   let prerelease = $state(false);
   let breaksSaves = $state(false);
@@ -81,7 +83,7 @@
   let compression = $state<Compression>("deflate");
   let versionOk = $state(false);
   let packed = $state<PackResult | null>(null);
-  let commitMsg = $state("");
+  let packedManifest = $state<string | undefined>();
   let cardCommit = $state("");
   let plan = $state<PlanView | null>(null);
   let plannedRequest: PublishRequest | null = null;
@@ -94,14 +96,24 @@
   let watching = $state<AuthorOperation | null>(null);
   let confirmChange = $state(false);
   let opId: number | null = null;
+  let revision = 0;
 
   let env = $derived($envCheck);
   let remote = $derived(remoteOf($remoteStates, addon));
-  let version = $derived(manifest?.version ?? addon.version ?? "");
+  let version = $derived(check?.manifest?.version ?? manifest?.version ?? addon.version ?? "");
+  let commitMsg = $derived(`Release v${version}`);
   let published = $derived(!!remote?.releases?.some((r) => r.version === version));
   let warnings = $derived(check?.findings.filter((f) => f.level === "warning").length ?? 0);
   let lang = $derived($locale ?? "ru");
   let mine = (op: AuthorOperation) => !!op.folder && samePath(op.folder) === samePath(addon.path);
+
+  // The backend remembers the last operation even when the page is closed. A new check can arrive after it.
+  $effect(() => {
+    if (!check) return;
+    if ((packed && (packed.version !== version || packedManifest !== check.manifestSha256)) || (report && report.tag !== check.tag)) {
+      untrack(() => filesChanged(true));
+    }
+  });
 
   // The current step: the first one not done (1-based, 7 = result)
   let step = $derived.by(() => {
@@ -121,12 +133,6 @@
   let destroyed = false;
 
   onMount(async () => {
-    workshopReadManifest(addon.path)
-      .then((m) => {
-        manifest = m;
-        commitMsg = commitMsg || `Release v${m.version}`;
-      })
-      .catch((e) => (error = errorText($_, e)));
     if (addon.repo) void loadRemote(addon).catch(() => null);
     const a = await onAuthorProgress((p) => (progress = p));
     const b = await onAuthorOperation(onOperation);
@@ -139,7 +145,7 @@
     offOperation = b;
     try {
       const op = await authorGetOperation();
-      if (op && !destroyed) applyOperation(op);
+      if (op && !destroyed && !revision) applyOperation(op);
     } catch (e) {
       error = errorText($_, e);
     }
@@ -162,25 +168,31 @@
       progress = op.progress;
       cancelling = op.cancelRequested;
       if (op.kind === "publish") versionOk = true;
-      if (op.packed) packed = op.packed;
       return;
     }
     endOperation(op);
   }
 
   function endOperation(op: AuthorOperation) {
+    const wasRunning = !!watching;
     watching = null;
     busy = "";
     progress = null;
     cancelling = false;
     opId = op.id;
-    if (op.kind === "pack" && op.packView?.pack) {
+    if (revision) {
+      invalidateFrom(3);
+      return;
+    }
+    if (op.kind === "pack" && op.packView) {
+      // Keep the fresh page check for a restored pack, even if packing finished while we watched it.
+      if (wasRunning && !op.packView.pack) onchecked(op.packView.check);
       packed = op.packView.pack;
-      versionOk = true;
+      packedManifest = op.packView.check.manifestSha256;
+      versionOk = !!packed;
     } else if (op.report) {
       report = op.report;
       versionOk = true;
-      if (op.packed) packed = op.packed;
     }
     if (op.error) error = authorText(op.error);
   }
@@ -191,6 +203,7 @@
       otherOp = op.running ? op : null;
       return;
     }
+    opId = op.id;
     if (!op.running && watching?.id === op.id) endOperation(op);
   }
 
@@ -209,17 +222,29 @@
   function request(): PublishRequest {
     return {
       repo: addon.repo ?? "",
+      packSha256: packed?.assets.map((a) => a.sha256),
       useLauncherToken: false,
       options: { keepDraft: false, prerelease, notes: finalNotes(), allowChangePublished: allowChange, targetCommitish: cardCommit || null },
     };
   }
 
-  /** Something earlier changed: the later steps start over. */
+  /** Called by the page after saves and pulls, including while a previous step is still awaiting its response. */
+  export function filesChanged(manifestChanged: boolean) {
+    if (manifestChanged) {
+      versionOk = false;
+      report = null;
+    }
+    invalidateFrom(manifestChanged ? 3 : 4);
+  }
+
   function invalidateFrom(n: number) {
+    revision++;
     if (n <= 3) packed = null;
     if (n <= 4) cardCommit = "";
     plan = null;
     plannedRequest = null;
+    confirmChange = false;
+    allowChange = false;
     if (opId !== null) {
       authorDismissOperation(opId).catch(() => null);
       opId = null;
@@ -230,10 +255,7 @@
     busy = "bump";
     error = "";
     try {
-      manifest = await workshopBumpVersion(addon.path, part);
-      onmanifest(manifest);
-      commitMsg = `Release v${manifest.version}`;
-      invalidateFrom(3);
+      onmanifest(await workshopBumpVersion(addon.path, part));
     } catch (e) {
       error = errorText($_, e);
     } finally {
@@ -248,9 +270,13 @@
     progress = null;
     invalidateFrom(3);
     report = null;
+    const started = revision;
     try {
       const view = await authorPack(addon.path, "", addon.repo ?? "", compression, "");
+      if (started !== revision) return;
+      onchecked(view.check);
       packed = view.pack;
+      packedManifest = view.check.manifestSha256;
     } catch (e) {
       error = authorText(e);
     } finally {
@@ -261,12 +287,14 @@
   }
 
   async function pushCard() {
-    if (busy) return;
+    if (busy || !packed || packed.version !== version) return;
+    const started = revision;
     busy = "push";
     error = "";
     try {
       await workshopGitCommitPush(addon.path, commitMsg.trim() || `Release v${version}`);
       const head = await workshopGitLog(addon.path, 1);
+      if (started !== revision) return;
       if (!head[0]) throw "WORKSHOP_ERR_GIT: no commit";
       if (!head[0].pushed) throw "WORKSHOP_ERR_NOT_PUSHED";
       cardCommit = head[0].hash;
@@ -280,18 +308,29 @@
   }
 
   async function runPlan() {
-    if (busy || !packed || !addon.repo) return;
+    if (busy || !packed || !addon.repo || !cardCommit) return;
+    const started = revision;
     busy = "plan";
     error = "";
     try {
       const req = request();
-      plan = await authorPlan(req);
+      const result = await authorPlan(req);
+      if (started !== revision) return;
+      plan = result;
       plannedRequest = req;
     } catch (e) {
-      error = authorText(e);
+      if (started === revision) planError(e);
     } finally {
       busy = "";
     }
+  }
+
+  function planError(e: unknown): boolean {
+    error = authorText(e);
+    if (!["AUTHOR_ERR_MANIFEST_CHANGED", "AUTHOR_ERR_NOT_PACKED", "AUTHOR_ERR_LOCAL_CHANGED"].includes(String(e).split(":")[0])) return false;
+    filesChanged(true);
+    onrecheck();
+    return true;
   }
 
   function startPublish() {
@@ -303,21 +342,25 @@
 
   async function publish() {
     confirmChange = false;
-    if (busy || !plan || !plannedRequest) return;
+    if (busy || !plan || !plannedRequest || !packed || !cardCommit) return;
+    const started = revision;
     const req: PublishRequest = { ...plannedRequest, options: { ...plannedRequest.options, notes: finalNotes(), prerelease } };
     busy = "publish";
     error = "";
     progress = null;
     cancelling = false;
     try {
-      report = await authorPublish(req);
+      const result = await authorPublish(req);
+      void loadRemote(addon, true).catch(() => null);
+      if (started !== revision) return;
+      report = result;
       plan = null;
       plannedRequest = null;
-      void loadRemote(addon, true).catch(() => null);
     } catch (e) {
-      error = authorText(e);
+      if (started !== revision || planError(e)) return;
       try {
-        plan = await authorPlan(req);
+        const result = await authorPlan(req);
+        if (started === revision) plan = result;
       } catch {
         plan = null;
       }

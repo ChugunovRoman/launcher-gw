@@ -5,8 +5,8 @@
       {
         "kind": "content",
         "name": "my_addon-2.0.0.zip",
-        "sha256": "b4b86443dcd12a95a6f0f8a584fa65dda7735a2f3a2d4eacdf4382f8a0cfca23",
-        "size": 440
+        "sha256": "f58715e27f46562bf0a16ba60b56f25195c84dad0f383ac8f3ce89a3a5bcacbc",
+        "size": 461
       }
     ],
     "breaks_saves": false,
@@ -15,6 +15,7 @@
     "date": "2026-10-05",
     "depends": "my_lib",
     "game": "",
+    "games": "Global-War-Dev",
     "load_after": "",
     "merge_files": 0,
     "notes": "Changes of v2.0.0",
@@ -22,7 +23,7 @@
     "plugin_api": "",
     "pre": false,
     "save_compat": 0,
-    "size": 159,
+    "size": 181,
     "tag": "v2.0.0",
     "v": "2.0.0",
     "yanked": false
@@ -33,8 +34,8 @@
       {
         "kind": "content",
         "name": "my_addon-1.1.0.zip",
-        "sha256": "1acfcc570b78386c15f26b4fa76d15e763f3ab3a387f7061e194ee9448924122",
-        "size": 444
+        "sha256": "74a3939a4a28bb2243a3fcac983fa4c2f397ceb91b2c58d734dd8508f04f29d8",
+        "size": 463
       }
     ],
     "breaks_saves": false,
@@ -43,6 +44,7 @@
     "date": "2026-10-04",
     "depends": "my_lib >=1.1",
     "game": "",
+    "games": "Global-War-Dev",
     "load_after": "",
     "merge_files": 0,
     "notes": "Changes of v1.1.0",
@@ -50,7 +52,7 @@
     "plugin_api": "",
     "pre": false,
     "save_compat": 0,
-    "size": 165,
+    "size": 187,
     "tag": "v1.1.0",
     "v": "1.1.0",
     "yanked": false
@@ -61,8 +63,8 @@
       {
         "kind": "content",
         "name": "my_addon-1.0.0.zip",
-        "sha256": "f0995b0c8e4e82235df2cd441b6131428db7f69dd3b7649ce3f8cbfd758e3905",
-        "size": 445
+        "sha256": "86c7cd6fd3c7ad5e05d682e572ffa54d397133159eae173aa8e1a07f94f700c4",
+        "size": 465
       }
     ],
     "breaks_saves": false,
@@ -71,6 +73,7 @@
     "date": "2026-10-03",
     "depends": "my_lib >=1.0",
     "game": "",
+    "games": "Global-War-Dev",
     "load_after": "",
     "merge_files": 0,
     "notes": "Changes of v1.0.0",
@@ -78,7 +81,7 @@
     "plugin_api": "",
     "pre": false,
     "save_compat": 0,
-    "size": 165,
+    "size": 187,
     "tag": "v1.0.0",
     "v": "1.0.0",
     "yanked": false

@@ -1,5 +1,7 @@
 <script lang="ts">
   // "Manifest" tab (plan §8.3, frame 07): the form of addon.ltx — version with +patch/+minor/+major, type, api_min,
+  // game (the releases of the game, plans/addon_game_compat/plan.md: a hint of the format only — the tags of the
+  // releases are not known to the view),
   // depends / load_after / conflicts, [capabilities] (a new one is checked by a moderator), [lua] entry; a preview of
   // the file with the unsaved lines highlighted. Saves through workshop_save_manifest.
   import { onMount, untrack } from "svelte";
@@ -8,7 +10,7 @@
   import { Section, FieldRow, SaveBar } from "../../ui/settings";
   import { Alert, Badge, Panel, ProgressBar, UiButton } from "../../ui";
   import TokenList from "./TokenList.svelte";
-  import { envCheck } from "../../lib/workshop";
+  import { envCheck, gamesValid } from "../../lib/workshop";
   import {
     workshopReadManifest,
     workshopSaveManifest,
@@ -40,7 +42,7 @@
 
   const DEP_RE = /^[a-z0-9_]+(\s*(>=|<=|=|>|<)\s*\d+(\.\d+){0,2})?$/;
   const ID_ONLY = /^[a-z0-9_]+$/;
-  const FIELDS = ["version", "type", "api_min", "depends", "load_after", "conflicts", "capabilities", "lua_entry"] as const;
+  const FIELDS = ["version", "type", "api_min", "game", "depends", "load_after", "conflicts", "capabilities", "lua_entry"] as const;
 
   onMount(load);
 
@@ -88,6 +90,7 @@
 
   let versionOk = $derived(!!m && SEMVER_RE.test(m.version.trim()));
   let apiOk = $derived(!m?.api_min || /^\d+\.\d+\.\d+$/.test(m.api_min.trim()));
+  let gameOk = $derived(gamesValid(m?.game));
   let needsApi = $derived(!!m && (SCRIPT_TYPES.includes(m.type) || !!m.lua_entry));
   let entryOk = $derived(!m?.lua_entry || m.lua_entry.startsWith(m.id));
   let envApi = $derived($envCheck?.api_version ?? "");
@@ -115,12 +118,13 @@
   }
 
   async function save() {
-    if (!m || saving || changed.length === 0 || !versionOk || !apiOk) return;
+    if (!m || saving || changed.length === 0 || !versionOk || !apiOk || !gameOk) return;
     saving = true;
     status = null;
     try {
       const snap = $state.snapshot(m) as Manifest;
       snap.api_min = snap.api_min?.trim() || null;
+      snap.game = snap.game?.trim() || null;
       snap.lua_entry = snap.lua_entry?.trim() || null;
       const r = await workshopSaveManifest(addon.path, snap);
       saved = r;
@@ -157,6 +161,7 @@
     out.push({ kind: "kv", key: "version", value: m.version, changed: has("version") });
     out.push({ kind: "kv", key: "type", value: m.type, changed: has("type") });
     if (m.api_min) out.push({ kind: "kv", key: "api_min", value: m.api_min, changed: has("api_min") });
+    if (m.game) out.push({ kind: "kv", key: "game", value: m.game, changed: has("game") });
     if (m.depends.length) out.push({ kind: "kv", key: "depends", value: m.depends.join(", "), changed: has("depends") });
     if (m.load_after.length) out.push({ kind: "kv", key: "load_after", value: m.load_after.join(", "), changed: has("load_after") });
     if (m.conflicts.length) out.push({ kind: "kv", key: "conflicts", value: m.conflicts.join(", "), changed: has("conflicts") });
@@ -216,6 +221,21 @@
           {#if envApi}
             <UiButton size="sm" disabled={m.api_min === envApi} onclick={() => m && (m.api_min = envApi)}>{$_("ui.workshop.manifest.apiFromLauncher", { values: { api: envApi } })}</UiButton>
           {/if}
+        </FieldRow>
+        <FieldRow
+          label={$_("ui.workshop.manifest.game")}
+          techKey="game"
+          hint={$_("ui.workshop.manifest.gameHint")}
+          changed={changed.includes("game")}
+          error={gameOk ? undefined : $_("ui.workshop.manifest.badGame")}
+          note={m.game?.trim() ? undefined : $_("ui.workshop.manifest.noGame")}>
+          <input
+            class="ui-input ui-mono"
+            value={m.game ?? ""}
+            oninput={(e) => m && (m.game = (e.currentTarget as HTMLInputElement).value)}
+            placeholder="Global-War-Dev"
+            aria-label={$_("ui.workshop.manifest.game")}
+            spellcheck="false" />
         </FieldRow>
       </Section>
 
@@ -285,7 +305,7 @@
   </div>
 
   <div class="savewrap">
-    <SaveBar dirty={dirtyItems} onSave={save} onRevert={revert} {saving} {status} disabled={!versionOk || !apiOk} />
+    <SaveBar dirty={dirtyItems} onSave={save} onRevert={revert} {saving} {status} disabled={!versionOk || !apiOk || !gameOk} />
   </div>
 {/if}
 

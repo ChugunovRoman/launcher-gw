@@ -3,7 +3,7 @@
   // application / own GitHub / link an existing repo); an application — its fields, "Open the application on GitHub",
   // its progress polled every few minutes while the tab is open, the invitation, linking the repo made by the bot;
   // linked — the git state, commit + push of the card, pull (only on a clean tree), the last commits.
-  import { onDestroy, onMount } from "svelte";
+  import { onDestroy, untrack } from "svelte";
   import { _, locale } from "svelte-i18n";
   import { writeText } from "@tauri-apps/plugin-clipboard-manager";
   import {
@@ -45,11 +45,17 @@
     addon,
     active = true,
     editsDirty = false,
+    repoRevision,
+    pulling = $bindable(false),
+    onpulled,
   }: {
     addon: WorkshopAddon;
     active?: boolean;
     /** Unsaved edits on the Card / Manifest tabs (F5: no pull then). */
     editsDirty?: boolean;
+    repoRevision: number;
+    pulling?: boolean;
+    onpulled: () => void;
   } = $props();
 
   const POLL_MS = 5 * 60 * 1000;
@@ -76,8 +82,11 @@
   let changes = $derived((git?.dirty ?? []).map(parseDirty));
   let pullBlocked = $derived(editsDirty || changes.length > 0 || (git?.ahead ?? 0) > 0);
 
-  onMount(() => {
-    void enter();
+  // This tab stays mounted. Re-read on every return and when a save from a previous tab finishes late.
+  $effect(() => {
+    if (!active) return;
+    repoRevision;
+    untrack(() => void enter());
   });
 
   // Poll the application while the tab is open (F1: the search API allows ~10 requests a minute without a token)
@@ -120,14 +129,21 @@
     }
   }
 
+  let gitRequest = 0;
+  let loadingGit = $state(false);
   async function loadGit() {
+    const request = ++gitRequest;
+    loadingGit = true;
     try {
       const [s, l] = await Promise.all([workshopGitStatus(addon.path), workshopGitLog(addon.path, 10)]);
+      if (request !== gitRequest) return;
       git = s;
       log = l;
       gitAt = new Date().toISOString();
     } catch (e) {
-      error = errorText($_, e);
+      if (request === gitRequest) error = errorText($_, e);
+    } finally {
+      if (request === gitRequest) loadingGit = false;
     }
   }
 
@@ -201,10 +217,16 @@
     });
   const pull = () =>
     act("pull", async () => {
-      git = await workshopGitPull(addon.path);
+      pulling = true;
+      try {
+        git = await workshopGitPull(addon.path);
+        onpulled();
+      } finally {
+        pulling = false;
+      }
+      await refreshWorkshop().catch(() => null);
       log = await workshopGitLog(addon.path, 10);
       gitAt = new Date().toISOString();
-      await refreshWorkshop().catch(() => null);
     });
 
   let appBadge = $derived(
@@ -405,7 +427,7 @@
     </div>
   </div>
 {:else}
-  {#if !git}
+  {#if !git || loadingGit}
     <ProgressBar value={null} label={$_("ui.common.loading")} />
   {:else}
     {#if !git.has_git}

@@ -43,6 +43,7 @@ export interface CardSummary {
 export interface FolderCheck {
   folder: string;
   manifest: ManifestSummary | null;
+  manifestSha256?: string;
   card: CardSummary | null;
   catalogFolder: string;
   fileCount: number;
@@ -103,6 +104,8 @@ export interface PublishOptions {
 
 export interface PublishRequest {
   repo: string;
+  /** The workshop binds the plan and the publication to the packing it displayed. */
+  packSha256?: string[];
   useLauncherToken: boolean;
   options: PublishOptions;
 }
@@ -279,6 +282,7 @@ const ERROR_CODES = [
   "AUTHOR_ERR_PUBLISHED_CHANGE",
   "AUTHOR_ERR_UPLOAD_MISMATCH",
   "AUTHOR_ERR_LOCAL_CHANGED",
+  "AUTHOR_ERR_MANIFEST_CHANGED",
   "INVALID_TOKEN",
 ];
 

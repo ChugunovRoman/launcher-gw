@@ -55,12 +55,30 @@ fn data_dir(app: &tauri::AppHandle, name: &str) -> PathBuf {
     .join(name)
 }
 
-/// The index entry of the release of a version (the cached index of the current provider; `None` offline).
+/// The index entry of the release of a version (the cached index of the current provider; `None` offline). Without it
+/// the release of the install is not known (`[addon] game`: every version with `games` gets `gameUnknown`): logged with
+/// the reason — the index not readable, or no entry for this version (a local engine, a folder of a developer).
 async fn release_entry(service: &tauri::State<'_, Arc<Mutex<Service>>>, version: &Version) -> Option<crate::service::index::ReleaseIndexEntry> {
   let api_client = service.lock().await.api_client.clone();
-  let provider_id = api_client.current_provider().ok()?.id().to_string();
-  let index = crate::service::index::load_index(&provider_id).await.ok()?;
-  find_release(index, version)
+  let provider_id = match api_client.current_provider() {
+    Ok(p) => p.id().to_string(),
+    Err(e) => {
+      log::warn!("addons: the release of '{}' is not known: no provider of the index of releases ({:#})", version.name, e);
+      return None;
+    }
+  };
+  let index = match crate::service::index::load_index(&provider_id).await {
+    Ok(index) => index,
+    Err(e) => {
+      log::warn!("addons: the release of '{}' is not known: the index of releases of '{}' is unavailable ({:#})", version.name, provider_id, e);
+      return None;
+    }
+  };
+  let entry = find_release(index, version);
+  if entry.is_none() {
+    log::warn!("addons: the release of '{}' is not known: the index of releases has no entry for it (path '{}')", version.name, version.path);
+  }
+  entry
 }
 
 fn find_release(index: crate::service::index::ReleaseIndex, version: &Version) -> Option<crate::service::index::ReleaseIndexEntry> {
@@ -121,6 +139,8 @@ pub(crate) async fn resolve(
   let engine_state = exe.parent().and_then(crate::utils::engine::read_engine_state);
   let (api, api_source) = inst::engine_api_of(engine_state.as_ref(), version.engine_pin.as_deref(), entry.as_ref());
   let (first_party, first_party_plugins) = first_party_of_install(&version, entry.as_ref());
+  // `[addon] game` (plans/addon_game_compat/plan.md §4.2): the release of the entry and the patches on disk
+  let game_release = entry.as_ref().map(|e| inst::game_release_of(e, &installed_patch_tags(&version)));
   // The algo of the deltas: the report of the last start, else `gw_merge version` of the tool beside the engine (the
   // same library), else the constant of the launcher (merge_plan::engine_algo_with_tool)
   let layout_task = layout.clone();
@@ -132,6 +152,7 @@ pub(crate) async fn resolve(
       paths: addon_slots::addon_paths(&layout),
       layout: Some(layout.clone()),
       engine_api: api.as_deref().and_then(cat::parse_api),
+      game_release,
       first_party: (!first_party.is_empty()).then_some(first_party),
       dev_first_party: inst::dev_first_party_ids(),
       first_party_plugins,
@@ -204,6 +225,7 @@ pub(crate) async fn sources_context(
     },
     layout: None,
     engine_api: None,
+    game_release: None,
     first_party: None,
     dev_first_party: inst::dev_first_party_ids(),
     first_party_plugins: std::collections::HashMap::new(),
@@ -340,7 +362,7 @@ pub async fn addons_get_state(
       c.index
         .addons
         .iter()
-        .filter(|a| inst::needs_history(&c.index, a, r.ctx.engine_api, r.ctx.allow_beta))
+        .filter(|a| inst::needs_history(&c.index, a, r.ctx.engine_api, r.ctx.game_release.as_ref(), r.ctx.allow_beta))
         .map(move |a| (c, a.id.clone()))
     })
     .take(MAX_HISTORIES_PER_STATE)
@@ -436,6 +458,7 @@ pub async fn addons_list_installed(
     paths: addon_slots::addon_paths(&layout),
     layout: Some(layout),
     engine_api: None,
+    game_release: None,
     first_party: (!first_party.is_empty()).then_some(first_party),
     dev_first_party: inst::dev_first_party_ids(),
     first_party_plugins,
@@ -623,6 +646,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, AddonError> +
 
 /// Removes an addon (§8.4). `disableDependents` — switch off the enabled addons that need it (else refused with
 /// `ADDONS_ERR_HAS_DEPENDENTS: <ids>`); `removeSettings` — `appdata\addons\<id>\` too.
+/// With `expectedLinkPath` only disconnect that workshop folder, keeping files and settings.
 #[tauri::command]
 #[allow(non_snake_case)]
 pub async fn addons_remove(
@@ -634,15 +658,19 @@ pub async fn addons_remove(
   id: String,
   disableDependents: Option<bool>,
   removeSettings: Option<bool>,
+  expectedLinkPath: Option<String>,
 ) -> Result<Vec<AddonWarning>, String> {
   let r = resolve(&app, &app_config, &service, versionName.as_deref()).await?;
   let _guard = begin(&game_tracker, &r).await?;
+  let id = id.trim().to_ascii_lowercase();
+  if let Some(path) = expectedLinkPath {
+    return blocking(move || inst::unlink_addon(&r.ctx, &id, Path::new(&path), false)).await;
+  }
   let revoked = revoked_of(&r.ctx).await;
   let opts = RemoveOptions {
     disable_dependents: disableDependents.unwrap_or(false),
     remove_settings: removeSettings.unwrap_or(false),
   };
-  let id = id.trim().to_ascii_lowercase();
   blocking(move || inst::remove_addon(&r.ctx, &id, &opts, &revoked)).await
 }
 
@@ -1040,6 +1068,7 @@ fn refresh_before_launch_blocking(
     paths: addon_slots::addon_paths(&layout),
     layout: Some(layout),
     engine_api: None,
+    game_release: None,
     first_party: (!first_party.is_empty()).then_some(first_party),
     dev_first_party: inst::dev_first_party_ids(),
     first_party_plugins,

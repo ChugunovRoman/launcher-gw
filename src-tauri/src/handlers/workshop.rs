@@ -17,8 +17,8 @@ use tauri::{Emitter, Manager};
 use tokio::sync::Mutex;
 
 use crate::configs::AppConfig::{AppConfig, Version, WorkshopEntry, WorkshopMode};
-use crate::service::addon_install::{self as inst, AddonsContext, RemoveOptions};
-use crate::service::addon_local::{self, LocalKind, LocalRequest};
+use crate::service::addon_install::{self as inst, AddonsContext};
+use crate::service::addon_local;
 use crate::service::addon_slots::{self, GameLayout};
 use crate::service::game_tracker::GameTracker;
 use crate::service::main::Service;
@@ -140,6 +140,7 @@ fn light_ctx(layout: &GameLayout) -> AddonsContext {
     paths: addon_slots::addon_paths(layout),
     layout: Some(layout.clone()),
     engine_api: None,
+    game_release: None,
     first_party: None,
     dev_first_party: inst::dev_first_party_ids(),
     first_party_plugins: HashMap::new(),
@@ -163,9 +164,13 @@ fn linked_folders(layouts: &[(String, GameLayout, PathBuf)]) -> Vec<(String, Vec
     .collect()
 }
 
-/// The installs the folder `dir` is linked to.
-fn linked_to(linked: &[(String, Vec<(String, PathBuf)>)], dir: &Path) -> Vec<String> {
-  linked.iter().filter(|(_, list)| list.iter().any(|(_, d)| ws::same_folder(d, dir))).map(|(n, _)| n.clone()).collect()
+/// A workshop link requires both the section id and the folder.
+fn linked_to(linked: &[(String, Vec<(String, PathBuf)>)], entry: &WorkshopEntry) -> Vec<String> {
+  linked
+    .iter()
+    .filter(|(_, list)| list.iter().any(|(id, d)| *id == entry.id && ws::same_folder(d, Path::new(&entry.path))))
+    .map(|(n, _)| n.clone())
+    .collect()
 }
 
 /// The Addons API of an install (its engine, no network); `None` — unknown.
@@ -204,7 +209,7 @@ async fn view_of(app_config: &Config<'_>, entry: WorkshopEntry) -> Result<Worksh
   blocking(move || {
     let linked = linked_folders(&layouts);
     let available = git::version().is_some();
-    Ok(ws::addon_view(&entry, linked_to(&linked, Path::new(&entry.path)), available))
+    Ok(ws::addon_view(&entry, linked_to(&linked, &entry), available))
   })
   .await
 }
@@ -348,6 +353,15 @@ pub async fn workshop_env_check(app: tauri::AppHandle, app_config: Config<'_>) -
   env_check(&app, &app_config).await
 }
 
+/// Suggestions only. The wizard also works offline and accepts masks and unreleased tags.
+#[tauri::command]
+pub async fn workshop_game_releases(service: ServiceState<'_>) -> Result<Vec<String>, String> {
+  let api = service.lock().await.api_client.clone();
+  let Ok(provider) = api.current_provider() else { return Ok(Vec::new()) };
+  let Ok(index) = crate::service::index::load_index(provider.id()).await else { return Ok(Vec::new()) };
+  Ok(index.releases.into_iter().map(|r| r.tag).filter(|tag| crate::service::addon_catalog::parse_game_item(tag).is_ok()).collect())
+}
+
 #[tauri::command]
 pub async fn workshop_set_git_identity(app: tauri::AppHandle, app_config: Config<'_>, name: String, email: String) -> Result<EnvCheck, String> {
   let (name, email) = (name.trim().to_string(), email.trim().to_string());
@@ -385,7 +399,7 @@ pub async fn workshop_list(app_config: Config<'_>) -> Result<Vec<WorkshopAddon>,
   blocking(move || {
     let linked = linked_folders(&layouts);
     let available = git::version().is_some();
-    Ok(entries.iter().map(|e| ws::addon_view(e, linked_to(&linked, Path::new(&e.path)), available)).collect())
+    Ok(entries.iter().map(|e| ws::addon_view(e, linked_to(&linked, e), available)).collect())
   })
   .await
 }
@@ -553,28 +567,33 @@ pub async fn workshop_forget(app_config: Config<'_>, path: String) -> Result<(),
   cfg.save().map_err(|e| werr(ws::ERR_IO, format!("config: {:#}", e)))
 }
 
-/// Unlinks the addon `id` from the install `version` (its section of `addons.ltx`; the folder stays).
-async fn unlink(app: &tauri::AppHandle, app_config: &Config<'_>, service: &ServiceState<'_>, game_tracker: &tauri::State<'_, Arc<GameTracker>>, version: &str, id: &str) -> Result<(), String> {
-  let r = crate::handlers::addons::resolve(app, app_config, service, Some(version)).await?;
-  let _guard = crate::handlers::addons::begin(game_tracker, &r).await?;
-  let revoked = crate::handlers::addons::revoked_of(&r.ctx).await;
-  let (ctx, id) = (r.ctx.clone(), id.to_string());
-  blocking(move || {
-    inst::remove_addon(&ctx, &id, &RemoveOptions { disable_dependents: true, remove_settings: false }, &revoked).map_err(|e| e.to_string())
-  })
-  .await?;
-  Ok(())
+fn check_folder_id(dir: &Path, id: &str) -> Result<(), String> {
+  match ws::read_manifest_id(dir) {
+    None => Err(werr(ws::ERR_NOT_ADDON, dir.display())),
+    Some(found) if found != id => Err(werr(ws::ERR_ID_MISMATCH, found)),
+    Some(_) => Ok(()),
+  }
 }
 
-/// Links the folder `dir` into the install `version` again (`addons_install_local(kind = link)`).
-async fn link(app: &tauri::AppHandle, app_config: &Config<'_>, service: &ServiceState<'_>, game_tracker: &tauri::State<'_, Arc<GameTracker>>, version: &str, id: &str, dir: &Path) -> Result<(), String> {
+/// Retarget the exact workshop link in place, or disconnect it before deleting the folder.
+async fn edit_link(
+  app: &tauri::AppHandle,
+  app_config: &Config<'_>,
+  service: &ServiceState<'_>,
+  game_tracker: &tauri::State<'_, Arc<GameTracker>>,
+  version: &str,
+  entry: &WorkshopEntry,
+  new_dir: Option<&Path>,
+) -> Result<(), String> {
   let r = crate::handlers::addons::resolve(app, app_config, service, Some(version)).await?;
   let _guard = crate::handlers::addons::begin(game_tracker, &r).await?;
-  let req = LocalRequest { kind: LocalKind::Link, path: dir.to_path_buf(), replace: false, expected_id: Some(id.to_string()) };
-  let ctx = r.ctx.clone();
+  let (id, old_dir, new_dir) = (entry.id.clone(), PathBuf::from(&entry.path), new_dir.map(Path::to_path_buf));
   blocking(move || {
-    let progress = |_e: inst::ProgressEvent| {};
-    addon_local::install_local(&ctx, None, &req, &progress).map(|_| ()).map_err(|e| e.to_string())
+    match new_dir {
+      Some(dir) => addon_local::relocate_link(&r.ctx, &id, &old_dir, &dir),
+      None => inst::unlink_addon(&r.ctx, &id, &old_dir, true).map(|_| ()),
+    }
+    .map_err(|e| e.to_string())
   })
   .await
 }
@@ -606,33 +625,16 @@ pub async fn workshop_relocate(
     return Err(werr(ws::ERR_UNSAFE_PATH, g.display()));
   }
   let (dir_b, id) = (new_dir.clone(), entry.id.clone());
-  blocking(move || match ws::read_manifest_id(&dir_b) {
-    None => Err(werr(ws::ERR_NOT_ADDON, dir_b.display())),
-    Some(found) if found != id => Err(werr(ws::ERR_ID_MISMATCH, found)),
-    Some(_) => Ok(()),
-  })
-  .await?;
-  // The installs the old folder is linked to (by the id and the old path)
-  let old_dir = PathBuf::from(&entry.path);
-  let (old_b, id_b) = (old_dir.clone(), entry.id.clone());
-  let relink: Vec<String> = blocking(move || {
-    Ok(
-      linked_folders(&layouts)
-        .into_iter()
-        .filter(|(_, list)| list.iter().any(|(i, d)| *i == id_b && ws::same_folder(d, &old_b)))
-        .map(|(n, _)| n)
-        .collect(),
-    )
+  let entry_b = entry.clone();
+  let relink = blocking(move || {
+    check_folder_id(&dir_b, &id)?;
+    Ok(linked_to(&linked_folders(&layouts), &entry_b))
   })
   .await?;
   let new_text = new_dir.to_string_lossy().into_owned();
   let updated = update_entry(&app_config, &entry.path, |e| e.path = new_text.clone()).await?;
   for version in relink {
-    let result = async {
-      unlink(&app, &app_config, &service, &game_tracker, &version, &entry.id).await?;
-      link(&app, &app_config, &service, &game_tracker, &version, &entry.id, &new_dir).await
-    }
-    .await;
+    let result = edit_link(&app, &app_config, &service, &game_tracker, &version, &entry, Some(&new_dir)).await;
     // The view of the result has the installs it is linked to: the frontend tells the author which ones are lost
     if let Err(e) = result {
       log::warn!("workshop: {} is not linked to {} again: {}", entry.id, version, e);
@@ -665,22 +667,35 @@ pub async fn workshop_delete(
   let game = game_dirs(&layouts);
   let protected = protected_dirs(&app);
   let (dir_b, root_b) = (dir.clone(), root.clone());
+  let id = entry.id.clone();
   let unpushed = blocking(move || {
     ws::check_deletable(&dir_b, &game, root_b.as_deref().map(Path::new))?;
     ws::check_not_protected(&dir_b, &protected, &others)?;
+    check_folder_id(&dir_b, &id)?;
     Ok(if git::has_git_dir(&dir_b) && git::version().is_some() { git::unpushed(&dir_b).unwrap_or(0) } else { 0 })
   })
   .await?;
   if unpushed > 0 && !force.unwrap_or(false) {
     return Err(werr(ws::ERR_UNPUSHED, unpushed));
   }
-  let dir_b = dir.clone();
-  let linked = blocking(move || Ok(linked_to(&linked_folders(&layouts), &dir_b))).await?;
+  let entry_b = entry.clone();
+  let linked = blocking(move || {
+    let links = linked_folders(&layouts);
+    if links.iter().flat_map(|(_, list)| list).any(|(id, d)| *id != entry_b.id && ws::same_folder(d, Path::new(&entry_b.path))) {
+      return Err(werr(inst::ERR_LINK_CHANGED, &entry_b.id));
+    }
+    Ok(linked_to(&links, &entry_b))
+  })
+  .await?;
   for version in &linked {
-    unlink(&app, &app_config, &service, &game_tracker, version, &entry.id).await?;
+    edit_link(&app, &app_config, &service, &game_tracker, version, &entry, None).await?;
   }
-  let dir_b = dir.clone();
-  blocking(move || ws::remove_dir_force(&dir_b)).await?;
+  let id = entry.id.clone();
+  blocking(move || {
+    check_folder_id(&dir, &id)?;
+    ws::remove_dir_force(&dir)
+  })
+  .await?;
   log::info!("workshop: deleted the folder of {} ({:?}), unlinked from {:?}", entry.id, entry.path, linked);
   let mut cfg = app_config.lock().await;
   if let Some(i) = entry_index(&cfg, &entry.path) {
@@ -987,6 +1002,11 @@ pub async fn workshop_create_own_repo(app: tauri::AppHandle, app_config: Config<
       if !ws::repo_of_remote(&remote).is_some_and(|r| r.eq_ignore_ascii_case(&full_b)) {
         return Err(werr(ws::ERR_OTHER_REMOTE, remote));
       }
+    } else if git::has_git_dir(&dir_b) {
+      // Avoid creating a public repo or changing local workflows when the history is already unsuitable.
+      if let Some(tip) = git::head(&dir_b) {
+        git::check_card_history(&dir_b, &tip, None)?;
+      }
     }
     let card = ws::read_card(&dir_b)?;
     Ok(first_lang(&card.summary))
@@ -1015,7 +1035,7 @@ pub async fn workshop_create_own_repo(app: tauri::AppHandle, app_config: Config<
     }
     let mut paths = git::card_files(&dir_b);
     if no_index {
-      paths.extend(ws::remove_template_workflows(&dir_b));
+      paths.extend(ws::remove_template_workflows(&dir_b)?);
     }
     paths.extend(git::card_paths_to_commit(&dir_b)?);
     paths.sort();

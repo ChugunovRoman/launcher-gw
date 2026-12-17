@@ -7,7 +7,7 @@
   import CompatTag from "./CompatTag.svelte";
   import ActionMenu from "./ActionMenu.svelte";
   import { addonCovers, coverKey, tileCover } from "../../lib/addonPage";
-  import { isBadCompat, ownsFolder, type InstalledView } from "../../lib/addons";
+  import { isBadCompat, isBlockedCompat, ownsFolder, type InstalledView } from "../../lib/addons";
   import { addonsUi, installedActions, installedSource, trustLabel, type AddonsCtl } from "./addonsCtl.svelte";
 
   let { ctl, a, onOpen }: { ctl: AddonsCtl; a: InstalledView; onOpen: () => void } = $props();
@@ -43,6 +43,8 @@
     else if (a.catalogStatus === "blocked") list.push({ text: $_("app.addons.blockedHint"), tone: "warn" });
     if (a.reportState === "failed") list.push({ text: $_("app.addons.failed", { values: { reason: a.reportReason ?? "" } }), tone: "bad" });
     if (a.error) list.push({ text: $_("app.addons.brokenFolder", { values: { error: a.error } }), tone: "bad" });
+    // `[addon] game`: not for this release (or none named) — a warning only, the game still loads it
+    if (isBlockedCompat(a.compat)) list.push({ text: $_(`app.addons.compatHint.${a.compat}`), tone: "warn" });
     if (a.linked) list.push({ text: $_("app.addons.linkedFolder", { values: { dir: a.dir } }), tone: "dim" });
     else if (a.trust === "local" && !ownsFolder(a)) list.push({ text: $_("app.addons.localFolder", { values: { dir: a.dir } }), tone: "dim" });
     if (a.before.length > 0) list.push({ text: $_("app.addons.loadsAfter", { values: { list: a.before.join(", ") } }), tone: "dim" });
@@ -92,7 +94,7 @@
         <Badge tone="red">{$_(`app.addons.sources.state.${a.sourceState}`, { default: a.sourceState })}</Badge>
       {/if}
       {#if a.pinned}<Badge>{$_("app.addons.pinned")}</Badge>{/if}
-      {#if a.compat !== "compatible"}<CompatTag compat={a.compat} />{/if}
+      {#if a.compat !== "compatible"}<CompatTag compat={a.compat} games={a.games} />{/if}
       {#if a.plugin}
         {#if !a.plugin.sha256}
           <Badge>{$_("app.addons.plugin.noBuild")}</Badge>

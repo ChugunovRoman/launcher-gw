@@ -23,7 +23,7 @@
   import { routeParams, goBack } from "../store/menu";
   import { localVersions } from "../store/main";
   import { selectedVersion as launchVersion } from "../store/upload";
-  import { cardCompat, dependsIds, ownsFolder, sizeText, type AddonDetails } from "../lib/addons";
+  import { cardCompat, cardGames, dependsIds, ownsFolder, sizeText, type AddonDetails } from "../lib/addons";
   import { createDetailsLoader, createReplacesLoader, openUrl } from "../lib/addonPage";
 
   const ctl = new AddonsCtl();
@@ -222,7 +222,7 @@
           {:else}
             <Badge>{$_("ui.addons.page.notInstalled")}</Badge>
           {/if}
-          {#if available}<CompatTag compat={cardCompat(available)} />{:else if installed && installed.compat !== "compatible"}<CompatTag compat={installed.compat} />{/if}
+          {#if available}<CompatTag compat={cardCompat(available)} games={cardGames(available)} />{:else if installed && installed.compat !== "compatible"}<CompatTag compat={installed.compat} games={installed.games} />{/if}
           {#if details && details.status !== "listed"}
             <Badge tone="red">{$_(`app.addons.status.${details.status}`, { default: details.status })}</Badge>
           {/if}
@@ -340,7 +340,7 @@
                 <dd>{$_("app.addons.plan.sizes", { values: { download: sizeText(shown.downloadSize, t), unpacked: sizeText(shown.size, t) } })}</dd>
                 <dt>{$_("ui.addons.page.api")}</dt>
                 <dd class="val">{shown.api || "—"}{#if shown.pluginApi}&nbsp;· {$_("ui.addons.page.pluginApi", { values: { api: shown.pluginApi } })}{/if}</dd>
-                <dt>{$_("ui.addons.page.compat")}</dt><dd><CompatTag compat={shown.compat} /></dd>
+                <dt>{$_("ui.addons.page.compat")}</dt><dd><CompatTag compat={shown.compat} games={shown.games} /></dd>
                 {#if details.permission || details.license}
                   <dt>{$_("app.addons.card.license")}</dt>
                   <dd>

@@ -52,7 +52,7 @@
         <div class="head">
           <button class="ver" onclick={() => (selected = v.v)} title={$_("ui.addons.page.selectVersion")}>{v.v}</button>
           {#if v.date}<span class="date">{v.date}</span>{/if}
-          <CompatTag compat={v.compat} />
+          <CompatTag compat={v.compat} games={v.games} />
           {#if v.pre}<Badge tone="amber">{$_("app.addons.beta")}</Badge>{/if}
           {#if v.breaksSaves}<Badge tone="red">{$_("app.addons.breaksSaves")}</Badge>{/if}
           {#if v.yanked}<Badge tone="red">{$_("app.addons.yanked")}</Badge>{/if}
@@ -81,6 +81,7 @@
           {/if}
         </div>
         {#if v.depends}<div class="dep">{$_("app.addons.card.depends")} <span class="mono">{v.depends}</span></div>{/if}
+        {#if v.games}<div class="dep">{$_("app.addons.card.games", { values: { games: v.games } })}</div>{/if}
         {#if v.notes && openNotes[v.v]}
           <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
           <div class="notes" onclick={onMarkdownClick} onauxclick={onMarkdownClick}>{@html addonMarkdown(v.notes)}</div>

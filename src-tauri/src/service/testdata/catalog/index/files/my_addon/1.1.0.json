@@ -2,7 +2,7 @@
   "files": [
     {
       "path": "addon.ltx",
-      "size": 121
+      "size": 143
     },
     {
       "path": "gamedata/scripts/my_addon_main.script",

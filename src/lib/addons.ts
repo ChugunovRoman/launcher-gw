@@ -12,8 +12,19 @@ import DOMPurify from "dompurify";
 // A dev mock of the commands (no catalog, no game needed): `VITE_ADDONS_MOCK=1 npm run tauri dev` — see
 // ./addonsMock.ts. Vite drops it from a release build (`import.meta.env.DEV` is false there).
 
-/** 11 §6: the compatibility of a version with the Addons API of the install. */
-export type Compat = "compatible" | "unknown" | "engineUnknown" | "needsNewerGame" | "needsAddonUpdate";
+/**
+ * 11 §6: the compatibility of a version with the Addons API of the install; `otherGame` / `noGame` / `gameUnknown` —
+ * with the release of the game of the install (`[addon] game`, plans/addon_game_compat/plan.md §4.2).
+ */
+export type Compat =
+  | "compatible"
+  | "unknown"
+  | "engineUnknown"
+  | "needsNewerGame"
+  | "needsAddonUpdate"
+  | "otherGame"
+  | "noGame"
+  | "gameUnknown";
 /** The label of a card of the catalog: a `Compat`, or no version to install at all (beta only, revoked, blocked). */
 export type CardCompat = Compat | "unavailable";
 export type EngineApiSource = "engineState" | "index" | "unknown";
@@ -34,6 +45,8 @@ export interface VersionView {
   api: string;
   pluginApi: string;
   compat: Compat;
+  /** `[addon] game` of the version: the releases of the game it is made for (`a, b >= patch`); "" — not set. */
+  games: string;
   breaksSaves: boolean;
   /** Unpacked. */
   size: number;
@@ -104,6 +117,8 @@ export interface InstalledView {
   catalog: string | null;
   pinned: boolean;
   compat: Compat;
+  /** `[addon] game` of its addon.ltx: the releases of the game it is made for; "" — not set. */
+  games: string;
   update: string | null;
   /** blocked | revoked by its catalog. */
   catalogStatus: string | null;
@@ -562,6 +577,11 @@ export function removeAddon(id: string, disableDependents: boolean, removeSettin
   return call<AddonWarning[]>("addons_remove", { versionName: opt(versionName), id, disableDependents, removeSettings });
 }
 
+/** Workshop disconnect: only the explicit link to this folder may be removed. */
+export function unlinkAddon(id: string, expectedLinkPath: string, versionName: string): Promise<AddonWarning[]> {
+  return call<AddonWarning[]>("addons_remove", { versionName, id, expectedLinkPath });
+}
+
 export function setAddonEnabled(id: string, enabled: boolean, versionName?: string): Promise<AddonWarning[]> {
   return call<AddonWarning[]>("addons_set_enabled", { versionName: opt(versionName), id, enabled });
 }
@@ -815,6 +835,7 @@ const KNOWN_ERROR_CODES = [
   "ADDONS_ERR_SOURCE_CHANGED",
   "ADDONS_ERR_PLAN_CHANGED",
   "ADDONS_ERR_ID_TAKEN",
+  "ADDONS_ERR_LINK_CHANGED",
   "ADDONS_ERR_RESERVED_ID",
 ];
 
@@ -859,6 +880,8 @@ export function cardCompat(a: AvailableView): CardCompat {
   const usable = a.versions.filter((v) => !v.revoked && !v.yanked);
   if (usable.some((v) => v.compat === "needsNewerGame")) return "needsNewerGame";
   if (usable.some((v) => v.compat === "needsAddonUpdate")) return "needsAddonUpdate";
+  if (usable.some((v) => v.compat === "otherGame")) return "otherGame";
+  if (usable.some((v) => v.compat === "noGame")) return "noGame";
   return "unavailable";
 }
 
@@ -867,9 +890,24 @@ export function isBadCompat(c: CardCompat | Compat | null | undefined): boolean 
   return c === "needsNewerGame" || c === "needsAddonUpdate" || c === "unavailable";
 }
 
-/** Grey labels: the engine decides at the start. */
+/**
+ * Yellow labels: not installed here from the catalog — made for another release of the game, or the release is not
+ * named (`[addon] game`). Not broken: an installed one still loads (the engine does not read the key).
+ */
+export function isBlockedCompat(c: CardCompat | Compat | null | undefined): boolean {
+  return c === "otherGame" || c === "noGame";
+}
+
+/** Grey labels: the engine decides at the start, or the release of the install is not known. */
 export function isUnknownCompat(c: CardCompat | Compat | null | undefined): boolean {
-  return c === "unknown" || c === "engineUnknown";
+  return c === "unknown" || c === "engineUnknown" || c === "gameUnknown";
+}
+
+/** `games` of the version the label of a card ([`cardCompat`]) is about: the recommended one, else the first of that label. */
+export function cardGames(a: AvailableView): string {
+  const compat = cardCompat(a);
+  const v = a.recommended ? a.versions.find((x) => x.v === a.recommended) : a.versions.find((x) => !x.revoked && !x.yanked && x.compat === compat);
+  return v?.games ?? "";
 }
 
 /** MAJOR.MINOR.PATCH of addons (a broken one is the lowest), as the backend's `cmp_versions`. */

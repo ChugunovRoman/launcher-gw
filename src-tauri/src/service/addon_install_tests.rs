@@ -165,6 +165,8 @@ fn game(name: &str) -> Game {
     },
     layout: None,
     engine_api: cat::parse_api("0.1.0"),
+    // The release every version of the fixture is made for (`games` of testdata/catalog)
+    game_release: Some(cat::GameRelease { tag: "Global-War-Dev".into(), ..Default::default() }),
     first_party: Some(vec!["gw_npc".into(), "gw_eoc".into()]),
     dev_first_party: Vec::new(),
     first_party_plugins: first_party_plugin_hashes([Some(&shipped[..])]),
@@ -256,6 +258,13 @@ async fn install_with_dependency_makes_the_first_list() {
   let card = view.available.iter().find(|a| a.id == "my_addon").unwrap();
   assert_eq!((card.recommended.as_deref(), card.installed_version.as_deref(), card.stars), (Some("1.1.0"), Some("1.1.0"), Some(5)));
   assert_eq!(card.versions[0].compat, Compat::NeedsNewerGame);
+  assert_eq!(card.versions[0].games, "Global-War-Dev");
+  // `[addon] game` of the installed: an official addon is of its release; a local one without the key gets a mark,
+  // it is not failed (the engine does not read the key)
+  let compat_of = |id: &str| view.installed.iter().find(|a| a.id == id).unwrap().compat;
+  assert_eq!(compat_of("gw_npc"), Compat::Compatible);
+  assert_eq!(compat_of("my_local"), Compat::NoGame);
+  assert!(!launch_warning(&view).failed.contains(&"my_local".to_string()));
 }
 
 #[tokio::test]
@@ -623,14 +632,23 @@ async fn an_older_version_hidden_by_latest_comes_from_the_history() {
   };
   let latest = vec![version("1.6.0", "0.1.3"), version("1.0.0", "")];
   let engine = cat::parse_api("0.1.0");
-  let chosen = cat::select_version(&latest, engine, false, None);
+  let dev = cat::GameRelease { tag: "Global-War-Dev".into(), ..Default::default() };
+  let chosen = cat::select_version(&latest, engine, Some(&dev), false, None);
   assert_eq!(chosen.map(|v| v.v.as_str()), Some("1.0.0"));
   // 1.6.0 needs 0.1.3 of the same major: 1.5.0 of the history may fit
-  assert!(cat::latest_may_hide(&latest, chosen, engine, false, None));
+  assert!(cat::latest_may_hide(&latest, chosen, engine, Some(&dev), false, None));
   // Another major: nothing of it fits either
   let other = vec![version("2.0.0", "0.2.0"), version("1.0.0", "")];
-  let chosen = cat::select_version(&other, engine, false, None);
-  assert!(!cat::latest_may_hide(&other, chosen, engine, false, None));
+  let chosen = cat::select_version(&other, engine, Some(&dev), false, None);
+  assert!(!cat::latest_may_hide(&other, chosen, engine, Some(&dev), false, None));
+  // Made for another release of the game: `latest` has the newest for this release too (grouped by the major and
+  // `games`), the history is not needed
+  let mut alpha = version("1.6.0", "0.1.0");
+  alpha.games = "0.4-Alpha".into();
+  let for_alpha = vec![alpha, version("1.0.0", "")];
+  let chosen = cat::select_version(&for_alpha, engine, Some(&dev), false, None);
+  assert_eq!(chosen.map(|v| v.v.as_str()), Some("1.0.0"));
+  assert!(!cat::latest_may_hide(&for_alpha, chosen, engine, Some(&dev), false, None));
   // History paths: only history/<id>.<hash8>.json of the addon
   assert!(cat::is_history_path("my_addon", "history/my_addon.0123abcd.json"));
   for bad in ["history/other.0123abcd.json", "history/my_addon.json", "/Users/x/my_addon.0123abcd.json", "history/my_addon.0123abcd.json/../x"] {
@@ -696,6 +714,18 @@ async fn compatibility_decides_the_version() {
   let plan = plan_of(&g, None).await.unwrap();
   assert_eq!(plan.steps.last().unwrap().version, "2.0.0");
   assert!(plan.warnings.iter().any(|w| w.code() == "engineApiUnknown"));
+  // The release of the game (`[addon] game`): another one — nothing to install; not known — installed, grey
+  g.ctx.engine_api = cat::parse_api("0.1.0");
+  g.ctx.game_release = Some(cat::GameRelease { tag: "0.4-Alpha".into(), ..Default::default() });
+  let e = plan_of(&g, None).await.unwrap_err();
+  assert_eq!(e.code, ERR_NO_COMPATIBLE_VERSION);
+  assert!(e.detail.contains("game 0.4-Alpha"), "{}", e.detail);
+  assert_eq!(plan_of(&g, Some("1.1.0")).await.unwrap_err().code, ERR_INCOMPATIBLE);
+  g.ctx.game_release = None;
+  let plan = plan_of(&g, None).await.unwrap();
+  assert_eq!(plan.steps.last().unwrap().version, "1.1.0");
+  assert_eq!(plan.steps.last().unwrap().compat, Some(Compat::GameUnknown));
+  assert!(plan.warnings.iter().any(|w| w.code() == "gameUnknown"));
 }
 
 #[tokio::test]
@@ -931,6 +961,96 @@ async fn catalog_offline_and_stale() {
   assert_eq!(ids, ["big_pack", "my_addon"]);
 }
 
+/// A compatibility patch the launcher made (no `[addon] game`, marker `source = local`) is of this install: no mark of
+/// the release; the same folder without the launcher's marker gets `noGame`.
+#[test]
+fn a_patch_of_the_launcher_has_no_release_mark() {
+  use crate::service::merge_patch;
+  let g = game("own_patch");
+  let manifest = merge_patch::manifest_text("patch_mix", "1.0.0", "Patch", &["my_local".to_string(), "gw_npc".to_string()]);
+  for id in ["patch_mix", "patch_copy"] {
+    write(&g.ctx.paths.addons_dir.join(id).join("addon.ltx"), manifest.replace("patch_mix", id).as_bytes());
+  }
+  let marker = format!(r#"{{"schema":1,"id":"patch_mix","source":"{}","version":"1.0.0"}}"#, crate::service::addon_local::SOURCE_LOCAL);
+  write(&g.ctx.paths.addons_dir.join("patch_mix").join(MARKER_FILE), marker.as_bytes());
+  let view = overview(&g.ctx, None::<&LoadedCatalog>, &HashMap::new(), "en");
+  let compat_of = |id: &str| view.installed.iter().find(|a| a.id == id).unwrap().compat;
+  assert_eq!(compat_of("patch_mix"), Compat::Unknown);
+  assert_eq!(compat_of("patch_copy"), Compat::NoGame);
+}
+
+/// `[addon] game`: the release of an install is its entry of the index of releases, the patches by `base_patch`.
+#[test]
+fn the_release_of_an_install() {
+  use crate::service::index::ReleaseIndexEntry;
+  // The patches of the index out of order: p3 on p2, p1 first, p2 on p1
+  let entry: ReleaseIndexEntry = serde_json::from_str(
+    r#"{"name":"GW","path":"gw","tag":"Global-War-Dev","manifest":"m",
+        "patches":[{"tag":"p3","base_patch":"p2"},{"tag":"p1","base_patch":null},{"tag":"p2","base_patch":"p1"}]}"#,
+  )
+  .unwrap();
+  let release = game_release_of(&entry, &["p2".to_string()]);
+  assert_eq!(release.tag, "Global-War-Dev");
+  assert!(release.has_patch_or_later("p1") && release.has_patch_or_later("p2") && !release.has_patch_or_later("p3"));
+  assert!(game_release_of(&entry, &["P3".into()]).has_patch_or_later("P1"));
+  // An installed patch the index does not have: no condition holds by it
+  let outside = game_release_of(&entry, &["p9".to_string()]);
+  assert!(!outside.has_patch_or_later("p1") && !outside.has_patch_or_later("p9"));
+}
+
+#[test]
+fn patch_cycles_and_missing_bases_do_not_imply_other_patches() {
+  use crate::service::index::ReleaseIndexEntry;
+  let based: ReleaseIndexEntry = serde_json::from_str(
+    r#"{"name":"GW","path":"gw","tag":"v1","manifest":"m","patches":[{"tag":"a","base_patch":"v1"},{"tag":"b","base_patch":"a"},
+        {"tag":"x","base_patch":"Y"},{"tag":"y","base_patch":"x"},{"tag":"z","base_patch":"y"}]}"#,
+  )
+  .unwrap();
+  let release = game_release_of(&based, &["x".into(), "z".into(), "b".into()]);
+  assert!(release.has_patch_or_later("x") && release.has_patch_or_later("z"));
+  assert!(!release.has_patch_or_later("y"));
+  assert!(release.has_patch_or_later("a"));
+  assert!(!release.has_patch_or_later("v1"), "the release itself is not a patch");
+  assert!(!game_release_of(&based, &["y".into()]).has_patch_or_later("a"));
+}
+
+#[test]
+fn a_self_referencing_patch_is_a_separate_root_even_when_published_later() {
+  use crate::service::index::ReleaseIndexEntry;
+  let own: ReleaseIndexEntry = serde_json::from_str(
+    r#"{"name":"GW","path":"gw","tag":"Global-War-Dev","manifest":"m","patches":[
+        {"tag":"0.5.5-patch3","base_patch":"0.5.5-PATCH3","published_at":"2026-03-01T00:00:00Z"},
+        {"tag":"0.5.5-patch2","base_patch":"0.5.5-patch1","published_at":"2026-02-01T00:00:00Z"},
+        {"tag":"0.5.5-patch1","base_patch":null,"published_at":"2026-01-01T00:00:00Z"}]}"#,
+  )
+  .unwrap();
+  let only3 = game_release_of(&own, &["0.5.5-patch3".into()]);
+  assert!(only3.has_patch_or_later("0.5.5-patch3") && !only3.has_patch_or_later("0.5.5-patch2"));
+  let on3 = game_release_of(&own, &["0.5.5-patch1".into(), "0.5.5-patch2".into(), "0.5.5-patch3".into()]);
+  assert!(on3.has_patch_or_later("0.5.5-patch3") && on3.has_patch_or_later("0.5.5-patch1"));
+  let on2 = game_release_of(&own, &["0.5.5-patch2".to_string()]);
+  assert!(!on2.has_patch_or_later("0.5.5-patch3") && on2.has_patch_or_later("0.5.5-patch2"));
+}
+
+#[test]
+fn patch_requirements_do_not_cross_roots_or_sibling_branches() {
+  use crate::service::index::ReleaseIndexEntry;
+  let roots: ReleaseIndexEntry = serde_json::from_str(
+    r#"{"name":"GW","path":"gw","tag":"v1","manifest":"m","patches":[{"tag":"r1","base_patch":null},{"tag":"a","base_patch":"r1"},
+        {"tag":"r2","base_patch":null},{"tag":"b","base_patch":" R2 "},{"tag":"c","base_patch":"r2"},{"tag":"d","base_patch":"C"}]}"#,
+  )
+  .unwrap();
+  let on_b = game_release_of(&roots, &["B".into()]);
+  assert!(on_b.has_patch_or_later("r2") && on_b.has_patch_or_later("b"));
+  assert!(!on_b.has_patch_or_later("a") && !on_b.has_patch_or_later("r1"));
+  assert!(!on_b.has_patch_or_later("c"));
+  assert_eq!(cat::games_compat("v1 >= a", Some(&on_b)), Some(Compat::OtherGame));
+  assert!(!game_release_of(&roots, &["a".into()]).has_patch_or_later("b"));
+  let both = game_release_of(&roots, &["d".into(), "a".into(), "unknown".into()]);
+  assert!(both.has_patch_or_later("R1") && both.has_patch_or_later("r2") && both.has_patch_or_later("c"));
+  assert!(!both.has_patch_or_later("b") && !both.has_patch_or_later("unknown"));
+}
+
 #[test]
 fn engine_api_of_an_install() {
   use crate::service::index::ReleaseIndexEntry;
@@ -1028,14 +1148,14 @@ async fn update_and_recommended_count_the_history_and_skip_revoked() {
     (installed, card)
   };
   assert_eq!(lib_of(&overview(&g.ctx, Some(&c), &none, "en")), (Some("1.1.0".into()), Some("1.1.0".into())));
-  assert!(!needs_history(&c.index, c.index.find("my_lib").unwrap(), g.ctx.engine_api, false));
+  assert!(!needs_history(&c.index, c.index.find("my_lib").unwrap(), g.ctx.engine_api, g.ctx.game_release.as_ref(), false));
 
   // 1.1.0 revoked: no update to it; the history has 1.0.0 (installed already)
   let mut revoked = c.clone();
   let sha = revoked.index.find("my_lib").unwrap().latest[0].assets[0].sha256.clone();
   revoked.index.revoked_sha256.push(sha);
   let lib = revoked.index.find("my_lib").unwrap();
-  assert!(needs_history(&revoked.index, lib, g.ctx.engine_api, false));
+  assert!(needs_history(&revoked.index, lib, g.ctx.engine_api, g.ctx.game_release.as_ref(), false));
   assert_eq!(lib_of(&overview(&g.ctx, Some(&revoked), &none, "en")), (None, None));
   let history = load_history(&http, &g.ctx, &revoked, "my_lib").await.unwrap();
   let histories: HashMap<String, Vec<CatalogVersion>> = [(history_key(cat::OFFICIAL_SOURCE_ID, "my_lib"), history)].into_iter().collect();

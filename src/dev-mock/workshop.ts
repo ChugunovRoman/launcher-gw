@@ -88,7 +88,7 @@ function card(name: string, nameEn: string, summary: string, summaryEn: string, 
     homepage: "",
     source: "",
     donate: "",
-    description: { ru: "", en: "" },
+    description: {},
     icon: null,
     screenshots: [],
     ...more,
@@ -96,7 +96,7 @@ function card(name: string, nameEn: string, summary: string, summaryEn: string, 
 }
 
 function manifest(id: string, version: string, type: string, more: any = {}) {
-  return { id, version, type, api_min: "1.6.0", depends: [], load_after: [], conflicts: [], capabilities: [], lua_entry: type === "script" ? `${id}_main` : null, ...more };
+  return { id, version, type, api_min: "1.6.0", game: "Global-War-Dev", depends: [], load_after: [], conflicts: [], capabilities: [], lua_entry: type === "script" ? `${id}_main` : null, ...more };
 }
 
 const state = {
@@ -140,7 +140,6 @@ if (!isEmpty) {
         donate: "http://boosty.to/ivan-petrov",
         description: {
           ru: "## Оружейный пак «Вектор»\n\nСемь новых стволов на базе платформы «Вектор»:\n\n- **Вектор-9** — компактный ПП под 9×19\n- **Вектор-СР** — снайперская модификация\n- модули: прицелы, глушители, магазины\n\nТребует Global War 0.9.4+.",
-          en: "",
         },
         icon: vector,
         screenshots: [shot(28, 1), shot(200, 2), shot(90, 3)],
@@ -149,6 +148,7 @@ if (!isEmpty) {
         depends: ["gwd_weapons_core >= 1.0"],
         load_after: ["companion_plus", "armor_hd"],
         conflicts: ["old_vector_pack"],
+        game: null,
       }),
       dirty: [" M catalog/catalog.ltx", "?? catalog/screenshots/03.jpg"],
       log: [{ hash: "a1f3c09e5d2b47a8c1f0e9d8b7a6c5d4e3f2a1b0", message: "Create vector_weapons from the template", author: LOGIN, date: iso(60 * 26), pushed: false }],
@@ -156,7 +156,7 @@ if (!isEmpty) {
         { level: "warning", code: "package_long_path", message: "The path is 182 characters: inside the game folder it may exceed MAX_PATH.", path: "gamedata/textures/wpn/vector/wpn_vector_sr_scope_reticle_illuminated_bump#.dds" },
         { level: "warning", code: "catalog_http_link", message: "donate = http://boosty.to/ivan-petrov", path: "catalog/catalog.ltx" },
         { level: "note", code: "catalog_default_license", message: "CC-BY-NC-4.0 comes from the template.", path: "catalog/catalog.ltx" },
-        { level: "note", code: "manifest_game_reserved", message: "[addon] game is reserved; api_min sets the compatibility.", path: "addon.ltx" },
+        { level: "warning", code: "manifest_no_game", message: "[addon] game is not set: the launcher does not install an addon without [addon] game.", path: "addon.ltx" },
       ],
     },
   );
@@ -291,8 +291,8 @@ async function create(req: any) {
   await step("git", `git init --initial-branch=main · git add addon.ltx catalog README.md .github .gitignore · git commit -m "Create ${id} from the template"`, 700);
   const a = addon(id, req.name, "0.1.0", req.type, { path, mode: "none" });
   put(a, {
-    card: card(req.name, req.name_en ?? "", req.summary ?? "", "", { authors: req.authors ?? "", maintainers: req.maintainer ?? "", license: req.license, description: { ru: req.description ?? "", en: "" } }),
-    manifest: manifest(id, "0.1.0", req.type),
+    card: card(req.name, req.name_en ?? "", req.summary ?? "", "", { authors: req.authors ?? "", maintainers: req.maintainer ?? "", license: req.license, description: { "": req.description ?? "" } }),
+    manifest: manifest(id, "0.1.0", req.type, { game: req.game ?? "Global-War-Dev" }),
   });
   await step("list", "workshop.addons", 150);
   return a;
@@ -309,6 +309,7 @@ let opSeq = 100;
 
 const handlers: Record<string, (a: Args) => unknown> = {
   workshop_env_check: () => envCheck(),
+  workshop_game_releases: () => ["Global-War-Dev", "0.4-Alpha"],
   workshop_set_git_identity: ({ name, email }) => {
     state.gitName = name;
     state.gitEmail = email;
@@ -513,6 +514,7 @@ function authorFor(cmd: string, args: Args): { handled: boolean; value?: unknown
   const m = x.manifest;
   const check = () => ({
     folder: a.path,
+    manifestSha256: JSON.stringify(m), // Stand-in for the backend digest. Only equality matters here.
     manifest: { id: a.id, version: m.version, typeName: m.type, apiMin: m.api_min ?? "", depends: m.depends.join(", "), hasPlugin: false, luaEntry: m.lua_entry ?? "", caps: m.capabilities },
     card: {
       name: x.card.name,
@@ -635,16 +637,22 @@ function connectionFor(cmd: string, args: Args): { handled: boolean; value?: unk
     const version = String(args.versionName ?? fx.DEV);
     // companion_plus is installed from the catalog: the connection replaces it (plan §6.1)
     const replaces = a.id === "companion_plus" ? { version: "1.2.0", source: "index", catalog: "official" } : null;
+    const m = state.extra[a.id].manifest;
     if (cmd === "addons_install_local") {
+      if (a.id_mismatch || m.id !== args.expectedId) throw `WORKSHOP_ERR_ID_MISMATCH: ${m.id}`;
       if (!a.linked_versions.includes(version)) a.linked_versions.push(version);
       return { handled: true, value: { done: [{ id: a.id, version: a.version ?? "", action: "install" }], warnings: [] } };
     }
+    const warnings = [];
+    if (!m.game) warnings.push({ id: "app.addons.warnings.noGame", addon: a.id, detail: m.version });
+    if (m.depends?.length) warnings.push({ id: "app.addons.warnings.missingDependencies", addon: a.id, detail: m.depends.join(", ") });
+    if (replaces) warnings.push({ id: "app.addons.warnings.replacesInstall", addon: a.id, detail: replaces.version });
     return {
       handled: true,
       value: {
         kind: "link",
         path: a.path,
-        id: a.id,
+        id: m.id,
         version: a.version ?? "",
         typeName: a.type ?? "",
         root: "",
@@ -654,13 +662,16 @@ function connectionFor(cmd: string, args: Args): { handled: boolean; value?: unk
         hasPlugin: false,
         replaces,
         catalogVersion: replaces ? "1.2.0" : null,
-        warnings: [],
+        warnings,
       },
     };
   }
   if (cmd === "addons_remove") {
     const version = String(args.versionName ?? fx.DEV);
     const a = state.addons.find((x) => x.id === args.id && x.linked_versions.includes(version));
+    if (args.expectedLinkPath != null && (!a || a.id_mismatch || state.extra[a.id].manifest.id !== a.id || a.path !== args.expectedLinkPath)) {
+      throw `ADDONS_ERR_LINK_CHANGED: ${args.id}`;
+    }
     if (!a) return { handled: false };
     a.linked_versions = a.linked_versions.filter((v) => v !== version);
     return { handled: true, value: [] };

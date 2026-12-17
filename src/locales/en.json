@@ -1078,7 +1078,9 @@
         "manifest_bad_version": "The version must be MAJOR.MINOR.PATCH without leading zeros",
         "manifest_bom": "addon.ltx starts with a BOM — save as UTF-8 without BOM",
         "manifest_empty_game_version": "[addon] game_version is empty",
-        "manifest_game_reserved": "[addon] game is reserved and not used",
+        "manifest_bad_game": "Invalid [addon] game: game releases separated by commas are needed (release[>= patch])",
+        "manifest_empty_game": "[addon] game is empty",
+        "manifest_no_game": "[addon] game is not set: the launcher does not install an addon without a game release from the catalog",
         "manifest_id_mismatch": "The addon id differs from the repo name",
         "manifest_reserved_id": "The id is reserved: the official addons (gw_*) or the service repos of the catalog",
         "manifest_lua_entry_prefix": "[lua] entry does not start with <id>_",
@@ -1252,6 +1254,7 @@
         "AUTHOR_ERR_PUBLISHED_CHANGE": "The release is published already and the archives differ. The catalog yanks a checked version whose asset is replaced — make a new version or allow the change explicitly.",
         "AUTHOR_ERR_UPLOAD_MISMATCH": "The uploaded file differs from the local one (size or sha256) and was removed — publish again:",
         "AUTHOR_ERR_LOCAL_CHANGED": "The archives changed after packing — pack again:",
+        "AUTHOR_ERR_MANIFEST_CHANGED": "The archived addon.ltx differs from the working copy or the commit. Rebuild the package and push the card again.",
         "INVALID_TOKEN": "The token has characters that are not allowed.",
         "unknown": "Error:"
       }
@@ -1281,6 +1284,7 @@
         "ADDONS_ERR_REQUIRED": "This official addon is required by the game and cannot be disabled.",
         "ADDONS_ERR_HAS_DEPENDENTS": "Other enabled addons need this addon.",
         "ADDONS_ERR_NOT_INSTALLED": "The addon is not installed.",
+        "ADDONS_ERR_LINK_CHANGED": "The addon ID or linked folder has changed. Refresh the list and check the link.",
         "ADDONS_ERR_NO_PLUGIN": "The addon has no plugin built for this platform.",
         "ADDONS_ERR_DOWNLOAD": "The addon could not be downloaded.",
         "ADDONS_ERR_CHECKSUM": "The downloaded file does not match the catalog (size or checksum).",
@@ -1321,7 +1325,10 @@
         "listNotWritten": "The addon is installed, but appdata\\addons.ltx was not updated.",
         "localPlugin": "The addon has a plugin (native code): the game loads it only with your permission.",
         "inCatalog": "This addon is in the catalog: it would get updates from there.",
-        "replacesInstall": "Replaces the addon with the same id the launcher already installed."
+        "replacesInstall": "Replaces the addon with the same id the launcher already installed.",
+        "noGame": "The addon does not say which game release it is made for: it may not work.",
+        "otherGame": "The addon is made for other game releases, not for this install. Its releases are shown next to it.",
+        "gameUnknown": "The game release of this install is unknown, so it is not checked whether the addon fits. Its releases are shown next to it."
       },
       "title": "Addons",
       "version": "Game version",
@@ -1407,7 +1414,10 @@
         "engineUnknown": "Compatibility not checked",
         "needsNewerGame": "Needs a newer game version",
         "needsAddonUpdate": "Incompatible — the addon needs an update",
-        "unavailable": "No version to install"
+        "unavailable": "No version to install",
+        "otherGame": "For another game release",
+        "noGame": "Game release not set",
+        "gameUnknown": "Game release not checked"
       },
       "compatHint": {
         "compatible": "The addon is made for the same Addons API version as this game.",
@@ -1415,7 +1425,10 @@
         "engineUnknown": "The Addons API version of this game is unknown (e.g. a locally built engine): the game checks compatibility at start.",
         "needsNewerGame": "The addon needs a newer Addons API than this game has: update the game.",
         "needsAddonUpdate": "The addon is made for an older Addons API with breaking changes since: a new addon version is needed.",
-        "unavailable": "No version can be installed (beta only, yanked, or taken down)."
+        "unavailable": "No version can be installed (beta only, yanked, or taken down).",
+        "otherGame": "The addon is made for other game releases, not for this install. It is not installed here from the catalog. If it is installed already, the game loads it, but it may not work right.",
+        "noGame": "The addon does not name the game release it is made for. Such an addon is not installed from the catalog — a version that names the release is needed.",
+        "gameUnknown": "The game release of this install is unknown (e.g. a developer folder or a custom build), so the launcher does not check whether the addon fits. It can be installed."
       },
       "status": {
         "listed": "in catalog",
@@ -1514,6 +1527,7 @@
         "popularity": "Rating",
         "size": "Size",
         "depends": "Depends on:",
+        "games": "Game releases: {games}",
         "conflicts": "Conflicts with:",
         "source": "Catalog",
         "homepage": "Website",

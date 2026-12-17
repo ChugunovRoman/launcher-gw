@@ -911,7 +911,7 @@ fn is_main_repo(name: &str) -> bool {
 ///
 /// Unresolvable / cyclic leftovers keep their original relative order appended
 /// after the resolved chain, so a corrupt entry never drops a patch silently.
-fn order_patches_by_chain(patches: Vec<IndexPatch>) -> Vec<IndexPatch> {
+pub(crate) fn order_patches_by_chain(patches: Vec<IndexPatch>) -> Vec<IndexPatch> {
   use std::collections::HashMap;
 
   if patches.len() <= 1 {

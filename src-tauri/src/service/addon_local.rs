@@ -26,6 +26,7 @@ use super::addon_install::{
   ERR_RESERVED_ID, KEY_PATH, MARKER_FILE, MARKER_SCHEMA, SOURCE_INDEX, STAGING_DIR, TRUST_FIRST_PARTY,
 };
 use super::addon_slots::{self, ManifestInfo};
+use super::addons_ltx;
 
 /// Marker `source` of an install from a `.zip` file (§8.2).
 pub const SOURCE_ZIP: &str = "zip";
@@ -257,6 +258,51 @@ fn probe(kind: LocalKind, path: &Path) -> AResult<(Probe, ManifestInfo, u64, u64
   }
 }
 
+fn check_local_id(ctx: &AddonsContext, id: &str) -> AResult<()> {
+  if cat::is_service_id(id) {
+    // `core` names the base in the rules and the slots of addons.ltx; the others are the service repos of a catalog
+    return Err(AddonError::new(ERR_RESERVED_ID, id));
+  }
+  if ctx.is_first_party_id(id) {
+    return Err(AddonError::new(ERR_FIRST_PARTY, id));
+  }
+  Ok(())
+}
+
+/// The Addons API can block a local install. Game releases only warn so a developer can test on any release.
+fn check_api(ctx: &AddonsContext, m: &ManifestInfo) -> AResult<Compat> {
+  let api = inst::manifest_api_compat(m, ctx.engine_api);
+  if !api.installable() {
+    return Err(AddonError::new(ERR_INCOMPATIBLE, format!("{} {}: {:?}", m.id, m.version, api)));
+  }
+  Ok(api)
+}
+
+/// Retarget an existing development folder. Preserve the section, its order, consent and enabled state,
+/// and leave every dependent alone. All checks precede the single atomic write.
+pub fn relocate_link(ctx: &AddonsContext, id: &str, old_dir: &Path, new_dir: &Path) -> AResult<()> {
+  effective_kind(ctx, LocalKind::Link, new_dir)?;
+  let value = link_path_value(ctx, new_dir)?;
+  // Walk the tree before locking. Re-read the identity of the folder alongside the current list.
+  folder_files(new_dir)?;
+  let _list = addons_ltx::lock_list();
+  let (text, installed) = inst::checked_link(ctx, id, old_dir)?;
+  let m = addon_slots::read_manifest_info(new_dir).map_err(|e| package_error(new_dir, e))?;
+  if m.id != id {
+    return Err(AddonError::new(inst::ERR_LINK_CHANGED, id));
+  }
+  check_local_id(ctx, id)?;
+  check_api(ctx, &m)?;
+
+  if let Some(other) = installed.addons.iter().find(|a| a.id != id && inst::same_path(&a.dir, new_dir)) {
+    return Err(AddonError::new(ERR_ID_TAKEN, &other.id));
+  }
+  check_conflicts(&installed, &m)?;
+  let out = inst::upsert(Some(&text), id, &[(KEY_PATH, value)]);
+  inst::write_list_text(ctx, Some(&text), &out)?;
+  Ok(())
+}
+
 /// What an install from `req.path` would do (the dialog of §8.7). Refused: `ADDONS_ERR_GAME_TOO_OLD`, a broken list,
 /// a bad package (`ADDONS_ERR_PACKAGE`), an official id (`ADDONS_ERR_FIRST_PARTY`), a folder of the player with this id
 /// (`ADDONS_ERR_LOCAL_EXISTS`), another major of the Addons API (`ADDONS_ERR_INCOMPATIBLE`), `conflicts`
@@ -267,13 +313,7 @@ pub fn plan_local(ctx: &AddonsContext, catalog: Option<&LoadedCatalog>, kind: Lo
   let kind = effective_kind(ctx, kind, path)?;
   let (probe, m, files, unpacked_size) = probe(kind, path)?;
   let id = m.id.clone();
-  if cat::is_service_id(&id) {
-    // `core` names the base in the rules and the slots of addons.ltx; the others are the service repos of a catalog
-    return Err(AddonError::new(ERR_RESERVED_ID, id));
-  }
-  if ctx.is_first_party_id(&id) {
-    return Err(AddonError::new(ERR_FIRST_PARTY, id));
-  }
+  check_local_id(ctx, &id)?;
   let installed = inst::scan(ctx);
   let revoked: Vec<String> = catalog.map(|c| c.index.revoked_sha256.clone()).unwrap_or_default();
   let mut replaces = None;
@@ -330,16 +370,20 @@ pub fn plan_local(ctx: &AddonsContext, catalog: Option<&LoadedCatalog>, kind: Lo
       }
     }
   }
-  let compat = inst::manifest_compat(&m, ctx.engine_api);
-  if !compat.installable() {
-    return Err(AddonError::new(ERR_INCOMPATIBLE, format!("{} {}: {:?}", id, m.version, compat)));
-  }
+  let api = check_api(ctx, &m)?;
+  let compat = inst::manifest_compat(&m, ctx.engine_api, ctx.game_release.as_ref());
   check_conflicts(&installed, &m)?;
 
   let mut warnings = Vec::new();
-  match compat {
+  match api {
     Compat::Unknown => warnings.push(AddonWarning::new("compatUnknown", &id, m.version.clone())),
     Compat::EngineUnknown => warnings.push(AddonWarning::new("engineApiUnknown", &id, m.version.clone())),
+    _ => {}
+  }
+  match cat::games_compat(&m.games, ctx.game_release.as_ref()) {
+    Some(Compat::NoGame) => warnings.push(AddonWarning::new("noGame", &id, m.version.clone())),
+    Some(Compat::OtherGame) => warnings.push(AddonWarning::new("otherGame", &id, m.games.clone())),
+    Some(Compat::GameUnknown) => warnings.push(AddonWarning::new("gameUnknown", &id, m.games.clone())),
     _ => {}
   }
   let missing: Vec<String> = cat::parse_depends(&m.depends)
@@ -356,7 +400,7 @@ pub fn plan_local(ctx: &AddonsContext, catalog: Option<&LoadedCatalog>, kind: Lo
   }
   let catalog_version = catalog.and_then(|c| {
     let entry = c.index.find(&id)?;
-    inst::recommended_version(&c.index, entry, None, ctx.engine_api, ctx.allow_beta).map(|v| v.v.clone())
+    inst::recommended_version(&c.index, entry, None, ctx.engine_api, ctx.game_release.as_ref(), ctx.allow_beta).map(|v| v.v.clone())
   });
   if let Some(v) = &catalog_version {
     warnings.push(AddonWarning::new("inCatalog", &id, v.clone()));

@@ -2,7 +2,7 @@
   // Step 1 of the wizard — the new addon (plan §4, frame 01): names, id with live checks (debounced
   // workshop_check_id), type cards (no total_conversion), authorship, license, the folder of addons and, optionally,
   // the game version (api_min of script types). "Create" passes the request to step 2.
-  import { untrack } from "svelte";
+  import { onMount, untrack } from "svelte";
   import { _ } from "svelte-i18n";
   import { open as openDialog } from "@tauri-apps/plugin-dialog";
   import { Check, X, AlertTriangle, LoaderCircle, FolderOpen } from "lucide-svelte";
@@ -11,6 +11,10 @@
   import { localVersions } from "../../store/main";
   import {
     workshopCheckId,
+    workshopGameReleases,
+    gamesValid,
+    DEFAULT_GAME,
+    SCRIPT_ID_MAX,
     idFromName,
     joinPath,
     ADDON_TYPES,
@@ -50,6 +54,11 @@
   let licenseChoice = $state<string>(init && !(LICENSES as readonly string[]).includes(init.license) ? "custom" : (init?.license ?? LICENSES[0]));
   let licenseCustom = $state(init && !(LICENSES as readonly string[]).includes(init.license) ? init.license : "");
   let root = $state(init?.root ?? envNow?.root ?? "");
+  let game = $state(init?.game ?? DEFAULT_GAME);
+  let releaseTags = $state<string[]>([]);
+  onMount(() => {
+    void workshopGameReleases().then((tags) => (releaseTags = tags)).catch(() => {});
+  });
   let gameVersion = $state(init?.game_version ?? "");
 
   let check = $state<IdCheck | null>(null);
@@ -72,8 +81,7 @@
 
   // The id follows the name until the author edits it
   $effect(() => {
-    const n = name;
-    if (!untrack(() => idTouched)) id = idFromName(n);
+    if (!idTouched) id = idFromName(name, type);
   });
 
   // Live id check, debounced (format, reserved, the folder, my addons, the official catalog)
@@ -104,17 +112,19 @@
     return () => clearTimeout(timer);
   });
 
-  let formatOk = $derived(/^[a-z0-9_]+$/.test(id) && id.length <= ID_MAX && (check ? check.format_ok : true));
+  let scriptIdOk = $derived(type !== "script" || (!/^\d/.test(id) && id.length <= SCRIPT_ID_MAX));
+  let formatOk = $derived(scriptIdOk && /^[a-z0-9_]+$/.test(id) && id.length <= ID_MAX && (check ? check.format_ok : true));
   let idOk = $derived(
-    !!check && check.format_ok && !check.reserved && !check.folder_taken && !check.workshop_taken && check.catalog_taken !== true,
+    !!check && formatOk && !check.reserved && !check.folder_taken && !check.workshop_taken && check.catalog_taken !== true,
   );
   let nameOk = $derived(!!name.trim() && name.trim().length <= NAME_MAX);
   let summaryOk = $derived(summary.trim().length <= SUMMARY_MAX);
-  let valid = $derived(nameOk && summaryOk && idOk && !checking && !!type && !!license && !!root.trim());
+  let gameOk = $derived(!!game.trim() && gamesValid(game));
+  let valid = $derived(nameOk && summaryOk && idOk && gameOk && !checking && !!type && !!license && !!root.trim());
 
   function idFromNameNow() {
     idTouched = false;
-    id = idFromName(name);
+    id = idFromName(name, type);
   }
 
   async function browseRoot() {
@@ -135,6 +145,7 @@
       maintainer: maintainer.trim() || null,
       license,
       root: root.trim(),
+      game: game.trim(),
       game_version: gameVersion || null,
     });
   }
@@ -149,7 +160,7 @@
   <FieldRow label={$_("ui.workshop.form.nameEn")} techKey="name_en" hint={$_("ui.workshop.form.nameEnHint")}>
     <input class="ui-input" bind:value={nameEn} placeholder={$_("ui.workshop.form.optional")} aria-label={$_("ui.workshop.form.nameEn")} />
   </FieldRow>
-  <FieldRow label={req("ui.workshop.form.id")} techKey="id" hint={$_("ui.workshop.form.idHint")}>
+  <FieldRow label={req("ui.workshop.form.id")} techKey="id" hint={$_("ui.workshop.form.idHint")} error={scriptIdOk ? undefined : $_("ui.workshop.errors.WORKSHOP_ERR_SCRIPT_ID")}>
     <input
       class="ui-input ui-mono"
       class:invalid={!!id && !checking && !!check && !idOk}
@@ -166,7 +177,7 @@
         {:else}
           <span class:ok={formatOk} class:err={!formatOk}>
             {#if formatOk}<Check size={13} />{:else}<X size={13} />{/if}
-            {$_("ui.workshop.form.checkFormat", { values: { n: id.length, max: ID_MAX } })}
+            {$_("ui.workshop.form.checkFormat", { values: { n: id.length, max: type === "script" ? SCRIPT_ID_MAX : ID_MAX } })}
           </span>
           {#if checking}
             <span><span class="spin"><LoaderCircle size={13} /></span>{$_("ui.workshop.form.checking")}</span>
@@ -246,6 +257,13 @@
         <div class="path-preview">{$_("ui.workshop.form.willBeIn")} <code>{joinPath(root.trim(), id || "<id>")}</code></div>
       {/if}
     {/snippet}
+  </FieldRow>
+  <FieldRow label={req("ui.workshop.manifest.game")} techKey="game" hint={$_("ui.workshop.manifest.gameHint")}
+    error={gameOk ? undefined : $_(game.trim() ? "ui.workshop.manifest.badGame" : "ui.workshop.manifest.noGame")}>
+    <input class="ui-input ui-mono" bind:value={game} list="ws-game-releases" spellcheck="false" aria-label={$_("ui.workshop.manifest.game")} />
+    <datalist id="ws-game-releases">
+      {#each releaseTags as tag}<option value={tag}></option>{/each}
+    </datalist>
   </FieldRow>
   {#if versionNames.length > 0}
     <FieldRow label={$_("ui.workshop.form.gameVersion")} techKey="api_min" hint={$_("ui.workshop.form.gameVersionHint")}>

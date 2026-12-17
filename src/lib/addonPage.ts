@@ -9,6 +9,7 @@ import {
   dependsIds,
   getAddonDetails,
   isBadCompat,
+  isBlockedCompat,
   type AddonDetails,
   type AvailableView,
   type InstalledView,
@@ -114,8 +115,9 @@ export function onMarkdownClick(e: MouseEvent) {
   openUrl(link.getAttribute("href") ?? "");
 }
 
+/** A version the catalog installs here: not withdrawn, loads on this game and is made for its release. */
 export function installable(v: VersionView): boolean {
-  return !v.yanked && !v.revoked && !isBadCompat(v.compat);
+  return !v.yanked && !v.revoked && !isBadCompat(v.compat) && !isBlockedCompat(v.compat);
 }
 
 export function errorLine(err: { code: string; detail: string } | null | undefined): string {
@@ -160,6 +162,10 @@ export function versionImpact(
   if (v.breaksSaves) lines.push({ tone: "bad", key: "ui.addons.page.impact.breaksSaves" });
   if (v.pre) lines.push({ tone: "warn", key: "ui.addons.page.impact.beta" });
   if (isBadCompat(v.compat)) lines.push({ tone: "bad", key: `app.addons.compatHint.${v.compat}` });
+  // `[addon] game`: another release or none named — not installed here; the release of the install not known — grey
+  if (isBlockedCompat(v.compat)) lines.push({ tone: "warn", key: `app.addons.compatHint.${v.compat}` });
+  if (v.compat === "gameUnknown") lines.push({ tone: "neutral", key: "app.addons.compatHint.gameUnknown" });
+  if (v.games) lines.push({ tone: "neutral", key: "app.addons.card.games", values: { games: v.games } });
   if (v.yanked || v.revoked) lines.push({ tone: "bad", key: "ui.addons.page.impact.withdrawn" });
   if (details.replaces && details.replacesVersion === v.v) {
     lines.push(

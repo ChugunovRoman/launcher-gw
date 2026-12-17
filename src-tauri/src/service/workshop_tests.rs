@@ -42,6 +42,7 @@ fn request(id: &str, type_name: &str) -> CreateRequest {
     maintainer: Some("@ivan-petrov".into()),
     license: String::new(),
     root: "D:/GW Addons".into(),
+    game: None,
     game_version: None,
   }
 }
@@ -111,6 +112,7 @@ fn placeholders_are_filled_as_the_bot_fills_them() {
   assert_eq!(m.get("addon", "type"), Some("script"));
   assert_eq!(m.get("addon", "version"), Some("0.1.0"));
   assert_eq!(m.get("addon", "api_min"), Some("0.2.3"));
+  assert_eq!(m.get("addon", "game"), Some("Global-War-Dev"));
   assert_eq!(m.get("lua", "entry"), Some("my_addon_main"));
   let script = file_text(&files, "gamedata/scripts/my_addon_main.script");
   assert!(script.contains("function on_load(ctx)"));
@@ -120,11 +122,13 @@ fn placeholders_are_filled_as_the_bot_fills_them() {
   write_files(&t.0, &files);
   let check = author::check_folder(&t.0, None, Some("my_addon"));
   assert_eq!(check.errors, 0, "{:?}", check.findings);
+  assert!(!check.findings.iter().any(|f| f.code == "manifest_no_game"));
 
   // A content addon: no api_min, no [lua], no script
   let files = new_addon_files(&request("my_textures", "graphics"), "0.2.3");
   let m = Ltx::parse(file_text(&files, "addon.ltx"), false).unwrap();
   assert_eq!(m.get("addon", "api_min"), None);
+  assert_eq!(m.get("addon", "game"), Some("Global-War-Dev"));
   assert!(!m.has_section("lua"));
   assert!(!files.iter().any(|(p, _)| p.starts_with("gamedata/")));
   let mut f = Findings::default();
@@ -235,6 +239,29 @@ fn the_id_format_and_the_reserved_ids() {
   // The JSON the frontend reads
   let json = serde_json::to_value(check_id_local("free_id", None, &[])).unwrap();
   assert_eq!(json, serde_json::json!({ "format_ok": true, "reserved": false, "folder_taken": false, "workshop_taken": false, "catalog_taken": null }));
+}
+
+#[test]
+fn create_validates_the_generated_module_and_target_releases() {
+  let long = "x".repeat(60);
+  for id in ["3d_hud", &long] {
+    assert!(validate_create(&request(id, "script")).unwrap_err().starts_with(ERR_SCRIPT_ID));
+    assert!(validate_create(&request(id, "content")).is_ok());
+  }
+  let mut r = request(&"a".repeat(59), "script");
+  r.game_version = Some("Local build".into());
+  r.game = Some("0.5*-Beta, Global-War-Dev >= patch3".into());
+  validate_create(&r).unwrap();
+  let files = new_addon_files(&r, "0.2.3");
+  let ini = Ltx::parse(file_text(&files, "addon.ltx"), false).unwrap();
+  assert_eq!(ini.get("addon", "game"), r.game.as_deref());
+  assert_eq!(ini.get("addon", "api_min"), Some("0.2.3"));
+  assert_eq!(ini.get("lua", "entry").unwrap().len(), 64);
+  assert!(files.iter().any(|(p, _)| p == &format!("gamedata/scripts/{}_main.script", r.id)));
+  for bad in ["", "  ", "Dev>=", "Dev,\nOther", "Dev,"] {
+    r.game = Some(bad.into());
+    assert!(validate_create(&r).unwrap_err().starts_with(ERR_BAD_GAME));
+  }
 }
 
 #[test]
@@ -413,6 +440,95 @@ fn only_the_card_goes_into_git() {
   assert!(git::commit_paths(&t.0, &paths, "  ").unwrap_err().starts_with(git::ERR_EMPTY_MESSAGE));
 }
 
+fn local_git(dir: &Path, args: &[&str]) -> String {
+  git::run_ok(Some(dir), args, None, std::time::Duration::from_secs(30)).unwrap().stdout.trim().to_string()
+}
+
+fn init_card(dir: &Path, text: &str) {
+  git::init(dir).unwrap();
+  local_git(dir, &["config", "user.name", "Test"]);
+  local_git(dir, &["config", "user.email", "test@example.org"]);
+  std::fs::write(dir.join("addon.ltx"), text).unwrap();
+  git::commit_paths(dir, &["addon.ltx".into()], "Initial card").unwrap();
+}
+
+#[test]
+fn adopting_a_clone_preserves_the_original_repo_and_its_index() {
+  if git::version().is_none() {
+    return;
+  }
+  let local = TempDir::new("adopt");
+  let clone = TempDir::new("clone");
+  init_card(&local.0, "local");
+  init_card(&clone.0, "bot");
+  let original = git::head(&local.0).unwrap();
+  local_git(&local.0, &["branch", "my_work"]);
+  std::fs::write(local.0.join("notes.txt"), "staged only").unwrap();
+  local_git(&local.0, &["add", "--", "notes.txt"]);
+  std::fs::write(local.0.join("notes.txt"), "working copy").unwrap();
+  adopt_clone(&local.0, &clone.0).unwrap();
+  assert_eq!(local_git(&local.0, &["show", "HEAD:addon.ltx"]), "local");
+  assert_eq!(local_git(&local.0, &["--git-dir=.git/gw-local-backup", "rev-parse", "my_work"]), original);
+  assert_eq!(local_git(&local.0, &["--git-dir=.git/gw-local-backup", "show", ":notes.txt"]), "staged only");
+  assert_eq!(std::fs::read_to_string(local.0.join("notes.txt")).unwrap(), "working copy");
+  assert_eq!(git::card_files(&local.0), ["addon.ltx"]);
+}
+
+#[test]
+fn adopting_a_clone_leaves_a_linked_worktree_untouched() {
+  let local = TempDir::new("worktree");
+  let clone = TempDir::new("incoming");
+  let gitfile = local.0.join(".git");
+  std::fs::write(&gitfile, "gitdir: ../main/.git/worktrees/addon\n").unwrap();
+  std::fs::write(clone.0.join("README.md"), "remote card").unwrap();
+  assert!(adopt_clone(&local.0, &clone.0).unwrap_err().starts_with(ERR_UNSAFE_PATH));
+  assert_eq!(std::fs::read_to_string(gitfile).unwrap(), "gitdir: ../main/.git/worktrees/addon\n");
+  assert!(!local.0.join("README.md").exists());
+}
+
+#[test]
+fn push_refuses_private_history_even_after_a_file_is_deleted() {
+  if !git::version().is_some_and(|(_, version)| git::version_ok(version)) {
+    return;
+  }
+  let local = TempDir::new("push");
+  let remote = TempDir::new("remote");
+  init_card(&local.0, "card");
+  std::fs::write(local.0.join("README.md"), "description").unwrap();
+  git::commit_paths(&local.0, &["README.md".into()], "Add a readme").unwrap();
+  local_git(&remote.0, &["init", "--bare", "--initial-branch=main"]);
+  git::set_remote(&local.0, remote.0.to_str().unwrap()).unwrap();
+  git::push(&local.0, None).unwrap();
+  let first = git::head(&local.0).unwrap();
+  assert_eq!(local_git(&local.0, &["rev-parse", "@{u}"]), first);
+  std::fs::create_dir(local.0.join("gamedata")).unwrap();
+  std::fs::write(local.0.join("gamedata/data.txt"), "private").unwrap();
+  local_git(&local.0, &["add", "--", "gamedata/data.txt"]);
+  local_git(&local.0, &["commit", "-m", "private"]);
+  local_git(&local.0, &["rm", "--", "gamedata/data.txt"]);
+  local_git(&local.0, &["commit", "-m", "removed"]);
+  assert_eq!(git::push(&local.0, None).unwrap_err(), format!("{}: gamedata/data.txt", git::ERR_PRIVATE_HISTORY));
+  assert_eq!(git::head(&remote.0).unwrap(), first);
+  let tip = git::head(&local.0).unwrap();
+  assert!(git::check_card_history(&local.0, &tip, None).is_err());
+  std::fs::write(local.0.join("addon.ltx"), "edited").unwrap();
+  git::commit_paths(&local.0, &["addon.ltx".into()], "Changed card").unwrap();
+  git::check_card_history(&local.0, &git::head(&local.0).unwrap(), Some(&tip)).unwrap();
+}
+
+#[test]
+fn own_repo_removes_only_unmodified_template_workflows() {
+  let dir = TempDir::new("workflows");
+  write_files(&dir.0, &new_addon_files(&request("my_addon", "script"), "0.1.0"));
+  let release = dir.0.join(".github/workflows/release.yml");
+  std::fs::write(&release, "name: My own release\n").unwrap();
+  let removed = remove_template_workflows(&dir.0).unwrap();
+  assert_eq!(std::fs::read_to_string(release).unwrap(), "name: My own release\n");
+  assert!(removed.iter().any(|name| name.ends_with("/validate.yml")));
+  assert!(removed.iter().all(|name| !dir.0.join(name).exists()));
+  assert!(remove_template_workflows(&dir.0).unwrap().is_empty());
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Paths
 
@@ -587,11 +703,14 @@ fn the_manifest_is_edited_in_place() {
   m.depends = vec!["gw_npc".into(), "other_addon >=1.2.0".into()];
   m.load_after = vec!["other_addon".into()];
   m.capabilities = vec!["fs_write".into()];
+  // [addon] game: written as the validator normalizes it
+  m.game = Some(" 0.5*-Beta,Global-War-Dev>=p3 ".into());
   let saved = save_manifest(&t.0, &m).unwrap();
   assert_eq!(saved.version, "1.2.0");
   assert_eq!(saved.depends, ["gw_npc", "other_addon >=1.2.0"]);
   assert_eq!(saved.load_after, ["other_addon"]);
   assert_eq!(saved.capabilities, ["fs_write"]);
+  assert_eq!(saved.game.as_deref(), Some("0.5*-Beta, Global-War-Dev >= p3"));
   let text = std::fs::read_to_string(t.0.join("addon.ltx")).unwrap();
   // The comments of the template stay
   let comments_before = old.lines().filter(|l| l.trim_start().starts_with(';') && l.len() > 20).count();
@@ -600,14 +719,22 @@ fn the_manifest_is_edited_in_place() {
   let mut f = Findings::default();
   author::check_manifest(text.as_bytes(), &mut f, Some("my_addon")).unwrap();
   assert_eq!(f.errors(), 0, "{:?}\n{}", f.0, text);
+  // An unchanged `game` stays as the author wrote it: only a changed one is normalized
+  std::fs::write(t.0.join("addon.ltx"), text.replace("0.5*-Beta, Global-War-Dev >= p3", "0.5*-Beta,Global-War-Dev>=p3")).unwrap();
+  let mut kept = read_manifest(&t.0).unwrap();
+  assert_eq!(kept.game.as_deref(), Some("0.5*-Beta,Global-War-Dev>=p3"));
+  kept.version = "1.2.1".into();
+  assert_eq!(save_manifest(&t.0, &kept).unwrap().game.as_deref(), Some("0.5*-Beta,Global-War-Dev>=p3"));
+  m.version = "1.2.1".into();
 
   // The capability off, no lua, no api_min
   m.capabilities.clear();
   m.lua_entry = None;
   m.api_min = None;
   m.depends.clear();
+  m.game = None;
   let saved = save_manifest(&t.0, &m).unwrap();
-  assert!(saved.capabilities.is_empty() && saved.lua_entry.is_none() && saved.api_min.is_none() && saved.depends.is_empty());
+  assert!(saved.capabilities.is_empty() && saved.lua_entry.is_none() && saved.api_min.is_none() && saved.depends.is_empty() && saved.game.is_none());
   // Wrong values are refused before anything is written
   let mut bad = saved.clone();
   bad.version = "1.2".into();
@@ -618,6 +745,9 @@ fn the_manifest_is_edited_in_place() {
   let mut bad = saved.clone();
   bad.capabilities = vec!["net".into()];
   assert!(save_manifest(&t.0, &bad).is_err());
+  let mut bad = saved.clone();
+  bad.game = Some("0.4 Alpha".into());
+  assert!(save_manifest(&t.0, &bad).unwrap_err().starts_with(ERR_MANIFEST));
 
   assert_eq!(bump("1.2.3", "patch").as_deref(), Some("1.2.4"));
   assert_eq!(bump("1.2.3", "minor").as_deref(), Some("1.3.0"));

@@ -210,6 +210,7 @@ pub fn register_handlers(app: Builder<Wry>) -> Builder<Wry> {
     handlers::addon_author::author_dismiss_operation,
     // addon workshop (plans/addon_workshop/impl.md section 3)
     handlers::workshop::workshop_env_check,
+    handlers::workshop::workshop_game_releases,
     handlers::workshop::workshop_set_git_identity,
     handlers::workshop::workshop_set_root,
     handlers::workshop::workshop_list,

@@ -9,7 +9,7 @@
 //! fields are ignored.
 
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -155,6 +155,10 @@ pub struct CatalogVersion {
   /// The game release the delta was made for (15 §7.2), `""` — none.
   #[serde(default)]
   pub game: String,
+  /// `[addon] game`: the releases of the game the version is made for, as the validator normalizes it (items through
+  /// `, `, plans/addon_game_compat/plan.md §3); `""` — not set: not installed from the catalog ([`Compat::NoGame`]).
+  #[serde(default)]
+  pub games: String,
   #[serde(default)]
   pub merge_files: u64,
   #[serde(default)]
@@ -359,6 +363,12 @@ pub fn parse_index_with(bytes: &[u8], allow_local: bool) -> Result<CatalogIndex,
     }
     ok
   });
+  // `games` the launcher cannot read (a third-party catalog, another validator): its broken items fit no release
+  for addon in &index.addons {
+    for version in &addon.latest {
+      warn_bad_games(&source, &addon.id, version);
+    }
+  }
   // `history` becomes a path of the catalog cache and a URL: only `history/<id>.<hash8>.json` of its own id
   let source = index.source.id.clone();
   for addon in index.addons.iter_mut() {
@@ -405,12 +415,24 @@ pub fn parse_history(name: &str, bytes: &[u8]) -> Result<Vec<CatalogVersion>, Ca
     return Err(CatalogError::new(ERR_BAD_INDEX, format!("{}: sha256 {} does not match its name", name, actual)));
   }
   let versions: Vec<CatalogVersion> = serde_json::from_slice(strip_bom(bytes)).map_err(|e| CatalogError::new(ERR_BAD_INDEX, format!("{}: {}", name, e)))?;
-  Ok(
-    versions
-      .into_iter()
-      .filter(|v| SemVer::parse(&v.v).is_some() && !v.assets.is_empty() && v.assets.iter().all(|a| is_sha256(&a.sha256)))
-      .collect(),
-  )
+  let versions: Vec<CatalogVersion> = versions
+    .into_iter()
+    .filter(|v| SemVer::parse(&v.v).is_some() && !v.assets.is_empty() && v.assets.iter().all(|a| is_sha256(&a.sha256)))
+    .collect();
+  for v in &versions {
+    warn_bad_games(name, "", v);
+  }
+  Ok(versions)
+}
+
+/// Logs `games` of a version that is not of the grammar of [`parse_games`] (once, when the file is read).
+fn warn_bad_games(file: &str, id: &str, version: &CatalogVersion) {
+  if version.games.trim().is_empty() {
+    return;
+  }
+  if let Err(e) = parse_games(&version.games) {
+    log::warn!("catalog '{}': {} {}: games '{}': {} (a broken item fits no release)", file, id, version.v, version.games, e);
+  }
 }
 
 pub fn parse_version_files(bytes: &[u8]) -> Option<VersionFiles> {
@@ -596,7 +618,8 @@ pub fn api_major(v: ApiVersion) -> (u32, u32) {
   if v.0 >= 1 { (v.0, 0) } else { (0, v.1) }
 }
 
-/// The compatibility of a version with the install (11 §6, the table).
+/// The compatibility of a version with the install (11 §6, the table; the releases of the game,
+/// plans/addon_game_compat/plan.md §4.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Compat {
@@ -610,22 +633,38 @@ pub enum Compat {
   NeedsNewerGame,
   /// Made for an older major (breaking changes since): "needs an update of the addon".
   NeedsAddonUpdate,
+  /// `[addon] game` names releases, none of them is the release of the install: not installed here (not broken — the
+  /// engine does not read the field, an installed one still loads).
+  OtherGame,
+  /// `[addon] game` is not set: the release it is made for is not known, not installed from the catalog.
+  NoGame,
+  /// `[addon] game` is set, the release of the install is not known (no entry in the index of releases): installed,
+  /// grey mark.
+  GameUnknown,
 }
 
 impl Compat {
   /// May be installed and loaded.
   pub fn installable(self) -> bool {
-    matches!(self, Compat::Compatible | Compat::Unknown | Compat::EngineUnknown)
+    matches!(self, Compat::Compatible | Compat::Unknown | Compat::EngineUnknown | Compat::GameUnknown)
   }
 
+  /// The higher, the worse: the worse of two results is kept.
   fn rank(self) -> u8 {
     match self {
       Compat::Compatible => 0,
-      Compat::EngineUnknown => 1,
-      Compat::Unknown => 2,
-      Compat::NeedsAddonUpdate => 3,
-      Compat::NeedsNewerGame => 4,
+      Compat::Unknown => 1,
+      Compat::GameUnknown => 2,
+      Compat::EngineUnknown => 3,
+      Compat::NeedsAddonUpdate => 4,
+      Compat::NeedsNewerGame => 5,
+      Compat::OtherGame => 6,
+      Compat::NoGame => 7,
     }
+  }
+
+  fn worse(self, other: Compat) -> Compat {
+    if self.rank() >= other.rank() { self } else { other }
   }
 }
 
@@ -648,9 +687,9 @@ pub fn api_compat(api_min: &str, engine: Option<ApiVersion>) -> Compat {
   }
 }
 
-/// A version: the worse of `[addon] api_min` and `[plugin] api_min` (decision 00 §5а №57.4: the engine checks both by
-/// the rule of the major). A version without either is `Unknown`.
-pub fn version_compat(version: &CatalogVersion, engine: Option<ApiVersion>) -> Compat {
+/// The Addons API of a version: the worse of `[addon] api_min` and `[plugin] api_min` (decision 00 §5а №57.4: the
+/// engine checks both by the rule of the major). A version without either is `Unknown`.
+pub fn version_api_compat(version: &CatalogVersion, engine: Option<ApiVersion>) -> Compat {
   let addon = api_compat(&version.api, engine);
   if version.plugin_api.trim().is_empty() {
     return addon;
@@ -659,14 +698,178 @@ pub fn version_compat(version: &CatalogVersion, engine: Option<ApiVersion>) -> C
   match (addon, plugin) {
     (Compat::Unknown, p) => p,
     (a, Compat::Unknown) => a,
-    (a, p) => {
-      if a.rank() >= p.rank() {
-        a
-      } else {
-        p
-      }
+    (a, p) => a.worse(p),
+  }
+}
+
+/// A version: the releases of the game first (`games`, [`games_compat`]) — not for this install, it is the answer;
+/// then the Addons API ([`version_api_compat`]). `game` — the release of the install, `None` — not known.
+pub fn version_compat(version: &CatalogVersion, engine: Option<ApiVersion>, game: Option<&GameRelease>) -> Compat {
+  let api = version_api_compat(version, engine);
+  match games_compat(&version.games, game) {
+    None => api,
+    // Grey, as `Unknown`: an API result that says more wins
+    Some(Compat::GameUnknown) => Compat::GameUnknown.worse(api),
+    Some(blocked) => blocked,
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The releases of the game: `[addon] game` / `games` (plans/addon_game_compat/plan.md §3)
+
+/// At most so many items in `[addon] game` (the validator's `GAMES_MAX_ITEMS`).
+pub const GAMES_MAX_ITEMS: usize = 32;
+/// At most so many characters in one item (the validator's `GAMES_MAX_ITEM_CHARS`).
+pub const GAMES_MAX_ITEM_CHARS: usize = 100;
+
+/// The release tag and the patch requirements satisfied by this installation.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GameRelease {
+  pub tag: String,
+  /// Lowercase tags of installed patches known to this release and their `base_patch` ancestors.
+  pub(crate) covered_patches: HashSet<String>,
+}
+
+impl GameRelease {
+  /// `>= patch`: the patch is in the chain of the release, and it or a later one of the chain is installed.
+  pub fn has_patch_or_later(&self, patch: &str) -> bool {
+    self.covered_patches.contains(&patch.to_ascii_lowercase())
+  }
+}
+
+/// One item of `[addon] game`: `mask [>= patch_tag]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GameItem {
+  /// Matched with the tag of the release, case-insensitively; `*` — any characters.
+  pub mask: String,
+  /// `>= patch_tag`: the patch or a later one of the chain is installed.
+  pub min_patch: Option<String>,
+}
+
+impl GameItem {
+  pub fn matches(&self, release: &GameRelease) -> bool {
+    mask_matches(&self.mask, &release.tag) && self.min_patch.as_deref().is_none_or(|p| release.has_patch_or_later(p))
+  }
+}
+
+impl std::fmt::Display for GameItem {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    match &self.min_patch {
+      Some(p) => write!(f, "{} >= {}", self.mask, p),
+      None => write!(f, "{}", self.mask),
     }
   }
+}
+
+/// The characters of a release or patch tag: `A-Z a-z 0-9 . _ ( ) + -`.
+fn is_tag_char(c: char) -> bool {
+  c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '(' | ')' | '+' | '-')
+}
+
+/// A mask of `[addon] game` against a tag: `*` — any number of any characters, the rest equal ignoring the case.
+pub fn mask_matches(mask: &str, tag: &str) -> bool {
+  let (m, t) = (mask.as_bytes(), tag.as_bytes());
+  let (mut mi, mut ti) = (0, 0);
+  // The last `*` seen and the place of the tag it was tried at
+  let mut star: Option<(usize, usize)> = None;
+  while ti < t.len() {
+    if mi < m.len() && m[mi] == b'*' {
+      star = Some((mi, ti));
+      mi += 1;
+    } else if mi < m.len() && m[mi].eq_ignore_ascii_case(&t[ti]) {
+      mi += 1;
+      ti += 1;
+    } else if let Some((smi, sti)) = star {
+      // The `*` takes one more character
+      mi = smi + 1;
+      ti = sti + 1;
+      star = Some((smi, sti + 1));
+    } else {
+      return false;
+    }
+  }
+  m[mi..].iter().all(|b| *b == b'*')
+}
+
+/// One item of `[addon] game` (blanks around it and around `>=` dropped); `Err` — why it is broken.
+pub fn parse_game_item(raw: &str) -> Result<GameItem, String> {
+  let item = trim_blank(raw);
+  if item.is_empty() {
+    return Err("empty item (a stray comma)".to_string());
+  }
+  let chars = item.chars().count();
+  if chars > GAMES_MAX_ITEM_CHARS {
+    let head: String = item.chars().take(20).collect();
+    return Err(format!("item '{}...' is {} characters, at most {}", head, chars, GAMES_MAX_ITEM_CHARS));
+  }
+  let parts: Vec<&str> = item.split(">=").collect();
+  if parts.len() > 2 {
+    return Err(format!("item '{}': more than one '>='", item));
+  }
+  let mask = trim_blank(parts[0]);
+  if mask.is_empty() {
+    return Err(format!("item '{}': no release mask before '>='", item));
+  }
+  if !mask.chars().all(|c| is_tag_char(c) || c == '*') {
+    return Err(format!("item '{}': the mask '{}' has a character that is not allowed (A-Z a-z 0-9 . _ ( ) + - *, no spaces)", item, mask));
+  }
+  let min_patch = match parts.get(1).map(|p| trim_blank(p)) {
+    None => None,
+    Some("") => return Err(format!("item '{}': '>=' without a patch tag", item)),
+    Some(patch) if !patch.chars().all(is_tag_char) => {
+      return Err(format!("item '{}': the patch tag '{}' has a character that is not allowed (A-Z a-z 0-9 . _ ( ) + -, no * and no spaces)", item, patch));
+    }
+    Some(patch) => Some(patch.to_string()),
+  };
+  Ok(GameItem { mask: mask.to_string(), min_patch })
+}
+
+/// `[addon] game` by the grammar of the validator (`gwcat/ltx.py` `parse_games`): `item { , item }`, every item
+/// valid, at most [`GAMES_MAX_ITEMS`]; duplicates (ignoring the case) dropped. Only the empty string is an empty list
+/// (not set); a value of blanks alone is an empty item, as the validator says (`game = " "`).
+pub fn parse_games(value: &str) -> Result<Vec<GameItem>, String> {
+  if value.is_empty() {
+    return Ok(Vec::new());
+  }
+  let raw: Vec<&str> = value.split(',').collect();
+  if raw.len() > GAMES_MAX_ITEMS {
+    return Err(format!("{} items, at most {}", raw.len(), GAMES_MAX_ITEMS));
+  }
+  let mut items: Vec<GameItem> = Vec::new();
+  for r in raw {
+    let item = parse_game_item(r)?;
+    let same = |o: &GameItem| {
+      o.mask.eq_ignore_ascii_case(&item.mask)
+        && match (&o.min_patch, &item.min_patch) {
+          (None, None) => true,
+          (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+          _ => false,
+        }
+    };
+    if !items.iter().any(same) {
+      items.push(item);
+    }
+  }
+  Ok(items)
+}
+
+/// [`parse_games`] written back as the validator normalizes it (items through `, `, `mask >= patch`).
+pub fn games_text(items: &[GameItem]) -> String {
+  items.iter().map(GameItem::to_string).collect::<Vec<_>>().join(", ")
+}
+
+/// `games` of a version against the release of the install: `None` — it fits; [`Compat::NoGame`] — not set;
+/// [`Compat::GameUnknown`] — set, the release is not known; [`Compat::OtherGame`] — no item fits. Lenient, as a
+/// third-party index may be: a broken item fits nothing, the others still count (the reader of the index logs it).
+pub fn games_compat(games: &str, release: Option<&GameRelease>) -> Option<Compat> {
+  if trim_blank(games).is_empty() {
+    return Some(Compat::NoGame);
+  }
+  let Some(release) = release else {
+    return Some(Compat::GameUnknown);
+  };
+  let fits = games.split(',').filter_map(|raw| parse_game_item(raw).ok()).any(|item| item.matches(release));
+  (!fits).then_some(Compat::OtherGame)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -791,29 +994,33 @@ pub fn parse_id_list(value: &str) -> Vec<String> {
 // ---------------------------------------------------------------------------------------------------------------------
 // The choice of a version (11 §8.3 step 1)
 
-/// What may be offered: not yanked, a pre-release only with the beta on, installable here, the conditions of a
-/// dependent hold. The newest one wins.
+/// What may be offered: not yanked, a pre-release only with the beta on, installable here (the release of the game
+/// `game` and the Addons API `engine`), the conditions of a dependent hold. The newest one wins.
 pub fn select_version<'a>(
   versions: impl IntoIterator<Item = &'a CatalogVersion>,
   engine: Option<ApiVersion>,
+  game: Option<&GameRelease>,
   allow_beta: bool,
   wanted: Option<&Dependency>,
 ) -> Option<&'a CatalogVersion> {
   versions
     .into_iter()
     .filter(|v| !v.yanked && (allow_beta || !v.pre))
-    .filter(|v| version_compat(v, engine).installable())
+    .filter(|v| version_compat(v, engine, game).installable())
     .filter(|v| wanted.is_none_or(|d| d.accepts(&v.v)))
     .max_by(|a, b| cmp_versions(&a.v, &b.v))
 }
 
 /// `latest` keeps only the newest stable version of every API major (§4.3): when such a version newer than `chosen`
 /// is passed over (its `api_min` is newer than the engine within the engine's major, or a dependent's condition
-/// rejects it), an older version of the same major — only in the history — may fit better than `chosen`.
+/// rejects it), an older version of the same major — only in the history — may fit better than `chosen`. A version
+/// passed over for its `games` (another release, or none named) hides nothing: the validator groups `latest` by the
+/// major and `games` together, so the newest version for this release has its own entry there.
 pub fn latest_may_hide(
   latest: &[CatalogVersion],
   chosen: Option<&CatalogVersion>,
   engine: Option<ApiVersion>,
+  game: Option<&GameRelease>,
   allow_beta: bool,
   wanted: Option<&Dependency>,
 ) -> bool {
@@ -821,8 +1028,11 @@ pub fn latest_may_hide(
     if v.yanked || (v.pre && !allow_beta) || chosen.is_some_and(|c| cmp_versions(&v.v, &c.v) != std::cmp::Ordering::Greater) {
       return false;
     }
-    let fits = version_compat(v, engine).installable() && wanted.is_none_or(|d| d.accepts(&v.v));
+    let fits = version_compat(v, engine, game).installable() && wanted.is_none_or(|d| d.accepts(&v.v));
     if fits {
+      return false;
+    }
+    if games_compat(&v.games, game).is_some_and(|c| !c.installable()) {
       return false;
     }
     let api = parse_api(&v.api);
@@ -872,7 +1082,7 @@ pub fn parse_gwp_api_header(text: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
   use super::*;
 
   pub(crate) fn fixture(path: &str) -> Vec<u8> {
@@ -892,6 +1102,7 @@ mod tests {
     assert_eq!(latest, ["2.0.0", "1.1.0"]);
     assert_eq!(my_addon.latest[0].api, "0.2.0");
     assert_eq!(my_addon.type_name, "content");
+    assert_eq!(my_addon.latest[0].games, "Global-War-Dev");
     assert_eq!(pick_lang(&my_addon.name, "ru", "ru"), Some("My addon RU"));
     assert_eq!(pick_lang(&my_addon.name, "en", "ru"), Some("My addon"));
     let big = index.find("big_pack").unwrap();
@@ -921,7 +1132,7 @@ mod tests {
     assert_eq!(bad.unwrap_err().code, ERR_BAD_INDEX);
 
     let files = parse_version_files(&fixture("index/files/my_addon/1.0.0.json")).unwrap();
-    assert_eq!(files.files[0], PackageFile { path: "addon.ltx".into(), size: 121 });
+    assert_eq!(files.files[0], PackageFile { path: "addon.ltx".into(), size: 143 });
     assert_eq!(files.replaces, None);
     let with = br#"{"schema":1,"files":[],"replaces":{"game":"v1.4.0","count":12,"texts":3,"files":["gamedata/textures/a.dds"],"truncated":true}}"#;
     let r = parse_version_files(with).unwrap().replaces.unwrap();
@@ -1004,13 +1215,159 @@ mod tests {
     let my_addon = index.find("my_addon").unwrap();
     let pick = |api: &str, dep: Option<&str>| {
       let dep = dep.map(|d| parse_depends(d).unwrap().remove(0));
-      select_version(&my_addon.latest, parse_api(api), false, dep.as_ref()).map(|v| v.v.clone())
+      let dev = release("Global-War-Dev", &[], &[]);
+      select_version(&my_addon.latest, parse_api(api), Some(&dev), false, dep.as_ref()).map(|v| v.v.clone())
     };
     assert_eq!(pick("0.1.0", None).as_deref(), Some("1.1.0"));
     assert_eq!(pick("0.2.0", None).as_deref(), Some("2.0.0"));
     assert_eq!(pick("0.3.0", None), None);
     assert_eq!(pick("", None).as_deref(), Some("2.0.0"));
     assert_eq!(pick("0.2.0", Some("my_addon <2")), None);
+  }
+
+  pub(crate) fn release(tag: &str, chain: &[&str], installed: &[&str]) -> GameRelease {
+    let mut base = None;
+    let mut patches = Vec::new();
+    for &patch in chain {
+      patches.push(serde_json::json!({"tag": patch, "base_patch": base}));
+      base = Some(patch);
+    }
+    let entry = serde_json::from_value(serde_json::json!({"name":"GW", "path":"gw", "tag":tag, "manifest":"m", "patches":patches})).unwrap();
+    crate::service::addon_install::game_release_of(&entry, &installed.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+  }
+
+  fn version(v: &str, api: &str, games: &str) -> CatalogVersion {
+    serde_json::from_value(serde_json::json!({"v": v, "tag": format!("v{}", v), "api": api, "games": games, "assets": []})).unwrap()
+  }
+
+  /// The grammar of `[addon] game` is the validator's (`gwcat/ltx.py` `parse_games`): the same examples.
+  #[test]
+  fn parses_games_like_the_validator() {
+    let text = |v: &str| parse_games(v).map(|items| games_text(&items));
+    assert_eq!(text("0.4-Alpha").as_deref(), Ok("0.4-Alpha"));
+    assert_eq!(text("0.5*-Beta,Global-War-Dev").as_deref(), Ok("0.5*-Beta, Global-War-Dev"));
+    assert_eq!(text(" Global-War-Dev>=0.5.5-patch3 ").as_deref(), Ok("Global-War-Dev >= 0.5.5-patch3"));
+    assert_eq!(text("Call-of-Pripyat-1.6.02-(OpenXRay), a+b_c").as_deref(), Ok("Call-of-Pripyat-1.6.02-(OpenXRay), a+b_c"));
+    // Duplicates ignoring the case go, the first spelling stays
+    assert_eq!(text("0.4-Alpha, 0.4-alpha, 0.4-ALPHA >= p1, 0.4-alpha>=P1").as_deref(), Ok("0.4-Alpha, 0.4-ALPHA >= p1"));
+    assert_eq!(parse_games("").unwrap(), Vec::new());
+    assert!(parse_games("  ").unwrap_err().contains("empty item"));
+    let item = &parse_games("Dev >= p2").unwrap()[0];
+    assert_eq!((item.mask.as_str(), item.min_patch.as_deref()), ("Dev", Some("p2")));
+    for bad in ["a,,b", "a,", ">= p1", "a >=", "a >= p*", "a b", "a >= b >= c", "Альфа", "a;b", "a >= p 1"] {
+      assert!(parse_games(bad).is_err(), "{}", bad);
+    }
+    let many = vec!["a"; GAMES_MAX_ITEMS + 1].join(",");
+    assert!(parse_games(&many).is_err());
+    assert!(parse_games(&vec!["a"; GAMES_MAX_ITEMS].join(",")).is_ok());
+    assert!(parse_games(&"a".repeat(GAMES_MAX_ITEM_CHARS + 1)).is_err());
+    assert!(parse_games(&"a".repeat(GAMES_MAX_ITEM_CHARS)).is_ok());
+  }
+
+  #[test]
+  fn masks_of_releases() {
+    for (mask, tag, fits) in [
+      ("0.5*-Beta", "0.5.2-Beta", true),
+      ("0.5*-Beta", "0.5-Beta", true),
+      ("0.5*-beta", "0.5.2-BETA", true),
+      ("0.5*-Beta", "0.4-Beta", false),
+      ("0.5*-Beta", "0.5.2-Beta2", false),
+      ("Global-War-Dev", "global-war-dev", true),
+      ("Global-War-Dev", "Global-War-Dev2", false),
+      ("*", "anything", true),
+      ("a*b*c", "aXXbYc", true),
+      ("a*b", "ab", true),
+      ("a*b", "abc", false),
+      ("*-Beta", "0.5-Beta", true),
+      ("0.5.*", "0.5.", true),
+    ] {
+      assert_eq!(mask_matches(mask, tag), fits, "{} ~ {}", mask, tag);
+    }
+  }
+
+  #[test]
+  fn the_patch_or_a_later_one() {
+    // The chain p1 <- p2 <- p3, p2 installed
+    let r = release("Global-War-Dev", &["p1", "p2", "p3"], &["p2"]);
+    assert!(r.has_patch_or_later("p1"));
+    assert!(r.has_patch_or_later("P2"));
+    assert!(!r.has_patch_or_later("p3"));
+    assert!(!r.has_patch_or_later("p9"), "a patch not in the chain");
+    let fits = |games: &str| games_compat(games, Some(&r)).is_none();
+    assert!(fits("Global-War-Dev >= p1"));
+    assert!(!fits("Global-War-Dev >= p3"));
+    assert!(!fits("Global-War-Dev >= unknown"));
+    assert!(!fits("0.4-Alpha >= p1"));
+    assert!(fits("0.4-Alpha >= p1, Global-War-Dev >= p2"));
+    let bare = release("Global-War-Dev", &["p1"], &[]);
+    assert!(!bare.has_patch_or_later("p1"));
+  }
+
+  #[test]
+  fn compatibility_by_the_release() {
+    let dev = release("Global-War-Dev", &[], &[]);
+    let e = parse_api("0.1.0");
+    let c = |api: &str, games: &str, engine: Option<ApiVersion>, game: Option<&GameRelease>| version_compat(&version("1.0.0", api, games), engine, game);
+    assert_eq!(c("0.1.0", "Global-War-Dev", e, Some(&dev)), Compat::Compatible);
+    assert_eq!(c("", "global-war-*", e, Some(&dev)), Compat::Unknown);
+    // No `games`: not installed, whatever the install and the API
+    assert_eq!(c("0.1.0", "", e, Some(&dev)), Compat::NoGame);
+    assert_eq!(c("0.1.0", "", e, None), Compat::NoGame);
+    assert_eq!(c("0.9.0", "", e, Some(&dev)), Compat::NoGame);
+    // Another release: the first answer, before the API
+    assert_eq!(c("0.1.0", "0.4-Alpha", e, Some(&dev)), Compat::OtherGame);
+    assert_eq!(c("0.2.0", "0.4-Alpha", e, Some(&dev)), Compat::OtherGame);
+    // The release of the install is not known: grey, unless the API says more
+    assert_eq!(c("0.1.0", "0.4-Alpha", e, None), Compat::GameUnknown);
+    assert_eq!(c("", "0.4-Alpha", e, None), Compat::GameUnknown);
+    assert_eq!(c("0.2.0", "0.4-Alpha", e, None), Compat::NeedsNewerGame);
+    assert_eq!(c("0.1.0", "0.4-Alpha", None, None), Compat::EngineUnknown);
+    // A broken item fits nothing, the others still count
+    assert_eq!(c("0.1.0", "bad mask!, Global-War-Dev", e, Some(&dev)), Compat::Compatible);
+    assert_eq!(c("0.1.0", "bad mask!", e, Some(&dev)), Compat::OtherGame);
+    assert!(Compat::GameUnknown.installable());
+    assert!(!Compat::OtherGame.installable() && !Compat::NoGame.installable());
+    let names: Vec<String> = [Compat::OtherGame, Compat::NoGame, Compat::GameUnknown].iter().map(|c| serde_json::to_string(c).unwrap()).collect();
+    assert_eq!(names, ["\"otherGame\"", "\"noGame\"", "\"gameUnknown\""]);
+  }
+
+  #[test]
+  fn chooses_by_the_release_of_the_game() {
+    let e = parse_api("0.1.0");
+    let versions = [version("3.0.0", "0.1.0", "0.4-Alpha"), version("2.0.0", "0.1.0", ""), version("1.0.0", "0.1.0", "Global-War-Dev")];
+    let pick = |game: Option<&GameRelease>| select_version(&versions, e, game, false, None).map(|v| v.v.clone());
+    assert_eq!(pick(Some(&release("Global-War-Dev", &[], &[]))).as_deref(), Some("1.0.0"));
+    assert_eq!(pick(Some(&release("0.4-alpha", &[], &[]))).as_deref(), Some("3.0.0"));
+    assert_eq!(pick(Some(&release("0.5-Beta", &[], &[]))), None);
+    // Not known: every version with `games` may go (grey), never one without
+    assert_eq!(pick(None).as_deref(), Some("3.0.0"));
+    assert!(select_version(&versions[1..2], e, None, false, None).is_none());
+  }
+
+  #[test]
+  fn a_version_of_another_release_hides_nothing() {
+    let e = parse_api("0.1.0");
+    let dev = release("Global-War-Dev", &[], &[]);
+    // `latest` is grouped by (the major, `games`): the newest for dev has its own entry, 2.0.0 for 0.4-Alpha hides none
+    let latest = [version("2.0.0", "0.1.0", "0.4-Alpha"), version("1.5.0", "0.1.0", "Global-War-Dev")];
+    let chosen = select_version(&latest, e, Some(&dev), false, None);
+    assert_eq!(chosen.map(|v| v.v.as_str()), Some("1.5.0"));
+    assert!(!latest_may_hide(&latest, chosen, e, Some(&dev), false, None));
+    let alpha_only = [version("2.0.0", "0.1.0", "0.4-Alpha")];
+    assert!(!latest_may_hide(&alpha_only, None, e, Some(&dev), false, None));
+    // No `games` (an older index): no history to load for it
+    let unset = [version("2.0.0", "0.1.0", "")];
+    assert!(!latest_may_hide(&unset, None, e, Some(&dev), false, None));
+    // Fits: nothing hidden
+    let fits = [version("2.0.0", "0.1.0", "Global-War-Dev")];
+    let chosen = select_version(&fits, e, Some(&dev), false, None);
+    assert!(!latest_may_hide(&fits, chosen, e, Some(&dev), false, None));
+    // The same release, `api_min` newer within the engine's major: an older one of the history may fit
+    let newer_minor = [version("3.0.0", "0.1.5", "Global-War-Dev")];
+    assert!(latest_may_hide(&newer_minor, None, e, Some(&dev), false, None));
+    // Another API major for this release: its older versions are of that major too
+    let newer_major = [version("3.0.0", "0.2.0", "Global-War-Dev")];
+    assert!(!latest_may_hide(&newer_major, None, e, Some(&dev), false, None));
   }
 
   #[test]

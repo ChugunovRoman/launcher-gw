@@ -34,6 +34,7 @@ const EVT_PROGRESS: &str = "addon-author-progress";
 const EVT_OPERATION: &str = "addon-author-operation";
 const ERR_BUSY: &str = "AUTHOR_ERR_BUSY";
 const ERR_NOT_PACKED: &str = "AUTHOR_ERR_NOT_PACKED";
+const ERR_MANIFEST_CHANGED: &str = "AUTHOR_ERR_MANIFEST_CHANGED";
 /// The task of the operation ended without an answer (a panic, the runtime shutting down).
 const ERR_INTERRUPTED: &str = "AUTHOR_ERR_INTERRUPTED";
 const DATA_DIR: &str = "addon-author";
@@ -516,6 +517,9 @@ pub async fn author_set_token(app: tauri::AppHandle, token: String, remember: bo
 pub struct PublishRequest {
   /// `owner/repo` or the address of the repo on GitHub.
   pub repo: String,
+  /// The workshop's displayed assets. Another packing may have replaced LAST_PACK since the plan.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub pack_sha256: Option<Vec<String>>,
   /// Take the GitHub token of the launcher instead of the author's.
   #[serde(default)]
   pub use_launcher_token: bool,
@@ -531,6 +535,30 @@ async fn api_for(app: &tauri::AppHandle, req: &PublishRequest) -> Result<GitHubR
 
 fn last_pack() -> Result<PackResult, String> {
   crate::utils::locks::lock(&LAST_PACK).clone().ok_or_else(|| ERR_NOT_PACKED.to_string())
+}
+
+/// The legacy author mode has no target commit and can publish without a local git repository.
+pub(crate) async fn verify_workshop_pack(request: &PublishRequest, packed: &PackResult) -> Result<(), String> {
+  if let Some(expected) = &request.pack_sha256 {
+    if expected.iter().ne(packed.assets.iter().map(|a| &a.sha256)) {
+      return Err(ERR_NOT_PACKED.to_string());
+    }
+  }
+  let Some(commit) = request.options.target_commitish.clone() else {
+    return if request.pack_sha256.is_some() { Err(ERR_NOT_PACKED.to_string()) } else { Ok(()) };
+  };
+  let packed = packed.clone();
+  tokio::task::spawn_blocking(move || {
+    let archived = pack::current_manifest(&packed).ok_or_else(|| ERR_MANIFEST_CHANGED.to_string())?;
+    let committed = crate::service::workshop_git::manifest_at(Path::new(&packed.folder), &commit)?;
+    // core.autocrlf may store LF in git while the working copy and the zip have CRLF.
+    if archived.replace("\r\n", "\n") != committed.replace("\r\n", "\n") {
+      return Err(ERR_MANIFEST_CHANGED.to_string());
+    }
+    Ok(())
+  })
+  .await
+  .map_err(interrupted)?
 }
 
 fn repo_of(text: &str) -> Result<(String, String), String> {
@@ -555,6 +583,7 @@ pub struct PlanView {
 #[tauri::command]
 pub async fn author_plan(app: tauri::AppHandle, request: PublishRequest) -> Result<PlanView, String> {
   let packed = last_pack()?;
+  verify_workshop_pack(&request, &packed).await?;
   let (owner, repo) = repo_of(&request.repo)?;
   let api = api_for(&app, &request).await?;
   let info = publish::check_repo(&api, &owner, &repo, &packed.id).await.map_err(|e| e.to_string())?;
@@ -613,6 +642,7 @@ pub async fn author_publish(app: tauri::AppHandle, request: PublishRequest) -> R
 }
 
 async fn run_publish(app: &tauri::AppHandle, id: u64, request: &PublishRequest, packed: PackResult) -> Result<PublishReport, String> {
+  verify_workshop_pack(request, &packed).await?;
   let (owner, repo) = repo_of(&request.repo)?;
   let api = api_for(app, request).await?;
   let info = publish::check_repo(&api, &owner, &repo, &packed.id).await.map_err(|e| e.to_string())?;

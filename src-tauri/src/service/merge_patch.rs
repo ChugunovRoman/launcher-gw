@@ -496,6 +496,12 @@ pub fn is_own(addon: &InstalledAddon) -> bool {
   addon.in_addons_dir && addon.marker.as_ref().is_some_and(|m| m.id == addon.id && m.source == SOURCE_LOCAL)
 }
 
+/// A compatibility patch the launcher made ([`is_own`], `type = content` with targets in `[addon] patches`, as
+/// [`manifest_text`] writes it): of the install it was made in, so it names no release of the game (`[addon] game`).
+pub fn is_own_patch(addon: &InstalledAddon) -> bool {
+  is_own(addon) && addon.manifest.as_ref().is_some_and(|m| m.type_name == PATCH_TYPE && !manifest_targets(&addon.id, &m.patches).is_empty())
+}
+
 /// An installed compatibility patch (any `[addon] patches`, not only the ones of the launcher).
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]

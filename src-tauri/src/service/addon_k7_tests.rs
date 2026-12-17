@@ -43,7 +43,20 @@ fn install_from_a_zip() {
   ]);
   let plan = addon_local::plan_local(&g.ctx, None, LocalKind::Zip, &v1).unwrap();
   assert_eq!((plan.id.as_str(), plan.version.as_str(), plan.root.as_str(), plan.files), ("zip_mod", "1.0.0", "MyMod-main/", 3));
-  assert!(plan.replaces.is_none() && plan.compat.installable());
+  // No `[addon] game`: a zip (the path of a developer) only warns, the install goes on
+  assert!(plan.replaces.is_none() && plan.compat == Compat::NoGame);
+  assert!(plan.warnings.iter().any(|w| w.code() == "noGame"));
+  let releases = |name: &str, game: &str| {
+    let zip = files.join(name);
+    make_zip(&zip, &[("addon.ltx", &manifest("zip_mod", "1.0.0", &format!("game = {}\n", game)))]);
+    addon_local::plan_local(&g.ctx, None, LocalKind::Zip, &zip).unwrap()
+  };
+  let other = releases("alpha.zip", "0.4-Alpha");
+  assert_eq!(other.compat, Compat::OtherGame);
+  assert!(other.warnings.iter().any(|w| w.code() == "otherGame"));
+  let fits = releases("dev.zip", "0.4-Alpha, global-war-*");
+  assert_eq!(fits.compat, Compat::Unknown);
+  assert!(!fits.warnings.iter().any(|w| ["noGame", "otherGame", "gameUnknown"].contains(&w.code())));
   let report = local(&g, LocalKind::Zip, &v1, false).unwrap();
   assert_eq!(report.done[0].action, StepAction::Install);
   let dir = g.ctx.paths.addons_dir.join("zip_mod");
@@ -201,6 +214,70 @@ fn a_folder_copied_or_linked() {
   local(&g, LocalKind::Link, &dollar, false).unwrap();
   assert_eq!(entry(&g, "dollar_mod").get(KEY_PATH), Some(dollar.to_string_lossy().as_ref()));
   assert!(scan(&g.ctx).find("dollar_mod").is_some_and(|a| same_path(&a.dir, &dollar)));
+}
+
+#[tokio::test]
+async fn workshop_disconnect_never_removes_an_install_of_the_same_id() {
+  let g = game("k7_workshop_disconnect");
+  let http = FakeHttp::default();
+  let c = load(&http).await;
+  install(&g, &http, &c, "my_lib", None, false).await.unwrap();
+  let dev = g.root.join("work");
+  let file = dev.join(MANIFEST);
+  write(&file, &manifest("renamed", "1.0.0", "game = 0.4-Alpha\ndepends = missing_lib\n[plugin]\nname = renamed\n"));
+  let plan = addon_local::plan_local(&g.ctx, None, LocalKind::Link, &dev).unwrap();
+  for code in ["otherGame", "missingDependencies", "localPlugin"] {
+    assert!(plan.warnings.iter().any(|w| w.code() == code), "{code}");
+  }
+  let req = LocalRequest { kind: LocalKind::Link, path: dev.clone(), replace: true, expected_id: Some("my_lib".into()) };
+  assert_eq!(addon_local::install_local(&g.ctx, None, &req, &noop()).unwrap_err().code, ERR_PACKAGE);
+
+  // A stale tile after an id change. Both disconnect and delete must leave the catalog install alone.
+  local(&g, LocalKind::Link, &dev, false).unwrap();
+  let before = list_text(&g);
+  for disable_dependents in [false, true] {
+    assert_eq!(unlink_addon(&g.ctx, "my_lib", &dev, disable_dependents).unwrap_err().code, ERR_LINK_CHANGED);
+  }
+  assert_eq!(installed_version(&g, "my_lib").as_deref(), Some("1.1.0"));
+  write(&file, &manifest("another_id", "1.0.0", ""));
+  assert_eq!(unlink_addon(&g.ctx, "renamed", &dev, false).unwrap_err().code, ERR_LINK_CHANGED);
+  assert_eq!(list_text(&g), before);
+
+  write(&file, &manifest("renamed", "1.0.0", ""));
+  unlink_addon(&g.ctx, "renamed", &dev, false).unwrap();
+  assert!(file.is_file());
+  assert!(!list_ids(&g).iter().any(|id| id == "renamed"));
+}
+
+#[test]
+fn workshop_relocation_changes_only_the_link_path() {
+  let g = game("k7_workshop_move");
+  let old = g.root.join("original");
+  let new = g.root.join("moved");
+  write(&old.join(MANIFEST), &manifest("dev_lib", "1.0.0", ""));
+  write(&g.ctx.paths.addons_dir.join("consumer").join(MANIFEST), &manifest("consumer", "1.0.0", "depends = dev_lib\n"));
+  local(&g, LocalKind::Link, &old, false).unwrap();
+  set_enabled(&g.ctx, "consumer", true, &[]).unwrap();
+  assert_eq!(unlink_addon(&g.ctx, "dev_lib", &old, false).unwrap_err().code, ERR_HAS_DEPENDENTS);
+  set_enabled(&g.ctx, "dev_lib", false, &[]).unwrap();
+  let before = list_text(&g);
+  std::fs::rename(&old, &new).unwrap();
+  let file = new.join(MANIFEST);
+  write(&file, &manifest("another_id", "1.0.0", ""));
+  assert_eq!(addon_local::relocate_link(&g.ctx, "dev_lib", &old, &new).unwrap_err().code, ERR_LINK_CHANGED);
+  write(&file, &manifest("dev_lib", "1.0.0", "api_min = 0.2.0\n"));
+  assert_eq!(addon_local::relocate_link(&g.ctx, "dev_lib", &old, &new).unwrap_err().code, ERR_INCOMPATIBLE);
+  assert_eq!(list_text(&g), before);
+
+  write(&file, &manifest("dev_lib", "1.0.0", ""));
+  addon_local::relocate_link(&g.ctx, "dev_lib", &old, &new).unwrap();
+  let after = list_text(&g);
+  assert_eq!(after, before.replace("path = original", "path = moved"));
+  assert_eq!(entry(&g, "dev_lib").get(KEY_PATH), Some("moved"));
+  assert!(!entry(&g, "dev_lib").enabled() && entry(&g, "consumer").enabled());
+  assert_eq!(unlink_addon(&g.ctx, "dev_lib", &old, true).unwrap_err().code, ERR_LINK_CHANGED);
+  assert_eq!(addon_local::relocate_link(&g.ctx, "dev_lib", &old, &new).unwrap_err().code, ERR_LINK_CHANGED);
+  assert_eq!(list_text(&g), after);
 }
 
 #[tokio::test]

@@ -28,6 +28,7 @@ pub const ERR_DIRTY: &str = "WORKSHOP_ERR_DIRTY";
 pub const ERR_PULL_CONFLICT: &str = "WORKSHOP_ERR_PULL_CONFLICT";
 pub const ERR_NO_REMOTE: &str = "WORKSHOP_ERR_NO_REMOTE";
 pub const ERR_EMPTY_MESSAGE: &str = "WORKSHOP_ERR_EMPTY_MESSAGE";
+pub const ERR_PRIVATE_HISTORY: &str = "WORKSHOP_ERR_PRIVATE_HISTORY";
 
 /// `GIT_CONFIG_COUNT` (the token in the environment) needs git 2.31.
 pub const MIN_VERSION: (u32, u32) = (2, 31);
@@ -521,13 +522,47 @@ pub fn card_paths_to_commit(dir: &Path) -> Result<Vec<String>, String> {
   Ok(paths)
 }
 
-/// `git push -u origin HEAD` with the token in the environment.
+/// Check every outgoing commit, including roots, merges, and paths deleted or renamed before HEAD.
+/// Only exclude history the destination branch actually has. A local tracking ref can be stale or
+/// belong to another remote after an import. NUL separation keeps spaces and newlines in filenames.
+pub fn check_card_history(dir: &Path, tip: &str, base: Option<&str>) -> Result<(), String> {
+  let exclude = base.map(|sha| format!("^{}", sha));
+  let mut args = vec![
+    "--no-replace-objects", "log", "--format=", "--name-only", "-z", "--root", "-m", "--full-history",
+    "--no-renames", "--no-notes", "--no-color", "--no-show-signature", tip,
+  ];
+  if let Some(ref rev) = exclude {
+    args.push(rev);
+  }
+  args.push("--");
+  let out = run_ok(Some(dir), &args, None, LOCAL_TIMEOUT)?;
+  if let Some(path) = out.stdout.split('\0').find(|p| !p.is_empty() && !is_card_path(p)) {
+    return Err(gerr(ERR_PRIVATE_HISTORY, path));
+  }
+  Ok(())
+}
+
+/// Push the exact commit checked above, even if an external editor moves HEAD during the check.
 pub fn push(dir: &Path, token: Option<&str>) -> Result<(), String> {
   require_network_git()?;
-  if remote_url(dir).is_none() {
+  if !has_git_dir(dir) || remote_url(dir).is_none() {
     return Err(gerr(ERR_NO_REMOTE, ""));
   }
-  run_ok(Some(dir), &["push", "--quiet", "-u", "origin", "HEAD"], token, NETWORK_TIMEOUT)?;
+  let branch = run_ok(Some(dir), &["symbolic-ref", "--short", "HEAD"], None, LOCAL_TIMEOUT)?.stdout.trim().to_string();
+  let dest = format!("refs/heads/{}", branch);
+  let tip = run_ok(Some(dir), &["rev-parse", "--verify", &dest], None, LOCAL_TIMEOUT)?.stdout.trim().to_string();
+  let fetch_url = run_ok(Some(dir), &["remote", "get-url", "origin"], None, LOCAL_TIMEOUT)?;
+  let push_urls = run_ok(Some(dir), &["remote", "get-url", "--push", "--all", "origin"], None, LOCAL_TIMEOUT)?;
+  if push_urls.stdout != fetch_url.stdout {
+    return Err(gerr(ERR_GIT, "origin: push URL != fetch URL"));
+  }
+  let remote = run_ok(Some(dir), &["ls-remote", "--refs", "origin", &dest], token, NETWORK_TIMEOUT)?;
+  let base = remote.stdout.lines().filter_map(|line| line.split_once('\t')).find(|(_, r)| *r == dest).map(|(sha, _)| sha);
+  check_card_history(dir, &tip, base)?;
+  let spec = format!("{}:{}", tip, dest);
+  run_ok(Some(dir), &["push", "--quiet", "--no-follow-tags", "--recurse-submodules=no", "origin", &spec], token, NETWORK_TIMEOUT)?;
+  // An explicit SHA as source does not let push -u infer the local branch.
+  run_ok(Some(dir), &["branch", &format!("--set-upstream-to=origin/{}", branch), "--", &branch], None, LOCAL_TIMEOUT)?;
   Ok(())
 }
 
@@ -579,6 +614,14 @@ pub fn set_remote(dir: &Path, url: &str) -> Result<(), String> {
 
 pub fn head(dir: &Path) -> Option<String> {
   run(Some(dir), &["rev-parse", "HEAD"], None, LOCAL_TIMEOUT).ok().filter(|o| o.ok()).map(|o| o.stdout.trim().to_string())
+}
+
+/// Read the blob at the exact commit returned by `log`, irrespective of the index and the current branch.
+pub fn manifest_at(dir: &Path, commit: &str) -> Result<String, String> {
+  if !matches!(commit.len(), 40 | 64) || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+    return Err(gerr(ERR_GIT, "invalid commit id"));
+  }
+  Ok(run_ok(Some(dir), &["--no-replace-objects", "cat-file", "blob", &format!("{}:addon.ltx", commit)], None, LOCAL_TIMEOUT)?.stdout)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
