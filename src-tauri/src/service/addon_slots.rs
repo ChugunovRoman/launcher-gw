@@ -955,7 +955,24 @@ fn declare_addon_slot(addon: &Addon, key: &str, value: &str, slots: &mut Vec<Slo
   slots.push(slot);
 }
 
-fn add_provider(addon: &Addon, section: &IniSection, slot_id: &str, slots: &mut [Slot], warnings: &mut Vec<String>) {
+fn add_provider(
+  addon: &Addon, section: &IniSection, set: &str, slots: &mut [Slot], ids: &HashSet<&str>, warnings: &mut Vec<String>,
+) {
+  // Match addon_slots.cpp. A literal slot declared by an older addon takes precedence.
+  let mut slot_id = set;
+  let mut provider = addon.id.clone();
+  if !slots.iter().any(|s| s.id == set) {
+    if let Some((parent, key)) = set.rsplit_once(".variant.") {
+      provider = format!("{}__{}", addon.id, key);
+      if key.is_empty() || key.starts_with('_') || key.contains("__")
+        || !is_valid_addon_id(&provider) || ids.contains(provider.as_str())
+      {
+        warnings.push(format!("[addon:{}] [slot.{}]: invalid or reserved variant id '{}', ignored", addon.id, set, provider));
+        return;
+      }
+      slot_id = parent;
+    }
+  }
   if slot_id == WORLD_SLOT {
     warnings.push(format!(
       "[addon:{}] [slot.{}]: the location packs (type = location, [location]) provide it, ignored",
@@ -967,17 +984,13 @@ fn add_provider(addon: &Addon, section: &IniSection, slot_id: &str, slots: &mut 
     warnings.push(format!("[addon:{}] [slot.{}]: no such slot, ignored", addon.id, slot_id));
     return;
   };
-  if addon.id == CORE_PROVIDER {
-    // The engine finds the base by this id first: such a provider can never be chosen (and the ids must stay unique)
-    warnings.push(format!(
-      "[addon:{}] [slot.{}]: the id '{}' is the base of every slot, the provider is ignored",
-      addon.id, slot.id, CORE_PROVIDER
-    ));
+  if slot.providers.iter().any(|p| p.id == provider) {
+    warnings.push(format!("[addon:{}] [slot.{}]: provider '{}' already exists, ignored", addon.id, set, provider));
     return;
   }
   let files = section_value(section, "files")
     .map(str::to_string)
-    .unwrap_or_else(|| format!("{}\\{}\\", SLOT_DEFAULT_FILES, slot.id));
+    .unwrap_or_else(|| format!("{}\\{}\\", SLOT_DEFAULT_FILES, set));
   if !slot_files_valid(&files) {
     warnings.push(format!(
       "[addon:{}] [slot.{}] files = {}: a folder inside the addon is expected, the provider is ignored",
@@ -994,8 +1007,8 @@ fn add_provider(addon: &Addon, section: &IniSection, slot_id: &str, slots: &mut 
     ));
   }
   slot.providers.push(Provider {
-    id: addon.id.clone(),
-    name: section_value(section, "name").unwrap_or(&addon.id).to_string(),
+    name: section_value(section, "name").unwrap_or(&provider).to_string(),
+    id: provider,
     description: section_value(section, "description").map(str::to_string),
     version: Some(addon.version.clone()),
     builtin: false,
@@ -1115,10 +1128,11 @@ pub fn read_state(layout: &GameLayout) -> SlotsState {
       }
     }
   }
+  let ids: HashSet<_> = addons.iter().map(|addon| addon.id.as_str()).collect();
   for addon in &addons {
     for section in &addon.manifest.sections {
       if let Some(slot_id) = section.name.strip_prefix(SLOT_SECTION_PREFIX).filter(|s| !s.is_empty()) {
-        add_provider(addon, section, slot_id, &mut slots, &mut warnings);
+        add_provider(addon, section, slot_id, &mut slots, &ids, &mut warnings);
       }
     }
   }
@@ -1463,6 +1477,39 @@ mod tests {
 
   fn edit(text: Option<&str>, slot: &str, provider: &str) -> Option<String> {
     edit_slot_choice(text.map(str::as_bytes), slot, provider).map(|b| String::from_utf8(b).unwrap())
+  }
+
+  #[test]
+  fn cursor_variants_share_a_slot_and_round_trip() {
+    let root = std::env::temp_dir().join(format!("gw_variant_test_{}", std::process::id()));
+    let set = root.join("slots/ui.cursor.variant.frost/gamedata");
+    std::fs::create_dir_all(&set).unwrap();
+    let text = "[addon]\nid = pack\ntype = ui\n[slot.ui.cursor]\nname = one\n[slot.ui.cursor.variant.frost]\nname = ice\n";
+    std::fs::write(root.join(MANIFEST), text).unwrap();
+    let addon = parse_manifest(&root).unwrap();
+    let mut slots = vec![make_slot("ui.cursor", CORE_PROVIDER), make_slot(WORLD_SLOT, CORE_PROVIDER)];
+    let ids = HashSet::from(["pack", "pack__taken"]);
+    let mut warnings = Vec::new();
+    for section in &addon.manifest.sections {
+      if let Some(key) = section.name.strip_prefix(SLOT_SECTION_PREFIX) {
+        add_provider(&addon, section, key, &mut slots, &ids, &mut warnings);
+      }
+    }
+    assert!(warnings.iter().all(|w| w.contains("no folder")), "{warnings:?}");
+    let p = &slots[0].providers;
+    assert_eq!(p.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["core", "pack", "pack__frost"]);
+    assert_eq!(p[2].name, "ice");
+    assert_eq!(p[2].text_dir.as_deref(), Some(set.as_path()));
+    let choice = root.join("addons.ltx");
+    write_slot_choice(&choice, "ui.cursor", &p[2].id).unwrap();
+    assert_eq!(read_addons_ltx(&choice, &mut warnings).choices, vec![("ui.cursor".into(), "pack__frost".into())]);
+    for name in ["ui.cursor.variant.frost", "ui.cursor.variant.taken", "ui.cursor.variant.a.b",
+                 "ui.cursor.variant._", "ui.cursor.variant.", "world.variant.bad"] {
+      add_provider(&addon, &addon.manifest.sections[1], name, &mut slots, &ids, &mut warnings);
+    }
+    assert_eq!(slots[0].providers.len(), 3);
+    assert_eq!(slots[1].providers.len(), 1);
+    std::fs::remove_dir_all(&root).unwrap();
   }
 
   #[test]
