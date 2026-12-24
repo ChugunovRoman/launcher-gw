@@ -531,6 +531,11 @@
     }
   }
 
+  /** The paths left out of the package, cut: a big addon (a level pack with a `.git` per level) has many of them. */
+  function excludedList(list: string[], limit = 12): string {
+    return list.length > limit ? `${list.slice(0, limit).join(", ")} +${list.length - limit}` : list.join(", ");
+  }
+
   function stageText(p: AuthorProgress): string {
     return $_(`app.addonAuthor.stage.${p.stage}`, { default: p.stage });
   }
@@ -606,7 +611,7 @@
         {/if}
         <p class="muted small">
           {$_("app.addonAuthor.addon.files", { values: { count: check.fileCount, size: formatBytes(check.totalSize) } })}
-          {#if check.excluded.length > 0}· {$_("app.addonAuthor.addon.excluded", { values: { list: check.excluded.join(", ") } })}{/if}
+          {#if check.excluded.length > 0}· {$_("app.addonAuthor.addon.excluded", { values: { list: excludedList(check.excluded) } })}{/if}
         </p>
         {#if check.card}
           <p class="muted small">

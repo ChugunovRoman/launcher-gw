@@ -3,6 +3,11 @@ export const COFF_FROM_COMPRESSED_SIZE = 0.3;
 /**
  * Default glob patterns for files/dirs to exclude when packing game data
  * or collecting patches. Shared between Pack and Releases views.
+ *
+ * The backend always applies these masks, whatever the view sends (a release, a patch and an addon package alike), and
+ * the catalog validator leaves the same paths out of an addon folder. Keep the three lists identical:
+ * `launcher-new/src-tauri/src/utils/exclude.rs` and `catalog/validator/gwcat/package.py` (the vectors pin them:
+ * `catalog/validator/testvectors/package_paths.json`, `excluded.masks`).
  */
 export const DEFAULT_EXCLUDE_PATTERNS: string[] = [
   // Git files
