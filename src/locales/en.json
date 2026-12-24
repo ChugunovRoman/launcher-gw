@@ -1153,6 +1153,7 @@
         "done": "Packed and checked by the rules of the catalog.",
         "openFolder": "Open folder",
         "parts": "The package is over 2 GiB: {count} independent parts, addon.ltx is in part1.",
+        "archivesIn": "Archives in:",
         "filesCount": "files: {count}"
       },
       "stage": {

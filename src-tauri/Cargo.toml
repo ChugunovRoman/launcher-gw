@@ -65,6 +65,7 @@ async-stream = "0.3.6"
 tauri-plugin-window-state = "2"
 tauri-plugin-shell = "2"
 
-# DPAPI (CryptProtectData) for encrypting stored provider tokens.
+# DPAPI (CryptProtectData) for encrypting stored provider tokens; the Explorer window of `open_explorer` is allowed to
+# take the foreground (`AllowSetForegroundWindow`) and the shell opens folders (`ShellExecuteW`).
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.61", features = ["Win32_Security_Cryptography", "Win32_Foundation"] }
+windows = { version = "0.61", features = ["Win32_Security_Cryptography", "Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

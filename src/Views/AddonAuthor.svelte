@@ -686,6 +686,7 @@
           {packed.reused ? $_("app.addonAuthor.pack.reused") : $_("app.addonAuthor.pack.done")}
           <button class="ui-link link" onclick={() => packed && openFolder(packed.outDir)}>{$_("app.addonAuthor.pack.openFolder")}</button>
         </p>
+        <p class="muted small">{$_("app.addonAuthor.pack.archivesIn")} <span class="mono">{packed.outDir}</span></p>
         {#if packed.assets.length > 1}
           <p class="muted small">{$_("app.addonAuthor.pack.parts", { values: { count: packed.assets.length } })}</p>
         {/if}

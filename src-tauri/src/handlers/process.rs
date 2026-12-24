@@ -496,21 +496,74 @@ pub fn open_explorer(path: String, createDir: Option<bool>) -> Result<(), String
     }
   }
 
+  log::info!("open_explorer: {}", path);
+
   #[cfg(target_os = "windows")]
   {
-    Command::new("explorer").arg(path).spawn().map_err(|e| e.to_string())?;
+    // The folder window is made by the running Explorer process, not by a child of ours: Windows does not let it take
+    // the foreground, so the window opens behind a maximized launcher and looks like nothing happened. The launcher is
+    // the foreground process when the user clicks, so it can hand this permission over.
+    unsafe {
+      let _ = windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(u32::MAX);
+    }
+    // The shell opens the folder the same way a double click in Explorer does. Starting `explorer.exe` ourselves is the
+    // fallback: inside the app it can fail with `ERROR_NOT_SUPPORTED`.
+    if let Err(why) = shell_open(&path) {
+      log::warn!("open_explorer: the shell could not open {} ({}); starting Explorer directly", path, why);
+      let exe = explorer_exe();
+      log::info!("open_explorer: shell {}", exe.display());
+      Command::new(&exe).arg(&path).spawn().map_err(|e| {
+        log::warn!("open_explorer: cannot start {} for {} (os {:?}): {}", exe.display(), path, e.raw_os_error(), e);
+        e.to_string()
+      })?;
+    }
   }
 
   #[cfg(target_os = "macos")]
   {
-    Command::new("open").arg(path).spawn().map_err(|e| e.to_string())?;
+    Command::new("open").arg(&path).spawn().map_err(|e| {
+      log::warn!("open_explorer: cannot start Finder for {}: {}", path, e);
+      e.to_string()
+    })?;
   }
 
   #[cfg(target_os = "linux")]
   {
-    Command::new("xdg-open").arg(path).spawn().map_err(|e| e.to_string())?;
+    Command::new("xdg-open").arg(&path).spawn().map_err(|e| {
+      log::warn!("open_explorer: cannot start the file manager for {}: {}", path, e);
+      e.to_string()
+    })?;
   }
 
+  Ok(())
+}
+
+/// `%SystemRoot%\explorer.exe`, so the shell is found even when the `PATH` of the launcher is trimmed.
+#[cfg(target_os = "windows")]
+fn explorer_exe() -> std::path::PathBuf {
+  std::env::var_os("SystemRoot")
+    .map(|root| std::path::PathBuf::from(root).join("explorer.exe"))
+    .filter(|exe| exe.exists())
+    .unwrap_or_else(|| std::path::PathBuf::from("explorer"))
+}
+
+/// Opens a folder with the shell itself (`ShellExecuteW` "open"), the way a double click in Explorer does.
+#[cfg(target_os = "windows")]
+fn shell_open(path: &str) -> Result<(), String> {
+  use windows::core::PCWSTR;
+  use windows::Win32::UI::Shell::ShellExecuteW;
+  use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+  let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+  let verb: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
+  let result = unsafe { ShellExecuteW(None, PCWSTR(verb.as_ptr()), PCWSTR(wide.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
+  // The return value is an HINSTANCE: not above 32 — an error code
+  let code = result.0 as isize;
+  if code <= 32 {
+    log::warn!("open_explorer: ShellExecuteW failed for {} (code {})", path, code);
+    return Err(format!("ShellExecuteW failed for {} (code {})", path, code));
+  }
+  log::info!("open_explorer: opened {} through the shell", path);
   Ok(())
 }
 

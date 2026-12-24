@@ -286,6 +286,12 @@
     }
   }
 
+  /** Opens the folder of the packed archives; a failure is shown, not swallowed (the folder may be gone). */
+  function openArchives() {
+    if (!packed) return;
+    openFolder(packed.outDir).catch((e) => (error = errorText($_, e)));
+  }
+
   async function pushCard() {
     if (busy || !packed || packed.version !== version) return;
     const started = revision;
@@ -537,7 +543,11 @@
                   {#each packed.assets as a (a.name)}
                     <div class="row small"><span class="ui-mono">{a.name}</span><span class="ui-muted">{formatBytes(a.size)} · {$_("app.addonAuthor.pack.filesCount", { values: { count: a.files } })} · sha256 {a.sha256.slice(0, 12)}…</span></div>
                   {/each}
-                  <button class="ui-link small" onclick={() => packed && openFolder(packed.outDir).catch(() => null)}><FolderOpen size={12} /> {$_("app.addonAuthor.pack.openFolder")}</button>
+                  <div class="outdir">
+                    <span class="ui-dim small">{$_("app.addonAuthor.pack.archivesIn")}</span>
+                    <span class="ui-mono path" title={packed.outDir}>{packed.outDir}</span>
+                    <button class="ui-link small" onclick={openArchives}><FolderOpen size={12} /> {$_("app.addonAuthor.pack.openFolder")}</button>
+                  </div>
                 </div>
               {/if}
               <p class="small ui-muted">{$_("ui.workshop.publish.cardText", { values: { tag: `v${version}` } })}</p>
@@ -632,6 +642,18 @@
     flex-direction: column;
     gap: 4px;
     align-items: flex-start;
+  }
+  /* The folder of the packed archives: the path is shown, so the author knows where the files are without opening it. */
+  .outdir {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-top: 4px;
+  }
+  .outdir .path {
+    word-break: break-all;
+    color: var(--c-text);
   }
   .error {
     color: var(--c-red-hi);
