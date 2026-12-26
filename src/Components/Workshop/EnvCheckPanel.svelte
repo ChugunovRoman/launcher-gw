@@ -2,6 +2,7 @@
   // Step 0 of the wizard — the environment check (plan §3, frame 00): a row per check with its status, what it is
   // needed for and the action that fixes it. The token and the git identity are entered right in their rows; nothing
   // here locks the wizard (D7): git and the token are needed only to publish, the game only to test.
+  import { tick } from "svelte";
   import { _ } from "svelte-i18n";
   import { open as openDialog } from "@tauri-apps/plugin-dialog";
   import { Check, X, Minus, Info, AlertTriangle, RefreshCw, ExternalLink } from "lucide-svelte";
@@ -103,6 +104,15 @@
     gitEmail = env.git_email ?? "";
     identityOpen = !identityOpen;
   }
+
+  /** The token form lives in the token row: show it, bring it into view and put the cursor into the field. */
+  async function openTokenForm() {
+    tokenOpen = true;
+    await tick();
+    const form = document.getElementById("ws-env-token");
+    form?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    form?.querySelector<HTMLInputElement>('input[type="password"]')?.focus();
+  }
 </script>
 
 {#if error}
@@ -143,6 +153,11 @@
           <UiButton size="sm" variant={showToken ? "ghost" : "secondary"} onclick={() => (tokenOpen = !showToken)}>
             {showToken ? $_("ui.common.hide") : r.status === "missing" ? $_("ui.workshop.env.setToken") : $_("ui.workshop.env.change")}
           </UiButton>
+        {:else if r.id === "token_rights" && tokenRow && tokenRow.status !== "missing"}
+          <!-- The capabilities of the token belong to the token itself: the same form, opened from this row -->
+          <UiButton size="sm" variant={r.status === "warn" ? "primary" : "secondary"} onclick={openTokenForm}>
+            {r.status === "warn" ? $_("ui.workshop.env.reissueToken") : $_("ui.workshop.env.changeToken")}
+          </UiButton>
         {:else if r.id === "two_factor"}
           <button class="ui-link small" onclick={() => openLink(TWO_FA_URL)}>{$_("ui.workshop.env.setup2fa")}</button>
         {:else if r.id === "github"}
@@ -154,7 +169,7 @@
         {/if}
       </div>
       {#if r.id === "token" && showToken}
-        <div class="env-form">
+        <div class="env-form" id="ws-env-token">
           <TokenForm
             bind:tokenState
             showState={!!tokenState?.hasToken || !!tokenState?.saved}

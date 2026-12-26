@@ -186,6 +186,8 @@
         "change": "Change",
         "set": "Set",
         "setToken": "Set token",
+        "changeToken": "Change token",
+        "reissueToken": "Re-issue token",
         "setup2fa": "Set up 2FA",
         "check": "Check",
         "pickRoot": "Choose folder…",
