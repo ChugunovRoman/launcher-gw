@@ -6,7 +6,7 @@
   import { onMount } from "svelte";
   import { _ } from "svelte-i18n";
   import { open as openDialog } from "@tauri-apps/plugin-dialog";
-  import { Plus, FolderPlus, FolderOpen, Plug, CheckCircle2, AlertTriangle, GitBranch, Github, Folder, Layers, Search, RefreshCw, Hammer } from "lucide-svelte";
+  import { Plus, FolderPlus, FolderOpen, Plug, CheckCircle2, AlertTriangle, GitBranch, Github, Folder, Layers, Search, RefreshCw, Hammer, ShieldCheck } from "lucide-svelte";
 
   import { PageHeader, UiButton, Tabs, Cover, Alert, EmptyState, ProgressBar } from "../ui";
   import StatusChip from "../Components/Workshop/StatusChip.svelte";
@@ -175,6 +175,8 @@
     title={$_("ui.workshop.title")}
     subtitle={$_("ui.workshop.list.subtitle", { values: { count: list.length } })}>
     {#snippet actions()}
+      <!-- The environment check is a page of its own (the first step of the wizard): a way in without starting an addon -->
+      <UiButton icon={ShieldCheck} onclick={() => navigate("workshopNew", { step: 0 })} title={$_("ui.workshop.env.subtitle")}>{$_("ui.workshop.env.pageTitle")}</UiButton>
       <UiButton icon={FolderPlus} onclick={addExisting}>{$_("ui.workshop.list.addExisting")}</UiButton>
       <UiButton variant="primary" icon={Plus} onclick={() => navigate("workshopNew")}>{$_("ui.workshop.list.create")}</UiButton>
     {/snippet}
