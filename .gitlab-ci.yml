@@ -1,9 +1,19 @@
+# To check a working branch without publishing a release:
+# git push -o ci.input=check_launcher=true origin HEAD
+spec:
+  inputs:
+    check_launcher:
+      type: boolean
+      default: false
+      description: Run the Linux and Windows build checks on this branch
+---
 stages:
   - test
   - build
   - release
 
 variables:
+  CHECK_LAUNCHER: "$[[ inputs.check_launcher ]]"
   CARGO_HOME: "$CI_PROJECT_DIR/.cargo"
   RUSTUP_HOME: "$CI_PROJECT_DIR/.rustup"
   APP_NAME: "Launcher"
@@ -22,6 +32,7 @@ check-build-linux:
     - if: $CI_COMMIT_BRANCH == "master"
       when: manual
       allow_failure: true
+    - if: '$CI_COMMIT_BRANCH && $CHECK_LAUNCHER == "true"'
   before_script:
     - apt-get update
     - apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf curl npm
@@ -38,6 +49,7 @@ check-build-windows:
     - if: $CI_COMMIT_BRANCH == "master"
       when: manual
       allow_failure: true
+    - if: '$CI_COMMIT_BRANCH && $CHECK_LAUNCHER == "true"'
   before_script:
     - export PATH="$CARGO_HOME/bin:$PATH"
     - rustup default stable
