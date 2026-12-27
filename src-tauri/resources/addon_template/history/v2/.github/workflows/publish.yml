@@ -1,0 +1,174 @@
+# A pushed tag v<version> -> a GitHub Release of that version.
+#
+# - auto: the files of the addon (gamedata/, merge/, the folders of the slots) are in this repo at the tag. The job
+#   packs them with the tool of the catalog, validates the package as the index CI does and publishes the release
+#   with <id>-<ver>.zip (or its parts). Nothing is published when the package has errors.
+# - manual: an addon of type location, a repo without the files of the addon (the default of the template: the files
+#   stay in the local working folder) or files in Git LFS. The job only opens a DRAFT release for the tag: the author
+#   attaches <id>-<ver>.zip (gw_addon_tool.pyz pack or the author mode of the launcher, which continues this draft)
+#   and publishes it by hand.
+#
+# A release that already exists for the tag (a draft or a published one) is never touched. The notes of the release
+# are the message of an annotated tag (git tag -a v1.2.0 -m "..."; "breaks-saves" on its first line marks a version
+# that breaks saves). A release published by this job with GITHUB_TOKEN does not start release.yml (GitHub starts
+# no workflow from the events of GITHUB_TOKEN), so the same check runs here before the release is published.
+# The index finds the release by itself (build-index polls the organization) and checks it again.
+name: publish
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to publish (v1.2.3); the tag must exist"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: ${{ github.event.repository.name != 'template' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      INDEX_REPO: ${{ vars.CATALOG_INDEX_REPO || format('{0}/index', github.repository_owner) }}
+      TAG: ${{ inputs.tag || github.ref_name }}
+      ADDON_ID: ${{ github.event.repository.name }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: The tag
+        run: |
+          case "$TAG" in v[0-9]*.[0-9]*.[0-9]*) ;; *) echo "::error::the tag must be v<MAJOR.MINOR.PATCH>: $TAG"; exit 1;; esac
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          path: addon
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.INDEX_REPO }}
+          path: index
+          persist-credentials: false
+          sparse-checkout: |
+            tools
+            source.ltx
+            tags.ltx
+            reserved_ids.ltx
+            moderation.ltx
+            game_releases.ltx
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - name: Existing release
+        id: existing
+        run: |
+          # The list of the releases shows the drafts too (releases/tags/<tag> does not)
+          states=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+            --jq ".[] | select(.tag_name == \"$TAG\") | if .draft then \"draft\" else \"published\" end")
+          state=${states%%$'\n'*}
+          echo "state=$state" >> "$GITHUB_OUTPUT"
+          if [ -n "$state" ]; then
+            echo "::notice::the release $TAG already exists ($state): it is left as it is"
+            echo "The release \`$TAG\` already exists ($state): nothing to do." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Mode
+        id: mode
+        if: ${{ steps.existing.outputs.state == '' }}
+        run: |
+          python - <<'EOF'
+          import os, sys
+          sys.path.insert(0, os.path.join("index", "tools", "validator"))
+          from gwcat import manifest
+          from gwcat.report import Report
+
+          tag, addon_id = os.environ["TAG"], os.environ["ADDON_ID"]
+          with open(os.path.join("addon", "addon.ltx"), "rb") as f:
+              report = Report("addon.ltx")
+              m = manifest.check_manifest(f.read(), report, "addon.ltx", expect_id=addon_id)
+          if not m or not report.ok:
+              for e in report.errors:
+                  print("::error file=addon.ltx::%s: %s" % (e["code"], e["message"]))
+              print("::error file=addon.ltx::addon.ltx of the tag %s has errors" % tag)
+              sys.exit(1)
+          version, kind = m.get("version") or "", m.get("type") or ""
+          if tag != "v" + version:
+              print("::error::the tag %s is not v<version> of addon.ltx (version = %s)" % (tag, version))
+              sys.exit(1)
+          tops = {"gamedata", "merge"} | {s["files"].split("/")[0] for s in m.get("slots", []) if s.get("files")}
+          has_files = any(os.path.isdir(os.path.join("addon", t)) for t in tops)
+          lfs = False
+          attrs = os.path.join("addon", ".gitattributes")
+          if os.path.isfile(attrs):
+              with open(attrs, encoding="utf-8", errors="replace") as f:
+                  lfs = "filter=lfs" in f.read()
+          if kind == "location":
+              mode, why = "manual", "the addon is a location pack: its files are not stored in the repo"
+          elif not has_files:
+              mode, why = "manual", "the repo has no files of the addon (gamedata/ ...) at the tag"
+          elif lfs:
+              mode, why = "manual", "the repo keeps files in Git LFS"
+          else:
+              mode, why = "auto", "the files of the addon are in the repo"
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write("mode=%s\nversion=%s\n" % (mode, version))
+          print("%s %s: %s mode - %s" % (addon_id, version, mode, why))
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as s:
+              s.write("**%s %s** (type `%s`): %s mode - %s.\n\n" % (addon_id, version, kind, mode, why))
+          EOF
+      - name: Notes
+        if: ${{ steps.mode.outputs.mode != '' }}
+        run: |
+          # The message of an annotated tag; a lightweight tag gives no notes
+          read -r kind sha < <(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq '"\(.object.type) \(.object.sha)"')
+          if [ "$kind" = "tag" ]; then
+            gh api "repos/$GH_REPO/git/tags/$sha" --jq '.message' | sed '/^-----BEGIN PGP SIGNATURE-----$/,$d' > notes.md
+          else
+            : > notes.md
+          fi
+          cat notes.md
+      - name: Pack
+        if: ${{ steps.mode.outputs.mode == 'auto' }}
+        run: |
+          python index/tools/validator/gw_addon_tool.py pack addon --out dist --index index
+          ls -la dist
+      - name: Validate the package
+        if: ${{ steps.mode.outputs.mode == 'auto' }}
+        run: |
+          set +e
+          python index/tools/validator/gw_catalog.py validate --assets-dir dist \
+            --id "$ADDON_ID" --version "${{ steps.mode.outputs.version }}" --index index --format md --out report.md
+          code=$?
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+          cat report.md
+          if [ "$code" -ne 0 ]; then
+            echo "::error::the package has errors: no release is published (fix them and push a new version)"
+          fi
+          exit $code
+      - name: Publish the release
+        if: ${{ steps.mode.outputs.mode == 'auto' }}
+        run: |
+          version="${{ steps.mode.outputs.version }}"
+          # A draft first: the index never sees a release without all of its assets
+          gh release create "$TAG" dist/*.zip --verify-tag --draft --title "$version" --notes-file notes.md
+          gh release edit "$TAG" --draft=false
+          echo "Published: $(gh release view "$TAG" --json url --jq .url)" >> "$GITHUB_STEP_SUMMARY"
+      - name: Draft for the author
+        if: ${{ steps.mode.outputs.mode == 'manual' }}
+        run: |
+          version="${{ steps.mode.outputs.version }}"
+          gh release create "$TAG" --verify-tag --draft --title "$version" --notes-file notes.md
+          msg="the draft release $TAG is open: attach $ADDON_ID-$version.zip (or all its parts $ADDON_ID-$version.partN.zip) and publish it by hand"
+          echo "::notice::$msg"
+          {
+            echo "Draft release \`$TAG\` is open. Attach \`$ADDON_ID-$version.zip\` (or all the parts"
+            echo "\`$ADDON_ID-$version.part<N>.zip\`) and press **Publish release**; the author mode of the launcher"
+            echo "continues this draft by itself. release.yml checks the package when the release is published."
+          } >> "$GITHUB_STEP_SUMMARY"

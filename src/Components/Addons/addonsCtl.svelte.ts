@@ -8,9 +8,11 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { addonsRevision, setAddonUpdates } from "../../store/addons";
 import {
   addonsError,
+  applyAddonStats,
   consentCandidates,
   forgetMissingMedia,
   getAddonConflicts,
+  getAddonStats,
   getAddonsState,
   isBadCompat,
   orderProblem,
@@ -226,6 +228,7 @@ export class AddonsCtl {
         // The badge of the menu: the updates of this version (the menu shows the one chosen for launching)
         const ids = state.installed.filter((a) => a.update).map((a) => a.id);
         setAddonUpdates(name, ids.length, ids);
+        for (const source of state.pendingStats ?? []) void this.refreshStats(name, source, force, seq);
       }
     } catch (e) {
       console.error("addons:", e);
@@ -234,6 +237,18 @@ export class AddonsCtl {
       this.opError = errorText(e);
     } finally {
       if (seq === this.loadSeq) this.loading = false;
+    }
+  }
+
+  private async refreshStats(name: string, source: string, force: boolean, seq: number) {
+    try {
+      const stats = await getAddonStats(name, source, force);
+      if (stats && seq === this.loadSeq && name === this.versionName && this.overview) {
+        this.overview = applyAddonStats(this.overview, source, stats);
+      }
+    } catch (e) {
+      // The catalog and its last known counters are still usable.
+      console.warn("addons: statistics", source, e);
     }
   }
 

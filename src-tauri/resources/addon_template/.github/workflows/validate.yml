@@ -5,9 +5,9 @@ name: validate
 
 on:
   push:
-    paths: ["addon.ltx", "catalog/**", ".github/workflows/validate.yml"]
+    paths: ["addon.ltx", "catalog/**", "**/*.[pP][nN][gG]", ".github/workflows/validate.yml"]
   pull_request:
-    paths: ["addon.ltx", "catalog/**"]
+    paths: ["addon.ltx", "catalog/**", "**/*.[pP][nN][gG]"]
   workflow_dispatch:
 
 permissions:

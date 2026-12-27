@@ -169,6 +169,7 @@ pub fn register_handlers(app: Builder<Wry>) -> Builder<Wry> {
     // Addon catalog (11-catalog-distribution.md K1, K5): state, install/update/rollback, remove, enable, order
     handlers::addons::addons_get_engine_api,
     handlers::addons::addons_get_state,
+    handlers::addons::addons_get_stats,
     handlers::addons::addons_get_details,
     handlers::addons::addons_get_warning,
     handlers::addons::addons_plan_install,

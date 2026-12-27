@@ -941,7 +941,7 @@ pub fn data_url(bytes: &[u8], mime: &str) -> String {
   format!("data:{};base64,{}", mime, base64::engine::general_purpose::STANDARD.encode(bytes))
 }
 
-/// `data:image/png;base64,...` -> (mime, bytes).
+/// `data:image/webp;base64,...` -> (mime, bytes).
 pub fn parse_data_url(text: &str) -> Option<(String, Vec<u8>)> {
   let rest = text.strip_prefix("data:")?;
   let (head, body) = rest.split_once(',')?;
@@ -1121,7 +1121,6 @@ pub fn catalog_text(old: &str, card: &Card) -> Result<String, String> {
 
 fn image_ext(mime: &str) -> Option<&'static str> {
   match mime {
-    "image/png" => Some("png"),
     "image/jpeg" | "image/jpg" => Some("jpg"),
     "image/webp" => Some("webp"),
     _ => None,
@@ -1187,15 +1186,21 @@ pub fn save_card(dir: &Path, card: &Card, images: Option<&ImagesArg>) -> Result<
             let mut parts = Path::new(name).components();
             matches!((parts.next(), parts.next()), (Some(std::path::Component::Normal(_)), None))
           };
-          let ext_ok = name.rsplit_once('.').is_some_and(|(_, e)| ["png", "jpg", "jpeg", "webp"].contains(&e.to_ascii_lowercase().as_str()));
+          let ext_ok = name.rsplit_once('.').is_some_and(|(_, e)| ["jpg", "jpeg", "webp"].contains(&e.to_ascii_lowercase().as_str()));
           if !bare || !ext_ok || name.contains([':', '/', '\\']) {
             return Err(werr(ERR_IMAGE, format!("screenshot {}", name)));
           }
           let bytes = std::fs::read(shots_dir.join(name)).map_err(|e| werr(ERR_IMAGE, format!("{}: {}", name, e)))?;
-          let ext = name.rsplit('.').next().unwrap_or("png").to_ascii_lowercase();
+          let ext = name.rsplit('.').next().unwrap_or_default().to_ascii_lowercase();
           let ext = if ext == "jpeg" { "jpg".to_string() } else { ext };
           (ext, bytes)
         };
+        let expected = if ext == "jpg" { "jpeg" } else { "webp" };
+        if bytes.len() as u64 > author::SCREENSHOT_MAX_BYTES
+          || !matches!(author::image_info(&bytes), Some((fmt, w, h)) if fmt == expected && w.max(h) <= author::SCREENSHOT_MAX_SIDE)
+        {
+          return Err(werr(ERR_IMAGE, format!("invalid screenshot {}", n + 1)));
+        }
         out.push((format!("{:02}.{}", n + 1, ext), bytes));
       }
       shots_write = Some(out);
@@ -1218,12 +1223,15 @@ pub fn save_card(dir: &Path, card: &Card, images: Option<&ImagesArg>) -> Result<
     write_file(&catalog.join(name), body.replace("\r\n", "\n").as_bytes())?;
   }
   if let Some(shots) = shots_write {
-    for name in screenshot_names(&shots_dir) {
-      let p = shots_dir.join(&name);
-      std::fs::remove_file(&p).map_err(|e| io_err(&p, e))?;
-    }
+    let previous = screenshot_names(&shots_dir);
     for (name, bytes) in &shots {
       write_file(&shots_dir.join(name), bytes)?;
+    }
+    for name in previous {
+      if !shots.iter().any(|(new, _)| new == &name || (cfg!(windows) && new.eq_ignore_ascii_case(&name))) {
+        let p = shots_dir.join(&name);
+        std::fs::remove_file(&p).map_err(|e| io_err(&p, e))?;
+      }
     }
     if shots.is_empty() {
       let _ = std::fs::remove_dir(&shots_dir);

@@ -3,7 +3,7 @@
 //! `catalog/` of the repo of an addon is fetched once by its immutable address (`rev`), only when the index names it
 //! as the `icon` or a screenshot of that addon or it is an image (by its extension) of that `catalog/` — the images of
 //! a description, its relative paths resolved by the view ([`media_cap`]) — only over HTTPS (the loopback of a local test catalog too,
-//! `GW_CATALOG_INDEX_URL`), at most [`MAX_ICON_BYTES`] / [`MAX_SCREENSHOT_BYTES`], only PNG, JPEG, WebP or GIF by its
+//! `GW_CATALOG_INDEX_URL`), at most [`MAX_ICON_BYTES`] / [`MAX_SCREENSHOT_BYTES`], only JPEG, WebP or GIF by its
 //! first bytes; it is kept in `<launcher data>\catalog-cache\<source>\catalog\<id>\<rev>\<path>` (an LRU of
 //! [`MEDIA_CACHE_LIMIT_BYTES`]) and handed to the view as a `data:` URL (allowed by the CSP of the window already).
 
@@ -36,8 +36,8 @@ pub fn image_mime(bytes: &[u8]) -> Option<&'static str> {
   }
 }
 
-/// The extensions of an image a description may show (`![..](shots/a.png)`); the type is still checked by the bytes.
-const IMAGE_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "webp", "gif"];
+/// The extensions of an image a description may show (`![..](shots/a.webp)`); the type is still checked by the bytes.
+const IMAGE_EXTENSIONS: [&str; 4] = ["jpg", "jpeg", "webp", "gif"];
 
 /// A path of `catalog/` that names an image by its extension (a markdown image of a description, 59/4 follow-up).
 pub fn is_image_path(path: &str) -> bool {
@@ -51,6 +51,9 @@ pub fn is_image_path(path: &str) -> bool {
 /// `catalog/` (the images a description shows, by their path relative to `catalog/`) — [`MAX_SCREENSHOT_BYTES`];
 /// `None` — not an image of `catalog/`.
 pub fn media_cap(addon: &cat::CatalogAddon, path: &str) -> Option<u64> {
+  if path.to_ascii_lowercase().ends_with(".png") {
+    return None;
+  }
   if path == addon.icon {
     Some(MAX_ICON_BYTES)
   } else if addon.screenshots.iter().any(|s| s == path) || is_image_path(path) {
@@ -148,7 +151,7 @@ pub async fn load_media(
   }
   let hashed = path == addon.icon && !addon.icon_sha256.is_empty();
   let checked_mime = |bytes: &[u8]| {
-    let mime = image_mime(bytes)?;
+    let mime = image_mime(bytes).filter(|m| *m != "image/png")?;
     if bytes.len() as u64 > cap {
       return None;
     }
@@ -254,16 +257,16 @@ mod tests {
     assert_eq!(media_cap(&a, "icon.webp"), Some(MAX_ICON_BYTES));
     assert_eq!(media_cap(&a, "shots/1.jpg"), Some(MAX_SCREENSHOT_BYTES));
     // An image of a description: any image of catalog/
-    for ok in ["img/a.PNG", "b.jpeg", "x/y/z.webp", "anim.gif", "c.JPG"] {
+    for ok in ["b.jpeg", "x/y/z.webp", "anim.gif", "c.JPG"] {
       assert_eq!(media_cap(&a, ok), Some(MAX_SCREENSHOT_BYTES), "{}", ok);
     }
     for bad in [
-      "description.md", "img/a.svg", "a.png.exe", ".png", "img/.png", "../a.png", "a/../b.png", "./a.png", "/a.png",
-      "https://x.org/a.png", "a b.png", r"a\b.png", "a.png?x=1", "a.png#f", "img//a.png", "img./a.png", "", "png",
+      "img/a.PNG", "old.png", "description.md", "img/a.svg", "a.webp.exe", ".webp", "img/.webp", "../a.webp", "a/../b.webp", "./a.webp", "/a.webp",
+      "https://x.org/a.webp", "a b.webp", r"a\b.webp", "a.webp?x=1", "a.webp#f", "img//a.webp", "img./a.webp", "", "png",
     ] {
       assert_eq!(media_cap(&a, bad), None, "{}", bad);
     }
-    let long = format!("{}.png", "a".repeat(200));
+    let long = format!("{}.webp", "a".repeat(200));
     assert_eq!(media_cap(&a, &long), None);
   }
 
@@ -283,8 +286,8 @@ mod tests {
     let _ = std::fs::remove_dir_all(&root);
     let dir = root.join("src").join("catalog").join("a").join("0123456");
     std::fs::create_dir_all(&dir).unwrap();
-    let old = dir.join("old.png");
-    let new = dir.join("new.png");
+    let old = dir.join("old.webp");
+    let new = dir.join("new.webp");
     std::fs::write(&old, vec![0u8; 100]).unwrap();
     std::fs::write(&new, vec![0u8; 100]).unwrap();
     let f = std::fs::File::options().write(true).open(&old).unwrap();

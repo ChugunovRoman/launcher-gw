@@ -187,6 +187,7 @@ export interface AddonsOverview {
   catalogError: AddonErrorValue | null;
   /** Every loaded source in its order (11 §7.3). */
   catalogs: CatalogInfo[];
+  pendingStats?: string[];
   /** The sources of the player with their state, the official one first (the tab "Sources", K10). */
   sources: SourceView[];
   /** The entries of the config's addon_sources that do not read (decision 61/2): kept raw, removable. */
@@ -528,6 +529,26 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
 /** `lang` — the locale of the launcher now (names, summaries: 11 §3.3). */
 export function getAddonsState(versionName?: string, force = false, lang?: string): Promise<AddonsOverview> {
   return call<AddonsOverview>("addons_get_state", { versionName: opt(versionName), force, lang: lang || undefined });
+}
+
+type AddonStats = Record<string, [downloads: number, stars: number]>;
+
+export function getAddonStats(versionName: string, source: string, force: boolean): Promise<AddonStats | null> {
+  return call("addons_get_stats", { versionName: opt(versionName), source, force });
+}
+
+/** Match counters by source as well as id. Keep unchanged tile identities and the current filters and page. */
+export function applyAddonStats(overview: AddonsOverview, source: string, stats: AddonStats): AddonsOverview {
+  let changed = false;
+  const available = overview.available.map((addon) => {
+    if (addon.source !== source) return addon;
+    const pair = Object.prototype.hasOwnProperty.call(stats, addon.id) ? stats[addon.id] : null;
+    const [downloads, stars] = pair ?? [null, null];
+    if (addon.downloads === downloads && addon.stars === stars) return addon;
+    changed = true;
+    return { ...addon, downloads, stars };
+  });
+  return changed ? { ...overview, available } : overview;
 }
 
 /**
@@ -942,7 +963,7 @@ export function addonMarkdown(text: string): string {
  * The path in `catalog/` of the image `src` of a description (`descriptionFile` — its path in `catalog/`; `src` is
  * relative to its folder, `./` and `..` inside `catalog/` only), checked by the rules of the backend
  * (`addon_catalog::is_catalog_path`, `addon_media::is_image_path`): `[A-Za-z0-9/._-]`, no empty part or one ending in
- * `.`, at most 200 characters, a `.png`/`.jpg`/`.jpeg`/`.webp`/`.gif` file. null — anything else (an address with a
+ * `.`, at most 200 characters, a `.jpg`/`.jpeg`/`.webp`/`.gif` file. null — anything else (an address with a
  * scheme, `//host`, an absolute path, a query or a fragment, a backslash): it stays a link.
  */
 export function catalogImagePath(src: string, descriptionFile: string | null | undefined): string | null {
@@ -967,7 +988,7 @@ export function catalogImagePath(src: string, descriptionFile: string | null | u
     /^[A-Za-z0-9/._-]+$/.test(path) &&
     parts.every((p) => p !== "" && !p.endsWith(".")) &&
     name.lastIndexOf(".") > 0 &&
-    /\.(png|jpe?g|webp|gif)$/i.test(name);
+    /\.(jpe?g|webp|gif)$/i.test(name);
   return ok ? path : null;
 }
 
@@ -1011,7 +1032,7 @@ export function addonDescriptionMarkdown(text: string, descriptionFile: string |
 }
 
 /** The data: URLs of the types the backend hands out (never SVG). */
-const DATA_IMAGE = /^data:image\/(png|jpeg|webp|gif);base64,/;
+const DATA_IMAGE = /^data:image\/(jpeg|webp|gif);base64,/;
 
 /**
  * Replaces the placeholders of `md` under `root` (the element its html was put into) with the images, loaded through

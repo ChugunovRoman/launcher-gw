@@ -63,7 +63,7 @@ pub fn addon_files() -> Vec<(String, Vec<u8>)> {
 
 /// Text files with LF (the template's `.gitattributes`: `* text=auto eol=lf`); binary files as they are.
 fn normalize(path: &str, bytes: &[u8]) -> Vec<u8> {
-  let binary = [".png", ".jpg", ".jpeg", ".webp", ".zip"].iter().any(|e| path.to_ascii_lowercase().ends_with(e));
+  let binary = [".jpg", ".jpeg", ".webp", ".zip"].iter().any(|e| path.to_ascii_lowercase().ends_with(e));
   if binary || std::str::from_utf8(bytes).is_err() {
     bytes.to_vec()
   } else {

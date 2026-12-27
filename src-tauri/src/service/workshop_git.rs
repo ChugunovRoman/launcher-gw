@@ -489,6 +489,12 @@ pub fn commit_paths(dir: &Path, paths: &[String], message: &str) -> Result<bool,
   if paths.is_empty() {
     return Ok(false);
   }
+  // Reject new/changed PNGs even in older repos without the updated .gitignore. Deletions must still be committed.
+  for path in &paths {
+    if path.to_ascii_lowercase().ends_with(".png") && dir.join(path).exists() {
+      return Err(gerr(super::workshop::ERR_IMAGE, path));
+    }
+  }
   // A path gone from the disk is added only when git knows it (its removal); `git add` refuses an unknown one
   let mut ls = vec!["ls-files", "--"];
   ls.extend(paths.iter().copied());

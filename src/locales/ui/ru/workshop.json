@@ -473,7 +473,7 @@
         "shotsCount": "{n} из {max}",
         "shotN": "Скриншот {n}",
         "addShot": "Добавить",
-        "shotsHint": "16:9, JPG/PNG, сжимаются до 1920 px и 500 КБ",
+        "shotsHint": "16:9, WebP, сжимаются до 1920 px и 500 КБ",
         "fields": {
           "name.ru": "Название",
           "name.en": "Название (en)",

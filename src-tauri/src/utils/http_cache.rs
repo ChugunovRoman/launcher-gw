@@ -6,7 +6,8 @@
 
 use std::fs;
 use std::path::PathBuf;
-use std::sync::{LazyLock, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock, Weak};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -15,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::Manager;
 use tauri::path::BaseDirectory;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, RwLock};
 
 use crate::consts::BASE_DIR;
 
@@ -26,26 +27,29 @@ const MAX_CACHE_SIZE_BYTES: u64 = 48 * 1024 * 1024;
 
 static CACHE_DIR: OnceLock<PathBuf> = OnceLock::new();
 
-/// Serializes all cache I/O. `fetch` holds this across the network await so
-/// that concurrent calls for the same URL coalesce into one request instead of
-/// racing on the meta/body files (and so eviction cannot delete a body that
-/// another call is about to read). The lock is global — cache calls are few
-/// and short, so this is cheaper than per-key locking.
-static FETCH_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+// Only requests for the same URL wait for one another. A slow background stats.json must not queue
+// index.json (including a refresh or a second catalog) behind its network timeout.
+static MAINTENANCE: RwLock<()> = RwLock::const_new(());
+static NEEDS_PRUNE: AtomicBool = AtomicBool::new(false);
 
-fn fetch_lock() -> &'static Mutex<()> {
-    FETCH_LOCK.get_or_init(|| Mutex::new(()))
+fn request_lock(key: &str) -> Arc<Mutex<()>> {
+    type Locks = std::collections::HashMap<String, Weak<Mutex<()>>>;
+    static LOCKS: LazyLock<std::sync::Mutex<Locks>> = LazyLock::new(Default::default);
+    let mut locks = LOCKS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(lock) = locks.get(key).and_then(Weak::upgrade) {
+        return lock;
+    }
+    locks.retain(|_, lock| lock.strong_count() > 0);
+    let lock = Arc::new(Mutex::new(()));
+    locks.insert(key.to_owned(), Arc::downgrade(&lock));
+    lock
 }
 
 /// Shared client for ad-hoc metadata GETs/HEADs (release index, manifests,
 /// bg etag). One connection pool instead of a fresh TLS context per call
 /// site — `reqwest::Client::new()` was created on the fly in 6 places.
 ///
-/// Timeouts are mandatory here: `fetch` holds the global `FETCH_LOCK` across
-/// `send().await`, so a request that never completes (captive portal, silently
-/// dropping firewall) would block every other cache user forever.
-/// `Client::new()` has no timeouts at all — the values mirror the Github /
-/// Gitlab clients.
+/// Timeouts keep a stalled request from blocking other callers for that URL and cache maintenance.
 pub static SHARED_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder()
         // api.github.com answers 403 to requests without a User-Agent
@@ -145,8 +149,7 @@ fn cache_dir() -> Result<&'static PathBuf> {
 ///    `StaleFallback` source and a warning log.  If no stale entry exists,
 ///    propagate the error.
 ///
-/// All disk I/O is serialized via a global async mutex so concurrent calls for
-/// the same URL coalesce and eviction cannot race with a read.
+/// Requests for one URL share a revalidation lock. Cache maintenance is exclusive across all URLs.
 ///
 /// The `client` is cloned from the caller (it is behind `Arc<Mutex>`).
 pub async fn fetch(
@@ -280,9 +283,35 @@ async fn fetch_inner(
         }
     }
 
-    // Serialize revalidation / writes across all callers.
-    let _guard = fetch_lock().lock().await;
+    // Revalidate one URL at a time per key, including writes of its body and metadata.
+    let _request = request_lock(&key).lock_owned().await;
+    let active = MAINTENANCE.read().await;
+    let result = fetch_locked(client, url, ttl, max_bytes, meta_path, body_path).await;
+    if matches!(&result, Ok(body) if body.source == CacheSource::Updated) {
+        NEEDS_PRUNE.store(true, Ordering::Release);
+    }
+    drop(active);
+    // Prune after the last in-flight response. Never wait for unrelated requests just to evict old files.
+    if NEEDS_PRUNE.load(Ordering::Acquire) {
+        if let Ok(_exclusive) = MAINTENANCE.try_write() {
+            if NEEDS_PRUNE.swap(false, Ordering::AcqRel) {
+                if let Err(e) = enforce_size_limit(&dir) {
+                    log::warn!("http_cache: pruning failed: {}", e);
+                }
+            }
+        }
+    }
+    result
+}
 
+async fn fetch_locked(
+    client: &reqwest::Client,
+    url: &str,
+    ttl: Option<Duration>,
+    max_bytes: Option<u64>,
+    meta_path: PathBuf,
+    body_path: PathBuf,
+) -> Result<CachedBody> {
     // Re-check freshness under the lock: another call may have just populated
     // the cache while we were waiting.
     if let (Some(ttl), true) = (ttl, meta_path.exists() && body_path.exists()) {
@@ -339,7 +368,7 @@ async fn fetch_inner(
                 }
             }
         }
-        Ok(r) if r.status().is_success() => match store_response(r, url, &meta_path, &body_path, &dir, max_bytes).await {
+        Ok(r) if r.status().is_success() => match store_response(r, url, &meta_path, &body_path, max_bytes).await {
             Ok(body) => Ok(body),
             // The body broke off mid-stream (or was over `max_bytes`): the
             // cached copy is served as for any other failed request; without
@@ -381,17 +410,16 @@ async fn refetch_and_store(
         let body = r.text().await.unwrap_or_else(|_| "No body".to_string());
         bail!("http_cache: re-fetch for {} returned {}: {}", url, status, body);
     }
-    store_response(r, url, meta_path, body_path, &cache_dir()?.to_path_buf(), max_bytes).await
+    store_response(r, url, meta_path, body_path, max_bytes).await
 }
 
 /// Handle a successful (2xx) response: read body, atomically write body+meta,
-/// enforce the size limit, and return `Updated`.
+/// and return `Updated` for pruning by the caller.
 async fn store_response(
     r: reqwest::Response,
     url: &str,
     meta_path: &PathBuf,
     body_path: &PathBuf,
-    dir: &PathBuf,
     max_bytes: Option<u64>,
 ) -> Result<CachedBody> {
     let new_etag = r
@@ -423,7 +451,6 @@ async fn store_response(
     })?;
 
     log::debug!("http_cache: 200 updated cache for {}", url);
-    enforce_size_limit(dir)?;
 
     Ok(CachedBody {
         bytes,
@@ -603,7 +630,24 @@ fn enforce_size_limit(dir: &PathBuf) -> Result<()> {
     Ok(())
 }
 
-/// Encode bytes as lowercase hex string (simplified — no `hex` crate dep).
+/// A bounded disk-only read for optional data. A stale copy can be displayed during revalidation,
+/// but the same seven-day limit applies as on a network failure.
+pub fn read_recent_capped(url: &str, ttl: Duration, max_bytes: u64) -> Option<(Vec<u8>, bool)> {
+    use std::io::Read;
+    let dir = cache_dir().ok()?;
+    let key = hash_url(url);
+    let meta = read_meta(&dir.join(format!("{}.meta.json", key))).ok()?;
+    let stamp = chrono::DateTime::parse_from_rfc3339(&meta.fetched_at).ok()?;
+    let age = Utc::now().signed_duration_since(stamp).to_std().unwrap_or_default();
+    if age >= MAX_STALE_AGE || meta.url != url {
+        return None;
+    }
+    let file = fs::File::open(dir.join(format!("{}.body", key))).ok()?;
+    let mut bytes = Vec::new();
+    file.take(max_bytes.saturating_add(1)).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= max_bytes).then_some((bytes, age < ttl))
+}
+
 /// Read the cached body for a URL from disk without any network access.
 pub fn read_body(url: &str) -> Option<Vec<u8>> {
     let dir = cache_dir().ok()?;
@@ -620,10 +664,10 @@ pub fn read_body(url: &str) -> Option<Vec<u8>> {
 /// (raw.githubusercontent.com in particular can lag a push by a few seconds).
 /// No ETag is stored, so the next real revalidation after TTL expiry falls
 /// back to a plain GET instead of a conditional one — a one-time cost.
-/// Write a cache entry under the global fetch lock so body and metadata
+/// Write a cache entry under the exclusive maintenance lock so body and metadata
 /// cannot be interleaved with a concurrent `fetch` or `clear_all` (R9 fix).
 pub async fn store(url: &str, bytes: &[u8]) -> Result<()> {
-    let _guard = fetch_lock().lock().await;
+    let _guard = MAINTENANCE.write().await;
     let dir = cache_dir()?;
     let key = hash_url(url);
     let meta_path = dir.join(format!("{}.meta.json", key));
@@ -665,10 +709,10 @@ pub fn read_etag(url: &str) -> Option<String> {
 /// Remove all cached files from the disk cache directory.
 /// Called when the API token changes so that private responses cached under
 /// the anonymous context are not served after authentication (or vice versa).
-/// Remove all cached files under the global fetch lock so a concurrent
+/// Remove all cached files under the exclusive maintenance lock so a concurrent
 /// `fetch` or `store` cannot leave orphaned body/metadata pairs (R9 fix).
 pub async fn clear_all() {
-    let _guard = fetch_lock().lock().await;
+    let _guard = MAINTENANCE.write().await;
     let dir = match cache_dir() {
         Ok(d) => d,
         Err(_) => return,
@@ -689,7 +733,7 @@ pub async fn clear_all() {
 /// release that was just created, so the published index would silently omit
 /// it. Returns how many entries were dropped.
 pub async fn invalidate_urls_containing(needle: &str) -> usize {
-    let _guard = fetch_lock().lock().await;
+    let _guard = MAINTENANCE.write().await;
     let dir = match cache_dir() {
         Ok(d) => d,
         Err(_) => return 0,
@@ -849,7 +893,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_body_over_the_cap_falls_back_to_the_cached_copy() {
+    async fn cache_requests_are_independent_with_bounded_reads_and_stale_fallback() {
         use std::collections::HashMap;
         let dir = std::env::temp_dir().join(format!("gw_http_cache_test_{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
@@ -859,8 +903,27 @@ mod tests {
         routes.insert("/big.json".to_string(), (vec![b'b'; 2000], false));
         let base = test_server::serve(routes);
         let url = format!("{}/index.json", base);
-        // First fetch: under the cap, cached
-        let first = fetch_capped(&SHARED_CLIENT, &url, None, 5000).await.unwrap();
+        // Hold stats.json open until the index completes. This exercises the actual fetch path,
+        // including the per-URL lock, with a deterministic rendezvous on localhost.
+        let first = {
+            use tokio::{net::TcpListener, time::timeout};
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let stats_url = format!("http://{}/stats.json", listener.local_addr().unwrap());
+            let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(5)).build().unwrap();
+            let stats = fetch_capped(&client, &stats_url, None, 5000);
+            tokio::pin!(stats);
+            let _waiting = tokio::select! {
+                conn = listener.accept() => conn.unwrap(),
+                res = &mut stats => panic!("unexpected stats response: {:?}", res),
+            };
+            assert!(request_lock(&hash_url(&stats_url)).try_lock().is_err());
+            timeout(Duration::from_secs(3), fetch_capped(&client, &url, None, 5000))
+                .await.expect("index blocked by stats").unwrap()
+        };
+        let ttl = Duration::from_secs(600);
+        assert!(read_recent_capped(&url, ttl, 1999).is_none());
+        assert_eq!(read_recent_capped(&url, ttl, 2000), Some((first.bytes.clone(), true)));
+        assert_eq!(read_recent_capped(&url, Duration::ZERO, 2000), Some((first.bytes.clone(), false)));
         assert_eq!((first.source, first.bytes.len()), (CacheSource::Updated, 2000));
         // The same body over a smaller cap: the cached copy, marked stale
         let second = fetch_capped(&SHARED_CLIENT, &url, None, 1000).await.unwrap();
@@ -868,6 +931,11 @@ mod tests {
         // No cached copy: the reason itself
         let err = fetch_capped(&SHARED_CLIENT, &format!("{}/big.json", base), None, 1000).await.unwrap_err();
         assert!(format!("{:#}", err).contains("more than 1000 bytes"), "{:#}", err);
+        let path = dir.join(format!("{}.meta.json", hash_url(&url)));
+        let mut meta = read_meta(&path).unwrap();
+        meta.fetched_at = (Utc::now() - chrono::Duration::days(8)).to_rfc3339();
+        write_meta(&path, &meta).unwrap();
+        assert!(read_recent_capped(&url, ttl, 5000).is_none());
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -13,7 +13,7 @@
     workshopReadCard,
     workshopSaveCard,
     prepareIcon,
-    isLegacyIcon,
+    isLegacyPng,
     prepareScreenshot,
     dataUrlBytes,
     formatKb,
@@ -79,8 +79,13 @@
     dirty = changed.length > 0;
   });
 
-  let legacyIcon = $derived(isLegacyIcon(card?.icon));
-  let fieldsToSave = $derived(legacyIcon && !changed.includes("icon") ? [...changed, "icon"] : changed);
+  let legacyIcon = $derived(isLegacyPng(card?.icon));
+  let fieldsToSave = $derived.by(() => {
+    const fields = new Set(changed);
+    if (legacyIcon) fields.add("icon");
+    if (card?.screenshots.some(isLegacyPng)) fields.add("screenshots");
+    return [...fields];
+  });
   let dirtyItems = $derived(fieldsToSave.map((f) => ({ id: f, label: $_(`ui.workshop.card.fields.${f}`) })));
 
   let licenseChoice = $derived(card && (LICENSES as readonly string[]).includes(card.license) ? card.license : "custom");
@@ -153,9 +158,12 @@
     try {
       const snap = $state.snapshot(card) as Card;
       const iconChanged = fieldsToSave.includes("icon");
-      const shotsChanged = changed.includes("screenshots");
-      if (snap.icon && isLegacyIcon(snap.icon)) {
+      const shotsChanged = fieldsToSave.includes("screenshots");
+      if (snap.icon && isLegacyPng(snap.icon)) {
         snap.icon = await prepareIcon(snap.icon);
+      }
+      for (const [i, shot] of snap.screenshots.entries()) {
+        if (isLegacyPng(shot)) snap.screenshots[i] = await prepareScreenshot(shot);
       }
       const result = await workshopSaveCard(addon.path, snap, {
         icon: iconChanged ? (snap.icon ?? "") : null,
@@ -307,7 +315,7 @@
         </div>
       </Section>
 
-      <Section id="shots" title={$_("ui.workshop.card.screenshots")} count={$_("ui.workshop.card.shotsCount", { values: { n: card.screenshots.length, max: SHOTS_MAX } })} changed={changed.includes("screenshots")} filterable={false}>
+      <Section id="shots" title={$_("ui.workshop.card.screenshots")} count={$_("ui.workshop.card.shotsCount", { values: { n: card.screenshots.length, max: SHOTS_MAX } })} changed={fieldsToSave.includes("screenshots")} filterable={false}>
         <div class="shots">
           {#each card.screenshots as s, i (i)}
             <div class="shotw">
