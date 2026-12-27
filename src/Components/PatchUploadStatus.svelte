@@ -6,6 +6,7 @@
   import { _ } from "svelte-i18n";
   import { Check, Minus, X, TriangleAlert, Square, LoaderCircle } from "lucide-svelte";
   import { ProgressBar } from "../ui";
+  import { translateBackendError } from "../lib/errorCodes";
   import { parseBytes } from "../utils/dwn";
   import { isPatchUploadActive, type PatchUploadState } from "../store/patchUpload";
 
@@ -33,6 +34,7 @@
     0: "app.pack.addFiles",
     1: "app.pack.compressing",
     2: "app.pack.hashing",
+    3: "app.pack.buildingSnapshot",
   };
 
   const FILE_STATUS_KEYS: Record<string, string> = {
@@ -235,7 +237,7 @@
           {:else}
             {$_("app.releases.patch.failedUnknown")}
           {/if}
-          {ust.error.message ? `: ${ust.error.message}` : ""}
+          {ust.error.message ? `: ${translateBackendError(ust.error.message, $_)}` : ""}
         </div>
         {#if hintFor(ust.error.code)}
           <div class="terminal-hint">{hintFor(ust.error.code)}</div>

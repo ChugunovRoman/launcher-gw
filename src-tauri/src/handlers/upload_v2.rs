@@ -41,6 +41,7 @@ struct UploadContext {
   name: String,
   base_dir: PathBuf,
   manifest_content: String,
+  snapshot_id: Option<String>,
   manifest_release: ReleaseManifest,
   tag_name: String,
   project_id: String,
@@ -394,6 +395,11 @@ async fn step_finalize(
     format!("set_release_visibility '{}' failed: {}", &release_id, e)
   })?;
 
+  if let Err(e) = crate::service::pack_snapshot::uploaded(&ctx.app, ctx.snapshot_id.clone()) {
+    upload_log(&ctx.app, format!("WARNING: snapshot queue: {e}"));
+    log::error!("Failed to queue game snapshot: {e}");
+  }
+
   // Mark completed and clear progress_upload.
   {
     let mut cfg = ctx.app_config.lock().await;
@@ -467,6 +473,7 @@ pub async fn upload_v2_release(
     log_full_error(&err);
     format!("Failed to parse manifest JSON: {}", err)
   })?;
+  let snapshot_id = crate::service::pack_snapshot::prepared(&app, &manifest_content, manifest_release.snapshot_tag.as_deref())?;
   let _ = app.emit("upload-progress-get-manifest", &manifest_release);
 
   // Get api_client (drop Service guard immediately).
@@ -517,6 +524,7 @@ pub async fn upload_v2_release(
   {
     let mut cfg = app_config.lock().await;
     cfg.progress_upload = Some(VersionProgressUpload {
+      snapshot_id: snapshot_id.clone(),
       name: name.clone(),
       path: path.clone(),
       tag_name: tag_name.clone(),
@@ -540,6 +548,7 @@ pub async fn upload_v2_release(
     name: name.clone(),
     base_dir: base_dir.to_path_buf(),
     manifest_content,
+    snapshot_id,
     manifest_release,
     tag_name,
     project_id,
@@ -606,6 +615,11 @@ pub async fn continue_upload_v2(
     format!("Failed to parse manifest during resume: {}", err)
   })?;
 
+  let snapshot_id = crate::service::pack_snapshot::prepared(&app, &manifest_content, manifest_release.snapshot_tag.as_deref())?;
+  if progress.snapshot_id != snapshot_id {
+    return Err("SNAPSHOT_MISSING".into());
+  }
+
   // Re-emit the manifest so the frontend rebuilds the per-file progress bars
   // (same behavior as a fresh upload_v2_release). Without this, only the
   // currently-uploading file would get a progress bar during resume.
@@ -630,6 +644,7 @@ pub async fn continue_upload_v2(
     name: name.clone(),
     base_dir: base_dir.to_path_buf(),
     manifest_content,
+    snapshot_id,
     manifest_release,
     tag_name: progress.tag_name.clone(),
     project_id: progress.project_id.clone(),

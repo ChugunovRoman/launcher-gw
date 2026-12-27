@@ -16,15 +16,18 @@
     skippedFiles,
     currentFile,
     processedSize,
+    packedSnapshot,
     totalSize,
     status,
   } from "../store/pack";
   import { configReady } from "../store/main";
-  import { versions, releasePath } from "../store/upload";
+  import { versions, releaseName, releasePath } from "../store/upload";
   import { errorText, hasErrorCode, translateBackendError, translateEngineWarning } from "../lib/errorCodes";
   import { choosePath, chooseFilePath } from "../utils/path";
   import { DEFAULT_EXCLUDE_PATTERNS } from "../consts";
   import { UiButton, ProgressBar, Alert } from "../ui";
+  import SnapshotQueue from "../Components/Dev/SnapshotQueue.svelte";
+  import { gameTag } from "../lib/gameSnapshot";
   import DevHead from "../Components/Dev/DevHead.svelte";
   import Field from "../Components/Dev/Field.svelte";
   import { releasesFocus, devTabRequest } from "../Components/Dev/devState";
@@ -40,6 +43,10 @@
   let engineVersion = $state("");
   // Game release the pack is for: the detected build is checked against its engine_1.
   let packReleaseName = $state("");
+  let snapshotEnabled = $state(true);
+  let snapshotVersion = $state("");
+  let snapshotTag = $derived(gameTag(snapshotVersion.trim() || packReleaseName));
+  let snapshotInvalid = $derived(snapshotEnabled && !snapshotTag);
   let engineDetecting = $state(false);
   let engineDetection = $state<EngineDetection | null>(null);
   let engineDetectError = $state("");
@@ -103,7 +110,8 @@
   const PACK_RELEASE_WARNING_CODES = ["gwMergeMissing", "gwMergeExcluded"];
 
   async function startPack() {
-    if (packPath === "" || targetPath === "" || $isInProcess) return;
+    if (packPath === "" || targetPath === "" || $isInProcess || snapshotInvalid) return;
+    $packedSnapshot = snapshotEnabled ? snapshotTag : "";
 
     // chunkSize must be a positive integer (MB)
     const chunkSizeInt = Math.floor(Number(chunkSize));
@@ -133,6 +141,7 @@
         releaseName: packReleaseName.trim() || null,
         excludePatterns: DEFAULT_EXCLUDE_PATTERNS,
         includeCatalogAddons,
+        snapshotTag: $packedSnapshot || null,
       });
       packEngineVersion = result?.engineVersion ?? null;
       packEngineWarnings = result?.engineWarnings ?? [];
@@ -168,6 +177,8 @@
         return "compressing";
       case 2:
         return "hashing";
+      case 3:
+        return "buildingSnapshot";
     }
   }
 
@@ -210,11 +221,12 @@
   function createReleaseFromFolder() {
     if (!targetPath) return;
     releasePath.set(targetPath);
+    if (!$releaseName.trim()) releaseName.set(packReleaseName.trim() || $packedSnapshot);
     releasesFocus.set("__add__");
     devTabRequest.set("releases");
   }
 
-  const STAGES = [0, 1, 2];
+  const STAGES = $derived(($isInProcess || $success ? $packedSnapshot : snapshotEnabled) ? [0, 1, 2, 3] : [0, 1, 2]);
   function stageState(i: number): "done" | "running" | "pending" {
     if ($success) return "done";
     if (!$isInProcess) return "pending";
@@ -230,6 +242,7 @@
 <div class="pack-page">
   <DevHead title={$_("ui.dev.tab.pack")} note={$_("ui.dev.pack.headNote")} />
 
+  <SnapshotQueue />
   <div class="grid">
     <div class="form">
       <h3 class="ui-caption">{$_("ui.dev.pack.sourceTitle")}</h3>
@@ -302,6 +315,21 @@
         </div>
       {/if}
 
+      <label class="ui-check addons">
+        <input type="checkbox" bind:checked={snapshotEnabled} disabled={$isInProcess} />
+        <span>
+          {$_("app.pack.snapshot")}
+          <small>{$_("app.pack.snapshotHint")}</small>
+        </span>
+      </label>
+      {#if snapshotEnabled}
+        <Field label={$_("app.pack.snapshotVersion")}>
+          <input type="text" bind:value={snapshotVersion} class="ui-input" maxlength="64"
+            placeholder={gameTag(packReleaseName) || "0.5.6-Beta"} disabled={$isInProcess} aria-invalid={snapshotInvalid} />
+        </Field>
+        {#if snapshotInvalid}<small class="ui-dim">{$_("app.backendErrors.SNAPSHOT_INVALID_TAG")}</small>{/if}
+      {/if}
+
       <label class="ui-check addons" title={$_("app.pack.includeCatalogAddonsHint")}>
         <input type="checkbox" bind:checked={includeCatalogAddons} disabled={$isInProcess} />
         <span>
@@ -311,7 +339,7 @@
       </label>
 
       <div class="go">
-        <UiButton variant="primary" onclick={() => void startPack()} disabled={!packPath || !targetPath} loading={$isInProcess}>
+        <UiButton variant="primary" onclick={() => void startPack()} disabled={!packPath || !targetPath || snapshotInvalid} loading={$isInProcess}>
           {$isInProcess ? $_("app.pack.packing") + "…" : $_("app.pack.start")}
         </UiButton>
         <span class="ui-dim">{$_("ui.dev.pack.survives")}</span>
@@ -348,6 +376,9 @@
         {/each}
       </ul>
 
+      {#if $success && $packedSnapshot}
+        <small class="ui-ok">{$_("app.pack.prepared", { values: { tag: $packedSnapshot } })}</small>
+      {/if}
       {#if $isInProcess && $currentFile}
         <div class="file ui-mono" title={$currentFile}>{$_("app.pack.file")} {$currentFile}</div>
       {/if}

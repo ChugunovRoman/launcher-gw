@@ -5,6 +5,12 @@
 
 /// Error codes of commands -> `app.backendErrors.<CODE>`.
 export const BACKEND_ERROR_CODES = [
+  "SNAPSHOT_INVALID_TAG",
+  "SNAPSHOT_FULL_GAME_REQUIRED",
+  "SNAPSHOT_INCOMPLETE",
+  "SNAPSHOT_PYTHON_REQUIRED",
+  "SNAPSHOT_FAILED",
+  "SNAPSHOT_MISSING",
   "ENGINE_OPERATION_ALREADY_RUNNING",
   "GAME_IS_RUNNING",
   "DOWNLOAD_ALREADY_RUNNING",
@@ -50,6 +56,10 @@ export function backendErrorCode(e: unknown): string | undefined {
 /// Localized text of a backend error: the translation of its code, else the raw text.
 export function translateBackendError(e: unknown, t: Translate): string {
   const code = backendErrorCode(e);
+  if (code === "SNAPSHOT_FAILED" || code === "SNAPSHOT_INCOMPLETE" || code === "SNAPSHOT_MISSING") {
+    const detail = errorText(e).split(code + ": ")[1];
+    if (detail) return t("app.backendErrors." + code) + " " + detail;
+  }
   return code ? t(`app.backendErrors.${code}`) : errorText(e);
 }
 

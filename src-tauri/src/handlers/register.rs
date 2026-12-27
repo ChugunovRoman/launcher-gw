@@ -242,6 +242,8 @@ pub fn register_handlers(app: Builder<Wry>) -> Builder<Wry> {
     handlers::workshop::workshop_set_mode,
     // compress
     handlers::compress::create_split_archives,
+    crate::service::pack_snapshot::pending_game_snapshots,
+    crate::service::pack_snapshot::retry_game_snapshot,
     handlers::compress::extract_archive,
     // permissions
     handlers::permissions::allow_pack_mod,

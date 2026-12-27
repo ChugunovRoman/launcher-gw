@@ -1,5 +1,6 @@
 import { writable } from 'svelte/store';
 
+export const packedSnapshot = writable("");
 export const currentFile = writable("");
 export const status = writable(0);
 export const totalSize = writable(0);

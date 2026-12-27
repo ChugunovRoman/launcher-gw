@@ -105,6 +105,9 @@ pub struct EngineInstallRequest {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ReleaseManifest {
+  /// Only the game tag travels to players. Snapshot assets belong to the catalog.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub snapshot_tag: Option<String>,
   /// 0 = legacy (no hashes), 2 = sha256 + kind/target manifest (this schema).
   #[serde(default)]
   pub schema: u32,

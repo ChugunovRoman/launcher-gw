@@ -1,6 +1,7 @@
 use crate::consts::{self, MANIFEST_NAME};
 use crate::handlers::dto::{CompressProgressPayload, FirstPartyPlugin, ManifestFileKind, PatchMeta, ReleaseManifest, ReleaseManifestFile};
 use crate::service::main::Service;
+use crate::service::pack_snapshot::{self, Plan, Request};
 use crate::utils::CountingWriter::CountingWriter;
 use crate::utils::engine_detect::{self, EngineDetection, EngineWarning};
 use anyhow::Result;
@@ -142,6 +143,7 @@ pub async fn create_split_archives(
   // `addons\` (a marker `.gw_addon.json` with `source` other than `game`).
   // Default false: the developer's own installs never ship (decision 59/3).
   includeCatalogAddons: Option<bool>,
+  snapshot_tag: Option<String>,
 ) -> Result<PackResult, String> {
   // The masks of every packing of the launcher stay, whatever the view sent with the pack
   let excludePatterns = crate::utils::exclude::with_defaults(&excludePatterns);
@@ -185,6 +187,7 @@ pub async fn create_split_archives(
     None,
     Vec::new(),
     includeCatalogAddons.unwrap_or(false),
+    snapshot_tag.map(|tag| Request { tag, base: None }),
   )
   .await?;
 
@@ -225,7 +228,23 @@ impl PackProgress {
     Self { event: consts::EVT_PACKING_PROGRESS, tag: None, hash_progress: false }
   }
 
-  fn emit(&self, app: &tauri::AppHandle, payload: CompressProgressPayload) {
+  fn emit(&self, app: &impl PackRuntime, payload: CompressProgressPayload) {
+    app.report(self, payload);
+  }
+}
+
+/// Allow the same writer to run in a temporary directory without a Tauri window.
+trait PackRuntime {
+  fn report(&self, progress: &PackProgress, payload: CompressProgressPayload);
+  fn snapshot_root(&self) -> Result<PathBuf, String>;
+}
+
+impl PackRuntime for tauri::AppHandle {
+  fn snapshot_root(&self) -> Result<PathBuf, String> {
+    pack_snapshot::root(self)
+  }
+
+  fn report(&self, progress: &PackProgress, payload: CompressProgressPayload) {
     #[derive(Serialize, Clone)]
     struct Tagged<'a> {
       #[serde(flatten)]
@@ -233,7 +252,7 @@ impl PackProgress {
       #[serde(flatten)]
       tag: Option<&'a PackProgressTag>,
     }
-    let _ = app.emit(self.event, Tagged { payload, tag: self.tag.as_ref() });
+    let _ = self.emit(progress.event, Tagged { payload, tag: progress.tag.as_ref() });
   }
 }
 
@@ -270,6 +289,7 @@ pub async fn pack_split_archives_reported(
   patch_meta: Option<PatchMeta>,
   extra_raw_files: Vec<(PathBuf, String)>,
   include_catalog_addons: bool,
+  snapshot: Option<Request>,
 ) -> Result<(ReleaseManifest, Vec<String>, Vec<PackAddonWarning>), String> {
   // The masks of every packing of the launcher stay, whatever the view sent with the pack
   let excludePatterns = crate::utils::exclude::with_defaults(&excludePatterns);
@@ -290,6 +310,7 @@ pub async fn pack_split_archives_reported(
       patch_meta,
       extra_raw_files,
       include_catalog_addons,
+      snapshot,
     )
   })
   .await
@@ -343,7 +364,7 @@ fn close_archive(
 /// Progress event emitted right before an archive is hashed (and, for patch
 /// uploads, repeatedly while it is hashed).
 fn emit_hashing_progress(
-  app: &tauri::AppHandle,
+  app: &impl PackRuntime,
   progress: &PackProgress,
   archive_name: &str,
   total_size: u64,
@@ -422,7 +443,7 @@ fn cleanup_previous_pack(out_dir: &Path) {
 }
 
 fn pack_split_archives_blocking(
-  app: &tauri::AppHandle,
+  app: &impl PackRuntime,
   progress: &PackProgress,
   sourceDir: String,
   targetPath: String,
@@ -433,6 +454,7 @@ fn pack_split_archives_blocking(
   patch_meta: Option<PatchMeta>,
   extra_raw_files: Vec<(PathBuf, String)>,
   include_catalog_addons: bool,
+  snapshot: Option<Request>,
 ) -> Result<(ReleaseManifest, Vec<String>, Vec<PackAddonWarning>), String> {
   let src_dir = Path::new(&sourceDir);
   let out_dir = Path::new(&targetPath);
@@ -460,7 +482,39 @@ fn pack_split_archives_blocking(
     },
   );
   log::debug!("Start compress. Searching files in: {}", &sourceDir);
-  let (all_files, mut total_size, official) = collect_pack_files(src_dir, &excludePatterns, include_catalog_addons)?;
+  let (mut all_files, mut total_size, official) = collect_pack_files(src_dir, &excludePatterns, include_catalog_addons)?;
+  let snapshot_tag = snapshot.as_ref().map(|s| s.tag.clone());
+  let mut plan = match snapshot {
+    None => None,
+    Some(req) => {
+      let mut plan = Plan::new(req.tag, req.base.as_deref().unwrap_or(src_dir))?;
+      if let Some(base) = req.base {
+        if fs::canonicalize(&base).map_err(|e| e.to_string())? == fs::canonicalize(src_dir).map_err(|e| e.to_string())? {
+          return Err("SNAPSHOT_FULL_GAME_REQUIRED".into());
+        }
+        // Use the full game's filters; the delta's _archive mask has no meaning here.
+        let (base_files, _, _) = collect_pack_files(&base, &crate::utils::exclude::with_defaults(&[]), false)?;
+        for (src, rel, _) in base_files {
+          if let PackSource::Disk(path) = src {
+            plan.base_file(&rel, path)?;
+          }
+        }
+        if let Some(meta) = &patch_meta {
+          for path in &meta.deleted_files {
+            plan.delete(path);
+          }
+        }
+      }
+      // Never edit the developer's checkout. Inject the exact same bytes into
+      // the archive and snapshot, replacing a marker from a previous build.
+      all_files.retain(|(_, rel, _)| !is_release_marker(rel));
+      let marker = plan.marker().into_bytes();
+      let len = marker.len() as u64;
+      all_files.push((PackSource::Memory(marker), PathBuf::from(pack_snapshot::MARKER), len));
+      total_size = all_files.iter().map(|(_, _, n)| n).sum();
+      Some(plan)
+    }
+  };
   log::debug!(
     "Search files completed ! all_files: {} total_size: {}",
     &all_files.len(),
@@ -502,6 +556,12 @@ fn pack_split_archives_blocking(
     raw_plan.push((src, normalized_target, flat_name));
   }
 
+  if plan.is_some() {
+    // Resolve Python and verify the pinned builder before replacing a previous
+    // pack or spending time compressing a full game.
+    pack_snapshot::check_setup(&app.snapshot_root()?)?;
+  }
+
   // Only now the target dir may be created and cleaned.
   fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
   // Clean up the previous (possibly failed) pack so that a new one never ships
@@ -509,6 +569,7 @@ fn pack_split_archives_blocking(
   cleanup_previous_pack(out_dir);
 
   let mut manifest = ReleaseManifest {
+    snapshot_tag,
     // schema 2 = sha256 + kind/target per file (see download-integrity plan).
     schema: 2,
     // `total_files_count` counts the source files a player ends up with after
@@ -668,7 +729,17 @@ fn pack_split_archives_blocking(
     let str_file_name = entry_name.to_string_lossy().replace('\\', "/");
     zip.start_file(&str_file_name, options).map_err(|e| e.to_string())?;
 
-    std::io::copy(&mut reader, &mut zip).map_err(|e| e.to_string())?;
+    if let Some(plan) = &mut plan {
+      let disk_path = match &source {
+        PackSource::Disk(path) => path.as_path(),
+        PackSource::Memory(_) => Path::new(""),
+      };
+      if plan.copy(&entry_name, disk_path, &mut reader, &mut zip)? != size {
+        return Err(format!("SNAPSHOT_INCOMPLETE: {}", entry_name.display()));
+      }
+    } else {
+      std::io::copy(&mut reader, &mut zip).map_err(|e| e.to_string())?;
+    }
 
     processed_size += size;
     current_group_entries += 1;
@@ -742,6 +813,9 @@ fn pack_split_archives_blocking(
     manifest.base_patch = pm.base_patch.clone().filter(|s| !s.is_empty());
     manifest.base_release_tag = pm.base_release_tag.clone().filter(|s| !s.is_empty());
     manifest.deleted_files = pm.deleted_files.clone();
+    if plan.is_some() {
+      manifest.deleted_files.retain(|p| !is_release_marker(Path::new(p)));
+    }
     manifest.updated_fields = pm.updated_fields.clone();
     manifest.breaks_saves = pm.breaks_saves;
     manifest.engine = pm
@@ -753,6 +827,15 @@ fn pack_split_archives_blocking(
 
   let manifest_path = Path::new(&targetPath).join(MANIFEST_NAME);
   let json = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
+  if let Some(plan) = plan {
+    if !skipped_files.is_empty() {
+      return Err(format!("SNAPSHOT_INCOMPLETE: {}", skipped_files.join(", ")));
+    }
+    progress.emit(app, CompressProgressPayload {
+      status: 3, current_file: String::new(), total_size, processed_size, percentage: 100.0,
+    });
+    plan.build(&app.snapshot_root()?, &json)?;
+  }
   // Atomic write: dump into a temp file next to the target, then rename over it.
   // A crash mid-write can no longer leave a truncated manifest.json.
   let tmp_path = manifest_path.with_extension(format!("json.{}.tmp", std::process::id()));
@@ -762,7 +845,7 @@ fn pack_split_archives_blocking(
   progress.emit(
     app,
     CompressProgressPayload {
-      status: 1,
+      status: if manifest.snapshot_tag.is_some() { 3 } else { 1 },
       current_file: "".to_owned(),
       total_size,
       processed_size,
@@ -1065,6 +1148,10 @@ fn catalog_installed(full: &Path, rel: &Path, root: Option<&[String]>) -> bool {
   }
 }
 
+fn is_release_marker(rel: &Path) -> bool {
+  rel.to_string_lossy().replace('\\', "/").eq_ignore_ascii_case(pack_snapshot::MARKER)
+}
+
 /// A file of the pack: on disk, or made by the packer (the markers of the
 /// official addons).
 enum PackSource {
@@ -1228,6 +1315,104 @@ fn official_addons(src_dir: &Path, root: Option<&[String]>, files: &[(PackSource
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn snapshot_tags_and_overlays() {
+    for tag in ["v0.5.6", "0.5.6-Beta", "0.5.5-patch6", "0.6-rc.2"] {
+      pack_snapshot::validate_tag(tag).unwrap();
+    }
+    for tag in ["", "Global War Dev", "../1.0", "v1..2", "1.0\n", "1.0-patch4294967296", "--help"] {
+      assert!(pack_snapshot::validate_tag(tag).is_err());
+    }
+    let base = temp_pack_dir("snapshot-overlay");
+    scopeguard::defer! { let _ = fs::remove_dir_all(&base); };
+    assert!(Plan::new("0.6".into(), &base).is_err());
+    fs::create_dir_all(base.join("gamedata/configs")).unwrap();
+    fs::create_dir_all(base.join("gamedata/scripts")).unwrap();
+    fs::write(base.join("gamedata/configs/system.ltx"), b"[system]").unwrap();
+    let mut plan = Plan::new("0.6".into(), &base).unwrap();
+    assert_eq!(plan.marker(), "[release]\ntag = 0.6\n");
+    let rel = Path::new("gamedata/scripts/a.script");
+    let mut output = Vec::new();
+    plan.base_file(rel, base.join(rel)).unwrap();
+    assert_eq!(plan.copy(rel, rel, &mut &b"test"[..], &mut output).unwrap(), 4);
+    assert_eq!(output, b"test");
+    assert!(plan.copy(rel, rel, &mut &b"other"[..], &mut output).is_err());
+    assert!(is_release_marker(Path::new(r"GAMEDATA\Configs\gw_release.ltx")));
+    let legacy: ReleaseManifest = serde_json::from_str("{}").unwrap();
+    assert!(legacy.snapshot_tag.is_none());
+    assert!(!serde_json::to_string(&legacy).unwrap().contains("snapshot_tag"));
+  }
+
+  #[test]
+  #[ignore = "requires Python and the pinned public gw_addon_tool download"]
+  fn pack_game_and_patch_snapshots() {
+    use std::io::Read;
+    use sha2::{Digest, Sha256};
+
+    struct Local(PathBuf);
+    impl PackRuntime for Local {
+      fn report(&self, _: &PackProgress, _: CompressProgressPayload) {}
+      fn snapshot_root(&self) -> Result<PathBuf, String> { Ok(self.0.clone()) }
+    }
+
+    let root = temp_pack_dir("snapshot-e2e");
+    scopeguard::defer! { let _ = fs::remove_dir_all(&root); };
+    let local = Local(root.join("private"));
+    let game = root.join("game");
+    let patch = root.join("patch");
+    let out = root.join("out");
+    for dir in [&game, &patch] {
+      fs::create_dir_all(dir.join("gamedata/scripts")).unwrap();
+      fs::create_dir_all(dir.join("gamedata/configs")).unwrap();
+      fs::write(dir.join(pack_snapshot::MARKER), b"old").unwrap();
+    }
+    fs::create_dir_all(&out).unwrap();
+    fs::write(game.join("gamedata/configs/system.ltx"), b"[main]\nx=1\n").unwrap();
+    fs::write(game.join("gamedata/scripts/old.script"), b"local x=0").unwrap();
+    fs::write(game.join("gamedata/scripts/a.script"), b"local x=1").unwrap();
+    fs::write(game.join("gamedata/scripts/hidden.sh"), b"ignore").unwrap();
+    fs::write(patch.join("gamedata/scripts/a.script"), b"local x=2").unwrap();
+
+    for (source, tag, changed) in [(&game, "0.6", false), (&patch, "0.6-patch1", true)] {
+      let patch_meta = changed.then(|| PatchMeta {
+        patch_name: tag.into(), base_patch: None, base_release_tag: None,
+        deleted_files: vec![r"gamedata\scripts\old.script".into(), pack_snapshot::MARKER.into()],
+        updated_fields: vec![], breaks_saves: false, engine_version: None,
+      });
+      let (manifest, skipped, _) = pack_split_archives_blocking(
+        &local, &PackProgress::pack_view(), source.display().to_string(), out.display().to_string(),
+        1, crate::utils::exclude::with_defaults(&[]), None, None, patch_meta, vec![], false,
+        Some(Request { tag: tag.into(), base: changed.then(|| game.clone()) }),
+      ).unwrap();
+      assert!(skipped.is_empty());
+      assert_eq!(manifest.snapshot_tag.as_deref(), Some(tag));
+      assert!(!manifest.deleted_files.iter().any(|name| name == pack_snapshot::MARKER));
+      assert_eq!(fs::read(source.join(pack_snapshot::MARKER)).unwrap(), b"old");
+      assert!(!out.join("base_texts.tar.gz").exists());
+      let raw = fs::read_to_string(out.join(MANIFEST_NAME)).unwrap();
+      let job = local.0.join(pack_snapshot::job_id(&raw));
+      assert!(!job.join("pending").exists());
+      let json = fs::File::open(job.join("base_snapshot.json.gz")).unwrap();
+      let data: serde_json::Value = serde_json::from_reader(flate2::read::GzDecoder::new(json)).unwrap();
+      assert_eq!(data["game"]["tag"], tag);
+      let files = data["files"].as_object().unwrap();
+      assert!(files.contains_key(r"configs\system.ltx"));
+      assert_eq!(files.contains_key(r"scripts\old.script"), !changed);
+      assert!(!files.contains_key(r"scripts\hidden.sh"));
+      let mut zip = zip::ZipArchive::new(fs::File::open(out.join("data1.zip")).unwrap()).unwrap();
+      assert_eq!(zip.len(), if changed { 2 } else { 4 });
+      for name in [pack_snapshot::MARKER, "gamedata/scripts/a.script"] {
+        let mut bytes = vec![];
+        zip.by_name(name).unwrap().read_to_end(&mut bytes).unwrap();
+        if name == pack_snapshot::MARKER {
+          assert_eq!(bytes, format!("[release]\ntag = {tag}\n").as_bytes());
+        }
+        let key = name.strip_prefix("gamedata/").unwrap().replace('/', "\\");
+        assert_eq!(files[&key][1], format!("{:x}", Sha256::digest(&bytes)));
+      }
+    }
+  }
 
   fn temp_pack_dir(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("gw_pack_{}_{}", tag, std::process::id()));
@@ -1499,6 +1684,7 @@ mod tests {
     let dir = temp_pack_dir("cleanup72");
 
     let prev = ReleaseManifest {
+      snapshot_tag: None,
       schema: 2,
       total_files_count: 3,
       total_size: 3,

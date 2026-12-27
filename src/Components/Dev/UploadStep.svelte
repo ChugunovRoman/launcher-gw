@@ -11,6 +11,7 @@
   let {
     ups,
     canCancel,
+    snapshotInvalid,
     onchoose,
     onname,
     onengine,
@@ -20,6 +21,7 @@
   }: {
     ups: PatchUploadState;
     canCancel: boolean;
+    snapshotInvalid: boolean;
     onchoose: (e: Event) => void;
     onname: (value: string) => void;
     onengine: (value: string) => void;
@@ -92,7 +94,7 @@
   {/each}
 
   <div class="actions">
-    <UiButton variant="primary" onclick={onupload} disabled={!ups.uploadName.trim() || !ups.uploadPath.trim()} loading={active}>
+    <UiButton variant="primary" onclick={onupload} disabled={snapshotInvalid || !ups.uploadName.trim() || !ups.uploadPath.trim()} loading={active}>
       {$_("app.releases.patch.add")}
     </UiButton>
     {#if active}

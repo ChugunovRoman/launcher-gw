@@ -146,6 +146,9 @@ pub struct VersionProgress {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VersionProgressUpload {
+  /// Only resume an upload with the snapshot of the original manifest.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub snapshot_id: Option<String>,
   #[serde(default)]
   pub name: String,
   #[serde(default)]

@@ -30,6 +30,9 @@
   import { parseBytes } from "../utils/dwn";
 
   import { UiButton, ProgressBar, Alert, Badge, EmptyState } from "../ui";
+  import SnapshotQueue from "../Components/Dev/SnapshotQueue.svelte";
+  import { translateBackendError } from "../lib/errorCodes";
+  import { gameTag } from "../lib/gameSnapshot";
   import DevHead from "../Components/Dev/DevHead.svelte";
   import Field from "../Components/Dev/Field.svelte";
   import ReleaseList from "../Components/Dev/ReleaseList.svelte";
@@ -109,6 +112,9 @@
 
   // --- Patch collection (stage 1 of partial updates) ---
   let patchSourcePath = $state("");
+  let patchSnapshot = $state(true);
+  let snapshotBase = $state("");
+  let lastPackSource = $state("");
   let collectingPatch = $state(false);
   let patchResult = $state<PatchCollectResult | null>(null);
   let patchError = $state("");
@@ -176,6 +182,7 @@
 
     await choosePath((selected) => {
       patchSourcePath = selected;
+      snapshotBase = "";
       invoke("set_patch_source_dir", { source: selected });
       refreshPatchSourceMode(selected);
     });
@@ -339,6 +346,8 @@
     const state = readUploadState(get(patchUploads), releaseNameStr);
     if (!state.uploadPath.trim() || !state.uploadName.trim() || isPatchUploadActive(state)) return;
 
+    if (patchSnapshot && (!fullGame || !gameTag(state.uploadName))) return;
+
     // Every event carries `release_name`; the first `stage prepare running`
     // event confirms the start and resets the state again.
     updateUploadState(releaseNameStr, (s) => {
@@ -359,6 +368,7 @@
         name: releaseNameStr,
         patchName: state.uploadName,
         patchDir: state.uploadPath,
+        snapshotSourceDir: patchSnapshot ? fullGame : null,
         gameSourceDir: collectMode === "folder" ? null : patchSourcePath || null,
         deletedFiles: fromCollect && patchResult ? patchResult.deleted_files : [],
         baseReleaseTag: fromCollect && patchResult ? patchResult.base_tag : null,
@@ -474,7 +484,7 @@
   }
 
   function errText(e: any): string {
-    return typeof e === "string" ? e : String(e?.message ?? e);
+    return translateBackendError(e, $_);
   }
 
   /// Which releases are not in the published index yet (dev-only, needs a token).
@@ -657,6 +667,7 @@
     if ($configReady && !patchConfigLoaded) {
       patchConfigLoaded = true;
       invoke<AppConfig>("get_config").then((config) => {
+        lastPackSource = config.pack_source_dir;
         if (config.patch_source_dir) {
           patchSourcePath = config.patch_source_dir;
           refreshPatchSourceMode(config.patch_source_dir);
@@ -707,6 +718,8 @@
     expandedName && !expandedName.startsWith("__") ? ($versions.find((v) => v.name === expandedName) ?? null) : null,
   );
   let ups = $derived(current ? readUploadState($patchUploads, current.name) : null);
+  const fullGame = $derived(snapshotBase.trim() ||
+    (patchSourceMode === "git" && patchSourcePath !== ups?.uploadPath ? patchSourcePath.trim() : "") || lastPackSource.trim());
   let noToken = $derived($tokenMasksLoaded && !$tokenMasks[$radioApiProvider]);
   let unpublishedNames = $derived($unpublishedReleases ? [...$unpublishedReleases] : []);
 
@@ -759,6 +772,7 @@
       <UiButton icon={Plus} onclick={() => selectRelease("__add__")}>{$_("ui.dev.rel.newRelease")}</UiButton>
     {/snippet}
   </DevHead>
+  <SnapshotQueue />
 
   {#if noToken || listError || createError}
     <div class="alerts">
@@ -997,8 +1011,28 @@
               </div>
             {/if}
           {:else if step === 2}
+            <div class="snapshot-options">
+              <label class="ui-check">
+                <input type="checkbox" bind:checked={patchSnapshot} disabled={isPatchUploadActive(ups)} />
+                {$_("app.pack.snapshot")}
+              </label>
+              {#if patchSnapshot}
+                <small class="ui-dim">{$_("app.pack.snapshotHint")}</small>
+                <Field label={$_("app.pack.fullGame")}>
+                  <input type="text" readonly value={fullGame} title={fullGame} class="ui-input" />
+                  <UiButton disabled={isPatchUploadActive(ups)} onclick={() => choosePath((path) => (snapshotBase = path))}>
+                    {$_("app.releases.browse")}
+                  </UiButton>
+                </Field>
+                <small class="ui-dim">{$_("app.pack.patchHint")}</small>
+                {#if ups.uploadName && !gameTag(ups.uploadName)}
+                  <small class="ui-danger">{$_("app.backendErrors.SNAPSHOT_INVALID_TAG")}</small>
+                {/if}
+              {/if}
+            </div>
             <UploadStep
               {ups}
+              snapshotInvalid={patchSnapshot && (!fullGame || !gameTag(ups.uploadName))}
               canCancel={canCancelPatchUpload(ups)}
               onchoose={(e) => choosePatchUploadPath(e, name)}
               onname={(value) =>
@@ -1037,6 +1071,12 @@
 </div>
 
 <style>
+  .snapshot-options {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-bottom: 12px;
+  }
   .releases-page {
     height: 100%;
     display: flex;

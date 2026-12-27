@@ -31,6 +31,7 @@ pub mod merge_patch;
 pub mod merge_plan;
 pub mod merge_report;
 pub mod startup_state;
+pub mod pack_snapshot;
 pub mod unpack;
 pub mod updater;
 pub mod wake_detector;

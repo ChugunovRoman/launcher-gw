@@ -389,6 +389,8 @@ const handlers: Record<string, Handler> = {
   set_pack_paths: () => currentConfig(),
   set_unpack_paths: ok,
   detect_engine_version: () => ({ commit: "3f9a2c1d7e", version: "gw-2025.11.1", published: true }) satisfies EngineDetection,
+  pending_game_snapshots: async () => [],
+  retry_game_snapshot: async () => {},
   create_split_archives: async () => {
     await fakeProgress(5, (i) =>
       emitSync("packing-progress", { status: 1, current_file: `gamedata\\textures\\pack_${i}.dds`, total_size: 12 * 1024 * MB, processed_size: i * 2.4 * 1024 * MB, percentage: i * 20 }),

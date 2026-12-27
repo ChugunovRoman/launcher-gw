@@ -497,6 +497,8 @@ pub async fn upload_patch(
   patchName: String,
   patchDir: String,
   gameSourceDir: Option<String>,
+  // Independent of the git source: folder-mode patches need a full base too.
+  snapshot_source_dir: Option<String>,
   deletedFiles: Vec<String>,
   baseReleaseTag: Option<String>,
   // `None` — the frontend has no selection for this folder (collected in an
@@ -520,6 +522,7 @@ pub async fn upload_patch(
     &patchName,
     &patchDir,
     gameSourceDir,
+    snapshot_source_dir,
     deletedFiles,
     baseReleaseTag,
     updatedFields,
@@ -583,6 +586,7 @@ async fn run_upload_patch(
   patch_name: &str,
   patch_dir: &str,
   game_source_dir: Option<String>,
+  snapshot_source_dir: Option<String>,
   deleted_files: Vec<String>,
   base_release_tag: Option<String>,
   updated_fields: Option<Vec<String>>,
@@ -626,6 +630,10 @@ async fn run_upload_patch(
   }
   if !Path::new(patch_dir).is_dir() {
     return Err(reporter.fail(Stage::Prepare, format!("Patch dir does not exist: {}", patch_dir), None));
+  }
+  if let Some(base) = &snapshot_source_dir {
+    crate::service::pack_snapshot::Plan::new(tag_name.clone(), Path::new(base))
+      .map_err(|e| reporter.fail(Stage::Prepare, e, None))?;
   }
   // A hand-typed pin becomes a tag lookup and a cache dir name on the
   // player's side: reject anything that cannot be one.
@@ -830,6 +838,10 @@ async fn run_upload_patch(
     Vec::new(),
     // A patch never ships the addons the launcher installed (decision 59/3)
     false,
+    snapshot_source_dir.map(|dir| crate::service::pack_snapshot::Request {
+      tag: tag_name.clone(),
+      base: Some(dir.into()),
+    }),
   )
   .await
   .map_err(|e| reporter.fail(Stage::Packing, e, None))?;
@@ -849,6 +861,15 @@ async fn run_upload_patch(
   for w in &addon_warnings {
     reporter.log(format!("Pack: {} '{}': {}", w.code, w.folder, w.detail));
   }
+
+  let snapshot_id = if manifest.snapshot_tag.is_some() {
+    let json = fs::read_to_string(pack_dir.join(MANIFEST_NAME))
+      .map_err(|e| reporter.fail(Stage::Packing, e.to_string(), None))?;
+    crate::service::pack_snapshot::prepared(app, &json, manifest.snapshot_tag.as_deref())
+      .map_err(|e| reporter.fail(Stage::Packing, e, None))?
+  } else {
+    None
+  };
 
   // The patch manifest itself is uploaded as a release asset (NOT committed
   // into the repo: full releases already own the single manifest.json path).
@@ -1045,6 +1066,9 @@ async fn run_upload_patch(
   }
 
   reporter.log(format!("Patch '{}' uploaded successful !", &tag_name));
+  if let Err(e) = crate::service::pack_snapshot::uploaded(app, snapshot_id) {
+    reporter.warn(Stage::Upload, format!("Snapshot queue: {e}"), None);
+  }
   reporter.done(Stage::Upload);
 
   // ------------------------------------------------------------------
