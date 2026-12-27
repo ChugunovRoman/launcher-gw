@@ -29,7 +29,7 @@ another repository, on disk, in the cloud. The launcher doesn't read them.
 | `addon.ltx` | yes | manifest; `id` = repo name |
 | `catalog/catalog.ltx` | yes | card fields: name, short description, tags, authors, license, links |
 | `catalog/description.md`, `catalog/description.<lang>.md` | at least one | addon description (markdown) |
-| `catalog/icon.png` | no | 256x256 icon |
+| `catalog/icon.webp` | no | 256x256 icon |
 | `catalog/screenshots/` | no | up to 10 screenshots |
 | `.github/workflows/validate.yml` | no | checks `addon.ltx` and `catalog/` on push |
 | `.github/workflows/release.yml` | no | checks the assets when a release is published |
@@ -116,7 +116,7 @@ donate      = https://boosty.to/me           ; optional
   launcher's fallback locale (`ru`), then any available variant. `description*.md` is picked the same way.
 - **Description** — `description.md` (no language) and/or `description.ru.md`, `description.en.md`; at least one file
   is required, each up to 64 KB, UTF-8.
-- **Icon** — `icon.png`, exactly 256x256, no larger than 256 KB.
+- **Icon** — `icon.webp`, WebP, 256×256, quality 90, up to 256 KiB. The launcher prepares the icon when you save the card in the Workshop.
 - **Screenshots** — `screenshots/`, up to 10 `.png`, `.jpg`/`.jpeg`, `.webp` files, up to 1920 px on the long side, up
   to 1 MB each, no subfolders.
 - **Tags** — only keys from `tags.ltx` in the catalog's `index` repo (`weapons`, `armor`, `traders`, `npc`, `quests`,
@@ -398,7 +398,7 @@ or `.script`/`.lua` files in the package.
 | `slot_panel_missing` | no `gamedata/scripts/<panel>.script` for `[slot.<slot>] panel` (the set of the slot is not enough: the dialog loads the panel while the provider is not chosen) | add the script to the common `gamedata/scripts/` or fix `panel` |
 | `ref_without_depends` | files reference `@other_addon\...`, but it is not in `depends` | add it to `[addon] depends` |
 | `catalog_no_description` | no `description*.md` in `catalog/` | add `description.md` |
-| `catalog_icon_size` | `icon.png` is not 256x256 | re-save the icon at 256x256 |
+| `catalog_icon_size` | `icon.webp` is not 256x256 | re-save the icon at 256x256 |
 | `catalog_unknown_tag` | the tag is not in the index's `tags.ltx` | pick a tag from `tags.ltx` |
 
 Warnings (`manifest_no_api_min`, `game_version_missing`, `namespace_*`) don't block publishing, but they are worth

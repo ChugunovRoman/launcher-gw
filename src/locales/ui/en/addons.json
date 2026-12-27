@@ -9,6 +9,15 @@
       "moreBanners": "{count} more notices ▾",
       "shown": "Showing {shown} of {total}",
       "resetFilters": "Reset filters",
+      "pagination": {
+        "label": "Catalog pages",
+        "jump": "Go to page",
+        "position": "{page} / {total}",
+        "first": "First page",
+        "previous": "Previous page",
+        "next": "Next page",
+        "last": "Last page"
+      },
       "toolbar": {
         "type": "Type: all",
         "tag": "Tag: all",

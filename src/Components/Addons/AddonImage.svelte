@@ -2,7 +2,7 @@
   // An image of the catalog (an icon, a screenshot): `path` is a path inside `catalog/` of the addon, loaded only
   // through the backend (addons_get_media, decision 59/4) — never a direct load of a third-party address. A
   // placeholder (the first letter of `placeholder`, else empty) until it is there or when it is not available.
-  import { addonMedia } from "../../lib/addons";
+  import { addonMedia, mediaRefresh } from "../../lib/addons";
 
   let {
     id,
@@ -35,13 +35,12 @@
     const [addon, commit, file, version, from] = [id, rev, path, versionName, source];
     url = null;
     if (!addon || !file) return;
-    let alive = true;
-    addonMedia(addon, commit, file, version || undefined, from || undefined).then((u) => {
-      if (alive) url = u;
+    void $mediaRefresh;
+    const abort = new AbortController();
+    addonMedia(addon, commit, file, version || undefined, from || undefined, abort.signal).then((u) => {
+      if (!abort.signal.aborted) url = u;
     });
-    return () => {
-      alive = false;
-    };
+    return () => abort.abort();
   });
 </script>
 

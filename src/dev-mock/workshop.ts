@@ -15,7 +15,7 @@ const OFFICIAL = "Global-War-Addons";
 const LOGIN = "ivan-petrov";
 const TEMPLATE_VERSION = 3;
 
-/** A DEMO square icon: an SVG data URL (the backend sends a PNG data URL of catalog/icon.png). */
+/** A demo square icon as an SVG data URL. The backend returns catalog/icon.webp as a WebP data URL. */
 function icon(hue: number, glyph: string): string {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="hsl(${hue},35%,30%)"/><stop offset="1" stop-color="hsl(${hue + 30},30%,12%)"/></linearGradient></defs><rect width="256" height="256" fill="url(#g)"/><rect x="18" y="18" width="220" height="220" fill="none" stroke="hsla(${hue},60%,70%,.35)" stroke-width="2"/><text x="128" y="160" font-family="Segoe UI,Arial" font-size="96" font-weight="700" text-anchor="middle" fill="hsla(${hue},70%,80%,.9)">${glyph}</text></svg>`;
   return `data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(svg)))}`;

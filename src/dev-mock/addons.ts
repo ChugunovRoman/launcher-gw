@@ -69,7 +69,7 @@ function card(id: string, name: string, summary: string, over: Partial<Available
     maintainers: ["gw-team"],
     license: "CC-BY-NC-4.0",
     repo: `Global-War-Addons/${id}`,
-    icon: "icon.png",
+    icon: "icon.webp",
     rev: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
     downloads: 1200,
     stars: 40,
@@ -103,7 +103,7 @@ function inst(id: string, name: string, over: Partial<InstalledView> = {}): Inst
     plugin: null,
     before: [],
     required: false,
-    icon: "icon.png",
+    icon: "icon.webp",
     rev: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
     reportState: "loaded",
     reportReason: null,
@@ -349,6 +349,15 @@ state.sources = [
     fetchedAt: "2025-11-02T18:00:00Z",
   }),
 ];
+
+// Exercise full-catalog filtering, page boundaries and cold media requests without contacting a remote host.
+const catalogSize = Number(new URLSearchParams(location.search).get("catalogSize"));
+if (Number.isInteger(catalogSize) && catalogSize > 0 && catalogSize <= 10000) {
+  state.available = Array.from({ length: catalogSize }, (_, i) => {
+    const id = "addon_" + String(i + 1).padStart(5, "0");
+    return card(id, id, "", { tags: [i % 2 ? "weapons" : "ui"] });
+  });
+}
 
 function syncSources() {
   state.catalogs = state.sources
@@ -689,6 +698,7 @@ export async function addonsInvoke(cmd: string, args: Record<string, any>): Prom
       case "addons_get_conflicts":
         return conflicts(!!args.predict);
       case "addons_get_media":
+        if (catalogSize && args.cacheOnly) return args.items.map(() => null);
         return ((args.items ?? []) as { id: string; path: string }[]).map((i) => media(i.id, i.path));
       case "addons_check_source": {
         const input = String(args.input ?? "").trim();

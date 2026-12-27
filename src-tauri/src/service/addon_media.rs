@@ -91,8 +91,11 @@ fn data_url(mime: &str, bytes: &[u8]) -> String {
   format!("data:{};base64,{}", mime, base64::engine::general_purpose::STANDARD.encode(bytes))
 }
 
-/// `<catalog-cache>\<source>\catalog\<id>\<rev>\<path>` (the same place as the descriptions).
+/// Share verified icons across revisions within a source.
 pub fn media_cache_path(ctx: &AddonsContext, source: &str, addon: &cat::CatalogAddon, path: &str) -> PathBuf {
+  if path == addon.icon && cat::is_sha256(&addon.icon_sha256) {
+    return ctx.catalog_cache_dir.join(source).join("catalog").join(".icons").join(format!("{}.webp", addon.icon_sha256));
+  }
   ctx
     .catalog_cache_dir
     .join(source)
@@ -102,41 +105,96 @@ pub fn media_cache_path(ctx: &AddonsContext, source: &str, addon: &cat::CatalogA
     .join(path.replace('/', std::path::MAIN_SEPARATOR_STR))
 }
 
+// All windows share the same network limit. Disk hits do not acquire a permit.
+static MEDIA_DOWNLOADS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(6);
+
+fn schedule_prune(dir: &Path) {
+  use std::sync::atomic::{AtomicU8, Ordering};
+  // 0 = idle, 1 = running, 2 = scheduled or another write arrived during a scan.
+  static WORK: AtomicU8 = AtomicU8::new(0);
+  if WORK.swap(2, Ordering::AcqRel) != 0 {
+    return;
+  }
+  let dir = dir.to_owned();
+  tokio::spawn(async move {
+    loop {
+      tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+      WORK.store(1, Ordering::Release);
+      let root = dir.clone();
+      let _ = tokio::task::spawn_blocking(move || prune_media(&root, MEDIA_CACHE_LIMIT_BYTES)).await;
+      if WORK.compare_exchange(1, 0, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+        break;
+      }
+    }
+  });
+}
+
 /// An image of the card of `id` (`path` — its `icon` or one of its `screenshots` in the index) as a `data:` URL.
+#[cfg(test)]
 pub async fn addon_media(http: &dyn CatalogHttp, ctx: &AddonsContext, catalog: &LoadedCatalog, id: &str, path: &str) -> AResult<String> {
+  load_media(http, ctx, catalog, id, path, None, false).await?.ok_or_else(|| AddonError::new(ERR_CATALOG_UNAVAILABLE, id))
+}
+
+/// Cache probes never wait on HTTP. A client may only request the revision of the supplied snapshot.
+pub async fn load_media(
+  http: &dyn CatalogHttp, ctx: &AddonsContext, catalog: &LoadedCatalog, id: &str, path: &str, rev: Option<&str>, cache_only: bool,
+) -> AResult<Option<String>> {
   let addon = catalog.index.find(id).ok_or_else(|| AddonError::new(ERR_NOT_IN_CATALOG, id))?;
   let cap = media_cap(addon, path)
     .ok_or_else(|| AddonError::new(ERR_NOT_IN_CATALOG, format!("{}: '{}' is not an image of its card or description", id, path)))?;
   let source = catalog.source_id();
-  if !cat::is_catalog_path(path) || !cat::is_valid_rev(&addon.rev) || !cat::is_valid_source_id(source) {
+  if rev.is_some_and(|r| r != addon.rev) || !cat::is_catalog_path(path) || !cat::is_valid_rev(&addon.rev) || !cat::is_valid_source_id(source) {
     return Err(AddonError::new(ERR_NOT_IN_CATALOG, format!("{}: '{}' at '{}' is not a file of catalog/", id, path, addon.rev)));
   }
+  let hashed = path == addon.icon && !addon.icon_sha256.is_empty();
+  let checked_mime = |bytes: &[u8]| {
+    let mime = image_mime(bytes)?;
+    if bytes.len() as u64 > cap {
+      return None;
+    }
+    if hashed {
+      let digest = crate::utils::hash::hex_lower(&<sha2::Sha256 as sha2::Digest>::digest(bytes));
+      if mime != "image/webp" || !digest.eq_ignore_ascii_case(&addon.icon_sha256) {
+        return None;
+      }
+    }
+    Some(mime)
+  };
   let cached = media_cache_path(ctx, source, addon, path);
   if let Ok(bytes) = std::fs::read(&cached) {
-    if let Some(mime) = image_mime(&bytes).filter(|_| bytes.len() as u64 <= cap) {
+    if let Some(mime) = checked_mime(&bytes) {
       // The LRU of the cache goes by the time of the last use
       if let Ok(f) = std::fs::File::options().write(true).open(&cached) {
         let _ = f.set_modified(std::time::SystemTime::now());
       }
-      return Ok(data_url(mime, &bytes));
+      return Ok(Some(data_url(mime, &bytes)));
     }
     let _ = std::fs::remove_file(&cached);
+  }
+  if cache_only {
+    return Ok(None);
   }
   let url = cat::catalog_file_url(&catalog.index, addon, path);
   if !cat::is_allowed_url(&url, inst::local_dev_catalog(&catalog.url)) {
     return Err(AddonError::new(ERR_CATALOG_UNAVAILABLE, format!("{}: not https://", url)));
   }
+  let _permit = MEDIA_DOWNLOADS.acquire().await.expect("static media semaphore is never closed");
   let bytes = http
     .get(&url, cap)
     .await
     .map_err(|e| AddonError::new(ERR_CATALOG_UNAVAILABLE, format!("{:#}", e)))?
     .ok_or_else(|| AddonError::new(ERR_CATALOG_UNAVAILABLE, format!("{}: 404", url)))?;
-  let mime = image_mime(&bytes).ok_or_else(|| AddonError::new(ERR_CATALOG_UNAVAILABLE, format!("{}: not a PNG, JPEG, WebP or GIF image", url)))?;
+  let mime = checked_mime(&bytes).ok_or_else(|| AddonError::new(ERR_CATALOG_UNAVAILABLE, format!("{}: invalid image, size or digest", url)))?;
   if let Some(parent) = cached.parent() {
     let _ = std::fs::create_dir_all(parent);
   }
-  let _ = std::fs::write(&cached, &bytes);
-  Ok(data_url(mime, &bytes))
+  let tmp = cached.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+  if std::fs::write(&tmp, &bytes).and_then(|_| std::fs::rename(&tmp, &cached)).is_ok() {
+    schedule_prune(&ctx.catalog_cache_dir);
+  } else {
+    let _ = std::fs::remove_file(tmp);
+  }
+  Ok(Some(data_url(mime, &bytes)))
 }
 
 /// LRU of the files of `<catalog-cache>\<source>\catalog\`: the least recently used go until the total fits `limit`.
@@ -185,7 +243,7 @@ mod tests {
 
   fn addon() -> cat::CatalogAddon {
     let mut a: cat::CatalogAddon = serde_json::from_value(serde_json::json!({"id": "my_addon", "repo": "o/my_addon", "type": "content", "status": "listed"})).unwrap();
-    a.icon = "icon.png".into();
+    a.icon = "icon.webp".into();
     a.screenshots = vec!["shots/1.jpg".into()];
     a
   }
@@ -193,7 +251,7 @@ mod tests {
   #[test]
   fn images_of_catalog_by_their_path() {
     let a = addon();
-    assert_eq!(media_cap(&a, "icon.png"), Some(MAX_ICON_BYTES));
+    assert_eq!(media_cap(&a, "icon.webp"), Some(MAX_ICON_BYTES));
     assert_eq!(media_cap(&a, "shots/1.jpg"), Some(MAX_SCREENSHOT_BYTES));
     // An image of a description: any image of catalog/
     for ok in ["img/a.PNG", "b.jpeg", "x/y/z.webp", "anim.gif", "c.JPG"] {

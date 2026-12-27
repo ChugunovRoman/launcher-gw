@@ -36,8 +36,8 @@ export type InstalledFilter = "all" | "enabled" | "disabled" | "problems" | "upd
 export const TABS: Tab[] = ["catalog", "installed", "updates", "conflicts", "sources"];
 
 /**
- * The UI state of the section, kept for the session: "Back" from an addon page returns to the same tab, filters and
- * version (the views are recreated on every navigation).
+ * The UI state of the section, kept for the session: "Back" from an addon page restores the tab, filters, version
+ * and catalog position (the views are recreated on every navigation).
  */
 export const addonsUi = $state({
   tab: "catalog" as Tab,
@@ -49,6 +49,9 @@ export const addonsUi = $state({
   showIncompatible: false,
   installedFilter: "all" as InstalledFilter,
   versionName: "",
+  catalogVersionName: "",
+  catalogPage: 1,
+  catalogScrollTop: 0,
   buildCollapsed: false,
   /** The addon under the pointer: its row and its tile are lit together (AD-B2). */
   hovered: "",
@@ -149,7 +152,8 @@ export function installedActions(ctl: AddonsCtl, a: InstalledView, openPage?: ()
 
 export class AddonsCtl {
   versionName = $state("");
-  overview = $state<AddonsOverview | null>(null);
+  // The backend replaces this snapshot atomically. Avoid thousands of deep reactive proxies.
+  overview = $state.raw<AddonsOverview | null>(null);
   loading = $state(false);
   opBusy = $state(false);
   opError = $state("");
@@ -217,6 +221,7 @@ export class AddonsCtl {
       const state = await getAddonsState(name, force, get(locale) ?? undefined);
       if (seq === this.loadSeq && name === this.versionName) {
         this.overview = state;
+        if (force) forgetMissingMedia();
         this.loadRev++;
         // The badge of the menu: the updates of this version (the menu shows the one chosen for launching)
         const ids = state.installed.filter((a) => a.update).map((a) => a.id);
@@ -242,7 +247,6 @@ export class AddonsCtl {
 
   refresh() {
     if (this.loading || this.opBusy || !this.versionName) return;
-    forgetMissingMedia();
     this.conflictsFor = "";
     this.load(this.versionName, true);
   }

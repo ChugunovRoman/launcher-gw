@@ -1,6 +1,6 @@
 <script lang="ts">
   // "Card" tab (plan §8.2, frame 06): the editor of catalog/ — names and summaries ru/en, description ru/en (markdown
-  // with a preview), tags, authors, maintainers, license, permission, links, the icon (256×256 PNG) and up to 10
+  // with a preview), tags, authors, maintainers, license, permission, links, the icon (256×256 WebP) and up to 10
   // screenshots (ImageSlot; images are prepared in the WebView). Saves through workshop_save_card.
   import { onMount } from "svelte";
   import { _ } from "svelte-i18n";
@@ -13,6 +13,7 @@
     workshopReadCard,
     workshopSaveCard,
     prepareIcon,
+    isLegacyIcon,
     prepareScreenshot,
     dataUrlBytes,
     formatKb,
@@ -78,7 +79,9 @@
     dirty = changed.length > 0;
   });
 
-  let dirtyItems = $derived(changed.map((f) => ({ id: f, label: $_(`ui.workshop.card.fields.${f}`) })));
+  let legacyIcon = $derived(isLegacyIcon(card?.icon));
+  let fieldsToSave = $derived(legacyIcon && !changed.includes("icon") ? [...changed, "icon"] : changed);
+  let dirtyItems = $derived(fieldsToSave.map((f) => ({ id: f, label: $_(`ui.workshop.card.fields.${f}`) })));
 
   let licenseChoice = $derived(card && (LICENSES as readonly string[]).includes(card.license) ? card.license : "custom");
   let maintainers = $derived(
@@ -112,7 +115,7 @@
   }
 
   async function pickIcon(files: File[]) {
-    if (!card || !files[0]) return;
+    if (!card || !files[0] || saving || imgBusy) return;
     imgBusy = "icon";
     try {
       card.icon = await prepareIcon(files[0]);
@@ -124,7 +127,7 @@
   }
 
   async function pickShots(files: File[], index: number | null) {
-    if (!card) return;
+    if (!card || saving || imgBusy) return;
     imgBusy = index === null ? "add" : `shot${index}`;
     try {
       for (const f of files) {
@@ -144,14 +147,16 @@
   }
 
   async function save() {
-    if (!card || saving || changed.length === 0) return;
+    if (!card || saving || imgBusy || fieldsToSave.length === 0) return;
     saving = true;
     status = null;
     try {
       const snap = $state.snapshot(card) as Card;
-      // Only the images that changed: the icon "" — removed, null — kept; the screenshots null — kept as they are
-      const iconChanged = changed.includes("icon");
+      const iconChanged = fieldsToSave.includes("icon");
       const shotsChanged = changed.includes("screenshots");
+      if (snap.icon && isLegacyIcon(snap.icon)) {
+        snap.icon = await prepareIcon(snap.icon);
+      }
       const result = await workshopSaveCard(addon.path, snap, {
         icon: iconChanged ? (snap.icon ?? "") : null,
         screenshots: shotsChanged ? snap.screenshots : null,
@@ -278,7 +283,7 @@
     </div>
 
     <div class="stack">
-      <Section id="icon" title={$_("ui.workshop.card.icon")} changed={changed.includes("icon")} filterable={false}>
+      <Section id="icon" title={$_("ui.workshop.card.icon")} changed={fieldsToSave.includes("icon")} filterable={false}>
         <div class="iconrow">
           <div class="slotw">
             <ImageSlot
@@ -286,14 +291,14 @@
               square
               src={card.icon}
               label={$_("ui.workshop.card.icon")}
-              busy={imgBusy === "icon"}
+              busy={imgBusy === "icon" || saving}
               onpick={pickIcon}
               onclear={() => card && (card.icon = null)} />
           </div>
           <div class="stack tight small">
-            <span class="ui-mono">catalog/icon.png</span>
+            <span class="ui-mono">catalog/icon.webp</span>
             {#if card.icon}
-              <span class="ui-muted">{$_("ui.workshop.card.iconInfo", { values: { size: formatKb(dataUrlBytes(card.icon)) } })}</span>
+              <span class="ui-muted">{$_(legacyIcon ? "ui.workshop.card.legacyIconInfo" : "ui.workshop.card.iconInfo", { values: { size: formatKb(dataUrlBytes(card.icon)) } })}</span>
             {:else}
               <span class="ui-muted">{$_("ui.workshop.card.noIcon")}</span>
             {/if}
@@ -327,7 +332,7 @@
   </div>
 
   <div class="savewrap">
-    <SaveBar dirty={dirtyItems} onSave={save} onRevert={revert} {saving} {status} />
+    <SaveBar dirty={dirtyItems} onSave={save} onRevert={revert} {saving} disabled={!!imgBusy} {status} />
   </div>
 {/if}
 

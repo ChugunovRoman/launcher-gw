@@ -97,6 +97,9 @@ pub struct CatalogAddon {
   pub rev: String,
   #[serde(default)]
   pub icon: String,
+  /// Digest of the encoded icon. Older and third-party catalogs can omit it.
+  #[serde(default)]
+  pub icon_sha256: String,
   #[serde(default)]
   pub screenshots: Vec<String>,
   #[serde(default)]
@@ -258,7 +261,7 @@ fn strip_bom(bytes: &[u8]) -> &[u8] {
   bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes)
 }
 
-fn is_sha256(text: &str) -> bool {
+pub(crate) fn is_sha256(text: &str) -> bool {
   text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
@@ -320,11 +323,17 @@ pub fn parse_index_with(bytes: &[u8], allow_local: bool) -> Result<CatalogIndex,
   struct Head {
     schema: u32,
   }
-  let head: Head = serde_json::from_slice(bytes).map_err(|e| CatalogError::new(ERR_BAD_INDEX, e.to_string()))?;
-  if head.schema > CATALOG_SCHEMA {
-    return Err(CatalogError::new(ERR_SCHEMA, format!("schema {} (this launcher reads {})", head.schema, CATALOG_SCHEMA)));
+  // Read a usable index once. Only inspect the header separately when a future
+  // schema has changed the required fields and the full parse failed.
+  let parsed = serde_json::from_slice::<CatalogIndex>(bytes);
+  let schema = match &parsed {
+    Ok(index) => Some(index.schema),
+    Err(_) => serde_json::from_slice::<Head>(bytes).ok().map(|head| head.schema),
+  };
+  if let Some(newer) = schema.filter(|s| *s > CATALOG_SCHEMA) {
+    return Err(CatalogError::new(ERR_SCHEMA, format!("schema {} (this launcher reads {})", newer, CATALOG_SCHEMA)));
   }
-  let mut index: CatalogIndex = serde_json::from_slice(bytes).map_err(|e| CatalogError::new(ERR_BAD_INDEX, e.to_string()))?;
+  let mut index = parsed.map_err(|e| CatalogError::new(ERR_BAD_INDEX, e.to_string()))?;
   let t = &index.templates;
   for (name, value) in [("asset", &t.asset), ("catalog", &t.catalog), ("index", &t.index), ("repo", &t.repo)] {
     if !is_allowed_url(value, allow_local) {
@@ -441,7 +450,9 @@ pub fn parse_version_files(bytes: &[u8]) -> Option<VersionFiles> {
 
 impl CatalogIndex {
   pub fn find(&self, id: &str) -> Option<&CatalogAddon> {
-    self.addons.iter().find(|a| a.id == id)
+    // The builder orders entries by id. Keep support for unsorted third-party indexes.
+    self.addons.binary_search_by(|a| a.id.as_str().cmp(id)).ok()
+      .map(|n| &self.addons[n]).or_else(|| self.addons.iter().find(|a| a.id == id))
   }
 
   pub fn is_revoked_sha(&self, sha: &str) -> bool {
@@ -1140,10 +1151,33 @@ pub(crate) mod tests {
   }
 
   #[test]
+  fn large_catalog_lookup_and_unordered_third_party_fallback() {
+    let mut index = parse_index(&fixture("index/index.json")).unwrap();
+    let mut card = index.addons.remove(0);
+    card.history.clear();
+    index.addons = (0..10_000).map(|i| {
+      card.id = format!("addon_{i:05}");
+      card.clone()
+    }).collect();
+    let bytes = serde_json::to_vec(&index).unwrap();
+    drop(index);
+    let mut loaded = parse_index(&bytes).unwrap();
+    assert_eq!(loaded.addons.len(), 10_000);
+    for id in ["addon_00000", "addon_05000", "addon_09999"] {
+      assert_eq!(loaded.find(id).unwrap().id, id);
+    }
+    loaded.addons.reverse();
+    assert_eq!(loaded.find("addon_00000").unwrap().id, "addon_00000");
+    assert!(loaded.find("missing").is_none());
+  }
+
+  #[test]
   fn refuses_what_it_cannot_trust() {
     let text = String::from_utf8(fixture("index/index.json")).unwrap();
     let newer = text.replacen("\"schema\":1", "\"schema\":2", 1);
     assert_eq!(parse_index(newer.as_bytes()).unwrap_err().code, ERR_SCHEMA);
+    assert_eq!(parse_index(br#"{"schema":2,"new_format":[]}"#).unwrap_err().code, ERR_SCHEMA);
+    assert_eq!(parse_index(br#"{"schema":1,"new_format":[]}"#).unwrap_err().code, ERR_BAD_INDEX);
     let http = text.replace("https://github.com/{repo}/releases", "http://github.com/{repo}/releases");
     assert_eq!(parse_index(http.as_bytes()).unwrap_err().code, ERR_BAD_INDEX);
     let sha = text.replacen("\"sha256\":\"", "\"sha256\":\"zz", 1);

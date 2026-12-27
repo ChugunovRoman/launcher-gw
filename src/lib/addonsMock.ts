@@ -141,8 +141,8 @@ const state: AddonsOverview = {
   installed: [
     installed("gw_release", "gw_release", { trust: "first_party", source: "game", catalog: null, typeName: "library", required: true }),
     installed("gw_npc", "gw_npc", { trust: "first_party", source: "game", catalog: null, typeName: "library" }),
-    installed("weapon_lib", "Weapon library", { typeName: "library", update: "1.2.0", icon: "icon.png" }),
-    installed("vector_weapons", "Оружейный пак Вектор", { before: ["weapon_lib"], icon: "icon.png" }),
+    installed("weapon_lib", "Weapon library", { typeName: "library", update: "1.2.0", icon: "icon.webp" }),
+    installed("vector_weapons", "Оружейный пак Вектор", { before: ["weapon_lib"], icon: "icon.webp" }),
     installed("my_textures", "My textures", { trust: "local", source: "zip", catalog: null, typeName: "graphics" }),
     installed("old_hud", "Old HUD", { typeName: "ui", compat: "needsAddonUpdate", reportState: "failed", reportReason: "built for Addons API 0.0.x, engine has 0.1.0" }),
     installed("bad_pack", "Bad pack", { catalogStatus: "revoked", enabled: false }),
@@ -158,8 +158,8 @@ const state: AddonsOverview = {
     }),
   ],
   available: [
-    available("weapon_lib", "Weapon library", { typeName: "library", icon: "icon.png", versions: [version("1.2.0"), version("1.0.0")], recommended: "1.2.0", installedVersion: "1.0.0" }),
-    available("vector_weapons", "Оружейный пак Вектор", { icon: "icon.png", stars: 42, downloads: 3100, installedVersion: "1.0.0", versions: [version("1.0.0", { depends: "weapon_lib >=1.0" })] }),
+    available("weapon_lib", "Weapon library", { typeName: "library", icon: "icon.webp", versions: [version("1.2.0"), version("1.0.0")], recommended: "1.2.0", installedVersion: "1.0.0" }),
+    available("vector_weapons", "Оружейный пак Вектор", { icon: "icon.webp", stars: 42, downloads: 3100, installedVersion: "1.0.0", versions: [version("1.0.0", { depends: "weapon_lib >=1.0" })] }),
     available("night_sky", "Night sky", {
       icon: "icon.webp",
       typeName: "graphics",

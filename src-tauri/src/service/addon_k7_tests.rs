@@ -401,13 +401,27 @@ async fn images_of_the_card_come_through_the_backend() {
   let c = load(&http).await;
   let addon = c.index.find("my_addon").unwrap();
   let url = |path: &str| format!("https://raw.githubusercontent.com/Global-War-Addons/my_addon/{}/catalog/{}", addon.rev, path);
-  let png = b"\x89PNG\r\n\x1a\n-icon".to_vec();
-  http.set(&url("icon.png"), Some(&png));
-  let data = addon_media::addon_media(&http, &g.ctx, &c, "my_addon", "icon.png").await.unwrap();
-  assert!(data.starts_with("data:image/png;base64,"));
+  let webp = include_bytes!("testdata/catalog/icon.webp");
+  http.set(&url("icon.webp"), Some(webp));
+  assert!(addon_media::load_media(&http, &g.ctx, &c, "my_addon", "icon.webp", Some(&addon.rev), true).await.unwrap().is_none());
+  assert_eq!(http.count("catalog/icon.webp"), 0, "disk probes never download");
+  let data = addon_media::addon_media(&http, &g.ctx, &c, "my_addon", "icon.webp").await.unwrap();
+  assert!(data.starts_with("data:image/webp;base64,"));
   // From the cache the second time
-  addon_media::addon_media(&http, &g.ctx, &c, "my_addon", "icon.png").await.unwrap();
-  assert_eq!(http.count("catalog/icon.png"), 1);
+  addon_media::addon_media(&http, &g.ctx, &c, "my_addon", "icon.webp").await.unwrap();
+  assert_eq!(http.count("catalog/icon.webp"), 1);
+  let mut changed = c.clone();
+  let next = changed.index.addons.iter_mut().find(|a| a.id == "my_addon").unwrap();
+  next.rev = "f".repeat(40);
+  assert!(addon_media::load_media(&http, &g.ctx, &changed, "my_addon", "icon.webp", Some(&addon.rev), false).await.is_err());
+  assert_eq!(addon_media::load_media(&http, &g.ctx, &changed, "my_addon", "icon.webp", None, true).await.unwrap(), Some(data));
+  assert_eq!(http.count("catalog/icon.webp"), 1, "same content across revisions");
+  let cache = addon_media::media_cache_path(&g.ctx, c.source_id(), addon, "icon.webp");
+  std::fs::write(&cache, b"RIFF....WEBPcorrupt").unwrap();
+  assert!(addon_media::load_media(&http, &g.ctx, &c, "my_addon", "icon.webp", None, true).await.unwrap().is_none());
+  http.set(&url("icon.webp"), Some(b"RIFF....WEBPwrong"));
+  assert!(addon_media::addon_media(&http, &g.ctx, &c, "my_addon", "icon.webp").await.is_err());
+  assert!(!cache.exists());
   // Only the images of its card; only images; within the size
   assert_eq!(addon_media::addon_media(&http, &g.ctx, &c, "my_addon", "description.md").await.unwrap_err().code, ERR_NOT_IN_CATALOG);
   http.set(&url("screenshots/01.png"), Some(b"<svg onload=alert(1)>"));
@@ -416,7 +430,7 @@ async fn images_of_the_card_come_through_the_backend() {
   big.resize(addon_media::MAX_SCREENSHOT_BYTES as usize + 1, 0);
   http.set(&url("screenshots/02.jpg"), Some(&big));
   assert!(addon_media::addon_media(&http, &g.ctx, &c, "my_addon", "screenshots/02.jpg").await.is_err());
-  assert_eq!(addon_media::addon_media(&http, &g.ctx, &c, "nope", "icon.png").await.unwrap_err().code, ERR_NOT_IN_CATALOG);
+  assert_eq!(addon_media::addon_media(&http, &g.ctx, &c, "nope", "icon.webp").await.unwrap_err().code, ERR_NOT_IN_CATALOG);
 }
 
 #[tokio::test]

@@ -4,11 +4,13 @@
   import { _ } from "svelte-i18n";
   import { RefreshCw } from "lucide-svelte";
   import { Panel, UiButton, EmptyState } from "../../ui";
+  import { observeRows } from "./observeTile";
   import AddonImage from "./AddonImage.svelte";
   import CompatTag from "./CompatTag.svelte";
   import { installedSource, type AddonsCtl } from "./addonsCtl.svelte";
   import type { InstalledView } from "../../lib/addons";
 
+  const { watchRow, near } = observeRows();
   let { ctl, onOpen }: { ctl: AddonsCtl; onOpen: (a: InstalledView) => void } = $props();
 
   let why = $derived(ctl.lockReason || undefined);
@@ -31,8 +33,8 @@
       <EmptyState title={$_("app.addons.noUpdates")} />
     {/if}
     {#each ctl.updatable as a (a.id)}
-      <div class="row">
-        <AddonImage id={a.id} rev={a.rev} path={a.icon} placeholder={a.name} versionName={ctl.versionName} source={installedSource(a) ?? ""} style="width: 28px; height: 28px;" />
+      <div class="row" use:watchRow={a.id}>
+        <AddonImage id={a.id} rev={a.rev} path={near.has(a.id) ? a.icon : null} placeholder={a.name} versionName={ctl.versionName} source={installedSource(a) ?? ""} style="width: 28px; height: 28px;" />
         <button class="name" onclick={() => onOpen(a)}>{a.name}</button>
         <span class="vers"><span class="from">{a.version}</span> → <span class="to">{a.update}</span></span>
         <CompatTag compat={ctl.availableById.get(a.id)?.versions.find((v) => v.v === a.update)?.compat ?? "compatible"} />

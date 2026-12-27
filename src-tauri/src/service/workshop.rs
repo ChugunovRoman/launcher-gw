@@ -8,6 +8,7 @@
 //! Errors: `WORKSHOP_ERR_*` codes, `CODE: detail`.
 
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 use base64::Engine;
@@ -117,7 +118,7 @@ pub struct WorkshopAddon {
   pub version: Option<String>,
   #[serde(rename = "type")]
   pub type_name: Option<String>,
-  /// `catalog/icon.png` as a `data:` URL.
+  /// The catalogue icon as a `data:` URL (WebP or a legacy PNG).
   pub icon: Option<String>,
   pub mode: WorkshopMode,
   pub repo: Option<String>,
@@ -180,7 +181,7 @@ pub struct Card {
   pub donate: String,
   /// "" — `description.md`, "ru" — `description.ru.md` ...
   pub description: BTreeMap<String, String>,
-  /// `catalog/icon.png` as a `data:` URL.
+  /// The catalogue icon as a `data:` URL (WebP or a legacy PNG).
   pub icon: Option<String>,
   /// `catalog/screenshots/*` as `data:` URLs, in the order of their names.
   pub screenshots: Vec<String>,
@@ -198,7 +199,7 @@ pub enum ImagesArg {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct CardImages {
-  /// A `data:` URL of a PNG to write, `""` — remove the icon, `null` — keep it.
+  /// A `data:` URL of a WebP to write, `""` — remove the icon, `null` — keep it.
   pub icon: Option<String>,
   /// The screenshots in their order: a `data:` URL (written) or the name of a file of `catalog/screenshots/` (kept);
   /// `null` — keep them all.
@@ -973,12 +974,33 @@ fn screenshot_names(dir: &Path) -> Vec<String> {
 
 /// The icon of an addon as a `data:` URL (at most the size the catalog allows).
 pub fn icon_url(dir: &Path) -> Option<String> {
-  let path = dir.join("catalog").join("icon.png");
-  let meta = std::fs::metadata(&path).ok()?;
-  if meta.len() > author::ICON_MAX_BYTES * 4 {
-    return None;
+  let catalog = dir.join("catalog");
+  if let Some(webp) = read_webp_icon(&catalog) {
+    return Some(data_url(&webp, "image/webp"));
   }
-  std::fs::read(&path).ok().map(|b| data_url(&b, "image/png"))
+  let png = read_icon_bytes(&catalog.join(author::LEGACY_ICON_NAME), author::ICON_MAX_BYTES * 4)?;
+  Some(data_url(&png, "image/png"))
+}
+
+fn read_icon_bytes(path: &Path, max_bytes: u64) -> Option<Vec<u8>> {
+  let file = std::fs::File::open(path).ok()?;
+  let mut bytes = Vec::new();
+  file.take(max_bytes + 1).read_to_end(&mut bytes).ok()?;
+  (bytes.len() as u64 <= max_bytes).then_some(bytes)
+}
+
+fn read_webp_icon(catalog: &Path) -> Option<Vec<u8>> {
+  let bytes = read_icon_bytes(&catalog.join(author::ICON_NAME), author::ICON_MAX_BYTES)?;
+  author::validate_catalog_icon(&bytes).ok()?;
+  Some(bytes)
+}
+
+fn remove_card_icon(path: &Path) -> Result<(), String> {
+  match std::fs::remove_file(path) {
+    Ok(()) => Ok(()),
+    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+    Err(e) => Err(io_err(path, e)),
+  }
 }
 
 /// `description.md` -> "", `description.ru.md` -> "ru".
@@ -1140,10 +1162,11 @@ pub fn save_card(dir: &Path, card: &Card, images: Option<&ImagesArg>) -> Result<
       icon_write = Some(if icon.is_empty() {
         None
       } else {
-        let (mime, bytes) = parse_data_url(icon).ok_or_else(|| werr(ERR_IMAGE, "icon"))?;
-        if mime != "image/png" || author::image_info(&bytes).is_none_or(|(f, _, _)| f != "png") {
-          return Err(werr(ERR_IMAGE, "icon: not a PNG"));
+        let (mime, bytes) = parse_data_url(icon).ok_or_else(|| werr(ERR_IMAGE, "catalog_icon_format"))?;
+        if mime != "image/webp" {
+          return Err(werr(ERR_IMAGE, "catalog_icon_format"));
         }
+        author::validate_catalog_icon(&bytes).map_err(|(code, _)| werr(ERR_IMAGE, code))?;
         Some(bytes)
       });
     }
@@ -1194,16 +1217,6 @@ pub fn save_card(dir: &Path, card: &Card, images: Option<&ImagesArg>) -> Result<
     let name = if lang.is_empty() { "description.md".to_string() } else { format!("description.{}.md", lang) };
     write_file(&catalog.join(name), body.replace("\r\n", "\n").as_bytes())?;
   }
-  match icon_write {
-    Some(Some(bytes)) => write_file(&catalog.join("icon.png"), &bytes)?,
-    Some(None) => {
-      let icon = catalog.join("icon.png");
-      if icon.exists() {
-        std::fs::remove_file(&icon).map_err(|e| io_err(&icon, e))?;
-      }
-    }
-    None => {}
-  }
   if let Some(shots) = shots_write {
     for name in screenshot_names(&shots_dir) {
       let p = shots_dir.join(&name);
@@ -1215,6 +1228,19 @@ pub fn save_card(dir: &Path, card: &Card, images: Option<&ImagesArg>) -> Result<
     if shots.is_empty() {
       let _ = std::fs::remove_dir(&shots_dir);
     }
+  }
+  let webp = catalog.join(author::ICON_NAME);
+  let legacy = catalog.join(author::LEGACY_ICON_NAME);
+  match icon_write {
+    Some(Some(bytes)) => {
+      write_file(&webp, &bytes)?;
+      remove_card_icon(&legacy)?;
+    }
+    Some(None) => {
+      remove_card_icon(&webp)?;
+      remove_card_icon(&legacy)?;
+    }
+    None => {}
   }
   read_card(dir)
 }

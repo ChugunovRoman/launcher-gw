@@ -13,6 +13,7 @@ dependencies = [
  "bytes",
  "chrono",
  "encoding_rs",
+ "flate2",
  "fs2",
  "fs4",
  "fs_extra",
