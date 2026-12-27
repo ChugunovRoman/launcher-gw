@@ -780,7 +780,32 @@ fn the_card_is_written_only_into_catalog() {
   let png = base64::engine::general_purpose::STANDARD
     .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==")
     .unwrap();
-  let images = ImagesArg::Images(CardImages { icon: Some(data_url(&png, "image/png")), screenshots: Some(vec![data_url(&png, "image/png")]) });
+  let webp = base64::engine::general_purpose::STANDARD.decode(concat!(
+    "UklGRigBAABXRUJQVlA4WAoAAAAQAAAA/wAA/wAAQUxQSBoAAAABDzD/ERGCTNqm/k33nIMuov8TQAZ0PvgqIFZQOCDo",
+    "AAAA8BQAnQEqAAEAAT4xGItEIiGhEhi8ACADBLS3cLsAjQ4D8AABHsDNki5ZBQ2SLlkFDZIuWQUNki5ZBQ2SLlkFDZI",
+    "uVwUrgsbls/ptgMI0wFkCQuMgoRvWFDYpuxMVqbpgLIEhcZBQjesKGxTdiYrU3TAWQJC4yChG9YUNim7ExWpumAsgSF",
+    "xkFCN6wobEktFRKvYDde0OjaiYrYFkFDZIuWQUNki5ZBQ2SLlkFDZIfAAA/v/p1kAAT/++jv//5xLHU7u7P//153Od",
+    "RqHnTnTnTnTnTkvLwws0xZpizTFmmLNMWZgAAAAAAA==",
+  )).unwrap();
+  let legacy_path = t.0.join("catalog").join(author::LEGACY_ICON_NAME);
+  let webp_path = t.0.join("catalog").join(author::ICON_NAME);
+  std::fs::write(&legacy_path, &png).unwrap();
+  assert_eq!(read_card(&t.0).unwrap().icon, Some(data_url(&png, "image/png")));
+  let mislabeled = ImagesArg::Images(CardImages { icon: Some(data_url(&png, "image/webp")), screenshots: None });
+  assert!(save_card(&t.0, &card, Some(&mislabeled)).unwrap_err().ends_with("catalog_icon_format"));
+  let mut small = webp.clone();
+  small[24] = 127;
+  let wrong_size = ImagesArg::Images(CardImages { icon: Some(data_url(&small, "image/webp")), screenshots: None });
+  assert!(save_card(&t.0, &card, Some(&wrong_size)).unwrap_err().ends_with("catalog_icon_size"));
+  let images = ImagesArg::Images(CardImages {
+    icon: Some(data_url(&webp, "image/webp")),
+    screenshots: Some(vec![data_url(&png, "image/png")]),
+  });
+  std::fs::create_dir(&webp_path).unwrap();
+  assert!(save_card(&t.0, &card, Some(&images)).is_err());
+  assert_eq!(std::fs::read(&legacy_path).unwrap(), png);
+  std::fs::remove_dir(&webp_path).unwrap();
+
   let saved = save_card(&t.0, &card, Some(&images)).unwrap();
   assert_eq!(saved.name.get("ru").map(String::as_str), Some("Мой"));
   assert!(!saved.name.contains_key("en"));
@@ -788,14 +813,19 @@ fn the_card_is_written_only_into_catalog() {
   assert_eq!(saved.tags, ["gameplay", "ui"]);
   assert_eq!(saved.homepage, "https://example.org//page");
   assert_eq!(saved.description.keys().collect::<Vec<_>>(), ["en"]);
-  assert!(saved.icon.is_some());
+  assert_eq!(saved.icon, Some(data_url(&webp, "image/webp")));
+  assert_eq!(std::fs::read(&webp_path).unwrap(), webp);
+  assert!(!legacy_path.exists());
   assert_eq!(saved.screenshots.len(), 1);
   assert!(t.0.join("catalog").join("screenshots").join("01.png").is_file());
   assert!(!t.0.join("catalog").join("description.md").exists());
   // Keep the screenshot by its name, drop the icon
+  std::fs::write(&legacy_path, &png).unwrap();
+  assert_eq!(read_card(&t.0).unwrap().icon, saved.icon);
   let images = ImagesArg::Images(CardImages { icon: Some(String::new()), screenshots: Some(vec!["01.png".into()]) });
   let saved = save_card(&t.0, &saved, Some(&images)).unwrap();
   assert!(saved.icon.is_none() && saved.screenshots.len() == 1);
+  assert!(!legacy_path.exists() && !webp_path.exists());
   // Names outside screenshots/ and wrong links are refused
   let images = ImagesArg::Images(CardImages { icon: None, screenshots: Some(vec!["../../addon.ltx".into()]) });
   assert!(save_card(&t.0, &saved, Some(&images)).unwrap_err().starts_with(ERR_IMAGE));

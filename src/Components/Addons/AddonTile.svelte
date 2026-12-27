@@ -5,6 +5,7 @@
   import { _ } from "svelte-i18n";
   import { Download, Star } from "lucide-svelte";
   import { Badge, Cover, UiButton } from "../../ui";
+  import { observeTile } from "./observeTile";
   import AddonImage from "./AddonImage.svelte";
   import CompatTag from "./CompatTag.svelte";
   import { addonCovers, coverKey, tileCover } from "../../lib/addonPage";
@@ -13,6 +14,7 @@
 
   let { ctl, a, onOpen }: { ctl: AddonsCtl; a: AvailableView; onOpen: () => void } = $props();
 
+  let near = $state(false);
   let mine = $derived(ctl.installedById.get(a.id));
   // Installed from another source than the one of this tile (11 §7.3): "Change the source" installs it from here
   let otherSource = $derived(!!mine && mine.source === "index" && !a.installedHere);
@@ -41,6 +43,7 @@
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
+  use:observeTile={(value) => (near = value)}
   class="tile ui-chamfer"
   class:hl={addonsUi.hovered === a.id}
   role="button"
@@ -52,7 +55,7 @@
   onpointerleave={() => addonsUi.hovered === a.id && (addonsUi.hovered = "")}>
   <div class="cover">
     {#if cover}
-      <AddonImage id={a.id} rev={cover.rev} path={cover.path} placeholder={a.name} versionName={ctl.versionName} source={cover.source} style="position:absolute; inset:0; width:100%; height:100%;" />
+      <AddonImage id={a.id} rev={cover.rev} path={near ? cover.path : null} placeholder={a.name} versionName={ctl.versionName} source={cover.source} style="position:absolute; inset:0; width:100%; height:100%;" />
     {:else}
       <Cover kind="shot" seed={a.id} class="art" />
     {/if}

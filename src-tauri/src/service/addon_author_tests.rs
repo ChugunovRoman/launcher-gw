@@ -300,21 +300,26 @@ fn catalog_images_and_limits() {
     b.extend_from_slice(&[8, 6, 0, 0, 0]);
     b
   };
-  write(&dir.join("icon.png"), &png(128, 128));
+  write(&dir.join(LEGACY_ICON_NAME), &png(256, 256));
   write(&dir.join("screenshots/a.gif"), b"GIF89a");
   let jpeg = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0x04, 0x38, 0x0F, 0x00, 0x03];
   write(&dir.join("screenshots/b.jpg"), &jpeg);
-  let mut webp = b"RIFF\0\0\0\0WEBPVP8X\0\0\0\0\0\0\0\0".to_vec();
+  let mut webp = b"RIFF\x16\0\0\0WEBPVP8X\x0A\0\0\0\0\0\0\0".to_vec();
   webp.extend_from_slice(&[0x7F, 0x07, 0x00, 0x37, 0x04, 0x00]);
   write(&dir.join("screenshots/c.webp"), &webp);
+  let mut icon = webp.clone();
+  icon[24..30].copy_from_slice(&[0x7F, 0, 0, 0x7F, 0, 0]);
+  write(&dir.join(ICON_NAME), &icon);
   assert_eq!(image_info(&png(256, 256)), Some(("png", 256, 256)));
   assert_eq!(image_info(&jpeg), Some(("jpeg", 3840, 1080)));
   assert_eq!(image_info(&webp), Some(("webp", 1920, 1080)));
+  assert_eq!(validate_catalog_icon(&icon[..29]).unwrap_err().0, "catalog_icon_format");
+  assert_eq!(validate_catalog_icon(&vec![0; ICON_MAX_BYTES as usize + 1]).unwrap_err().0, "catalog_icon_bytes");
 
   let mut f = Findings::default();
   let card = check_catalog(&dir, &mut f).unwrap();
   let errors = codes(&f.0, Level::Error);
-  for code in ["catalog_icon_size", "catalog_screenshot_type", "catalog_screenshot_size", "catalog_no_description", "catalog_bad_link"] {
+  for code in ["catalog_icon_legacy", "catalog_icon_size", "catalog_screenshot_type", "catalog_screenshot_size", "catalog_no_description", "catalog_bad_link"] {
     assert!(errors.contains(&code.to_string()), "{} in {:?}", code, errors);
   }
   assert_eq!(card.screenshots, 1);

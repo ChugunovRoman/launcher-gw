@@ -18,7 +18,7 @@ import {
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Covers of the catalog tiles: the views carry `cover` (the first screenshot, stage 9 A10); the first screenshot of
-// every card read in this session is kept here too (the card is newer than a cached list), with priority.
+// every card read in this session is kept here too for the matching revision.
 
 /** `path` of the cover in `catalog/` of the addon, `rev` of that `catalog/`, `source` — its catalog. */
 export type CoverRef = { path: string; rev: string | null; source: string };
@@ -28,7 +28,7 @@ export type CoverRef = { path: string; rev: string | null; source: string };
  * the backend sends the first screenshot of the catalog card with the list), else none — the built-in art.
  */
 export function tileCover(known: CoverRef | undefined, cover: string | null | undefined, rev: string | null, source: string | null): CoverRef | undefined {
-  if (known) return known;
+  if (known && (!rev || known.rev === rev)) return known;
   if (cover && source) return { path: cover, rev, source };
   return undefined;
 }

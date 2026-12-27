@@ -12,6 +12,7 @@
 //! `handlers/addon_author.rs`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::Read;
 use std::path::Path;
 
 use serde::Serialize;
@@ -29,6 +30,8 @@ pub const PART_MAX_BYTES: u64 = 2 * GIB - 1;
 pub const MANIFEST_MAX_BYTES: u64 = 64 * KIB;
 pub const ICON_SIDE: u32 = 256;
 pub const ICON_MAX_BYTES: u64 = 256 * KIB;
+pub const ICON_NAME: &str = "icon.webp";
+pub const LEGACY_ICON_NAME: &str = "icon.png";
 pub const SCREENSHOTS_MAX: usize = 10;
 pub const SCREENSHOT_MAX_SIDE: u32 = 1920;
 pub const SCREENSHOT_MAX_BYTES: u64 = MIB;
@@ -846,22 +849,38 @@ pub fn image_info(data: &[u8]) -> Option<(&'static str, u32, u32)> {
     }
     return None;
   }
-  if data.len() >= 16 && data.starts_with(b"RIFF") && &data[8..12] == b"WEBP" {
+  if data.len() >= 20 && data.starts_with(b"RIFF") && &data[8..12] == b"WEBP" {
+    let riff_end = u32::from_le_bytes(data[4..8].try_into().ok()?) as u64 + 8;
+    let size = u32::from_le_bytes(data[16..20].try_into().ok()?) as u64;
+    if 20 + size + size % 2 > riff_end || riff_end > data.len() as u64 {
+      return None;
+    }
     let le16 = |i: usize| u16::from_le_bytes([data[i], data[i + 1]]) as u32;
     let le24 = |i: usize| data[i] as u32 | (data[i + 1] as u32) << 8 | (data[i + 2] as u32) << 16;
     match &data[12..16] {
-      b"VP8 " if data.len() >= 30 => return Some(("webp", le16(26) & 0x3FFF, le16(28) & 0x3FFF)),
-      b"VP8L" if data.len() >= 25 && data[20] == 0x2F => {
+      b"VP8 " if size >= 10 && data[23..26] == [0x9D, 0x01, 0x2A] => return Some(("webp", le16(26) & 0x3FFF, le16(28) & 0x3FFF)),
+      b"VP8L" if size >= 5 && data[20] == 0x2F => {
         let b = &data[21..25];
         let w = 1 + (((b[1] as u32 & 0x3F) << 8) | b[0] as u32);
         let h = 1 + (((b[3] as u32 & 0x0F) << 10) | (b[2] as u32) << 2 | ((b[1] as u32 & 0xC0) >> 6));
         return Some(("webp", w, h));
       }
-      b"VP8X" if data.len() >= 30 => return Some(("webp", 1 + le24(24), 1 + le24(27))),
+      b"VP8X" if size == 10 => return Some(("webp", 1 + le24(24), 1 + le24(27))),
       _ => return None,
     }
   }
   None
+}
+
+pub fn validate_catalog_icon(icon: &[u8]) -> Result<(), (&'static str, String)> {
+  if icon.len() as u64 > ICON_MAX_BYTES {
+    return Err(("catalog_icon_bytes", format!("{} is over {} bytes", ICON_NAME, ICON_MAX_BYTES)));
+  }
+  match image_info(icon) {
+    Some(("webp", w, h)) if (w, h) == (ICON_SIDE, ICON_SIDE) => Ok(()),
+    Some(("webp", w, h)) => Err(("catalog_icon_size", format!("{} is {}x{}, must be {}x{}", ICON_NAME, w, h, ICON_SIDE, ICON_SIDE))),
+    _ => Err(("catalog_icon_format", format!("{} is not a WebP image", ICON_NAME))),
+  }
 }
 
 fn is_lang(text: &str) -> bool {
@@ -1038,7 +1057,7 @@ pub fn check_catalog(catalog_dir: &Path, f: &mut Findings) -> Option<CardSummary
     link(&ini, key, f);
   }
 
-  // description*.md, icon.png, screenshots/
+  // description*.md, icon.webp, screenshots/
   let mut names: Vec<String> = std::fs::read_dir(catalog_dir)
     .map(|rd| rd.flatten().filter(|e| e.path().is_file()).map(|e| e.file_name().to_string_lossy().into_owned()).collect())
     .unwrap_or_default();
@@ -1060,16 +1079,17 @@ pub fn check_catalog(catalog_dir: &Path, f: &mut Findings) -> Option<CardSummary
   if card.descriptions.is_empty() {
     f.error("catalog_no_description", "at least one catalog/description.md or description.<lang>.md is required", "catalog/");
   }
-  if let Ok(icon) = std::fs::read(catalog_dir.join("icon.png")) {
-    match image_info(&icon) {
-      Some(("png", w, h)) if (w, h) != (ICON_SIDE, ICON_SIDE) => {
-        f.error("catalog_icon_size", format!("icon.png is {}x{}, must be {}x{}", w, h, ICON_SIDE, ICON_SIDE), "catalog/icon.png")
+  if names.iter().any(|name| name == LEGACY_ICON_NAME) {
+    f.error("catalog_icon_legacy", format!("convert the icon to WebP and replace it with catalog/{}", ICON_NAME),
+            format!("catalog/{}", LEGACY_ICON_NAME));
+  }
+  if let Ok(file) = std::fs::File::open(catalog_dir.join(ICON_NAME)) {
+    let mut icon = Vec::new();
+    if file.take(ICON_MAX_BYTES + 1).read_to_end(&mut icon).is_ok() {
+      match validate_catalog_icon(&icon) {
+        Ok(()) => card.icon = true,
+        Err((code, message)) => f.error(code, message, format!("catalog/{}", ICON_NAME)),
       }
-      Some(("png", _, _)) if icon.len() as u64 > ICON_MAX_BYTES => {
-        f.error("catalog_icon_bytes", format!("icon.png is {} bytes, at most {}", icon.len(), ICON_MAX_BYTES), "catalog/icon.png")
-      }
-      Some(("png", _, _)) => card.icon = true,
-      _ => f.error("catalog_icon_format", "icon.png is not a PNG", "catalog/icon.png"),
     }
   }
   let shots_dir = catalog_dir.join("screenshots");

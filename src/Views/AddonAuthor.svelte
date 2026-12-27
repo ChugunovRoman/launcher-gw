@@ -618,7 +618,7 @@
             {$_("app.addonAuthor.addon.card")}: {Object.values(check.card.name)[0] ?? "?"} — {Object.values(check.card.summary)[0] ?? "?"}
             · {check.card.license}
             · {$_("app.addonAuthor.addon.cardMedia", { values: { descriptions: check.card.descriptions.length, screenshots: check.card.screenshots } })}
-            {#if check.card.icon}· icon.png{/if}
+            {#if check.card.icon}· icon.webp{/if}
           </p>
         {/if}
 

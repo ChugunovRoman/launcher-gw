@@ -3,6 +3,7 @@
   // old row of "Installed", the action that solves its problem right on the tile and "⋯" with all the others.
   import { _ } from "svelte-i18n";
   import { Badge, Cover, Toggle, UiButton } from "../../ui";
+  import { observeTile } from "./observeTile";
   import AddonImage from "./AddonImage.svelte";
   import CompatTag from "./CompatTag.svelte";
   import ActionMenu from "./ActionMenu.svelte";
@@ -18,6 +19,7 @@
   let position = $derived(ctl.installed.indexOf(a) + 1);
   let src = $derived(installedSource(a));
   // The cover: the card read in this session, else `cover` of the view (the first screenshot of its catalog card)
+  let near = $state(false);
   let cover = $derived(src ? tileCover($addonCovers[coverKey(src, a.id)], a.cover, a.rev, src) : undefined);
   let waitsConsent = $derived(a.trust === "local" && !!a.plugin?.sha256 && !a.plugin.consentOk);
   let failed = $derived(a.reportState === "failed" || (a.enabled && isBadCompat(a.compat)));
@@ -54,6 +56,7 @@
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
+  use:observeTile={(value) => (near = value)}
   class="tile ui-chamfer"
   class:off={!a.enabled}
   class:bad={badge?.tone === "red"}
@@ -62,7 +65,7 @@
   onpointerleave={() => addonsUi.hovered === a.id && (addonsUi.hovered = "")}>
   <button class="cover" onclick={onOpen} title={a.name}>
     {#if cover}
-      <AddonImage id={a.id} rev={cover.rev} path={cover.path} placeholder={a.name} versionName={ctl.versionName} source={cover.source} style="position:absolute; inset:0; width:100%; height:100%;" />
+      <AddonImage id={a.id} rev={cover.rev} path={near ? cover.path : null} placeholder={a.name} versionName={ctl.versionName} source={cover.source} style="position:absolute; inset:0; width:100%; height:100%;" />
     {:else}
       <Cover kind="shot" seed={a.id} class="art" />
     {/if}
@@ -72,7 +75,7 @@
       {#if badge}<Badge tone={badge.tone} solid={badge.solid}>{badge.text}</Badge>{/if}
     </span>
     <span class="icon">
-      <AddonImage id={a.id} rev={a.rev} path={a.icon} placeholder={a.name} versionName={ctl.versionName} source={src ?? ""} style="width: 34px; height: 34px;" />
+      <AddonImage id={a.id} rev={a.rev} path={near ? a.icon : null} placeholder={a.name} versionName={ctl.versionName} source={src ?? ""} style="width: 34px; height: 34px;" />
     </span>
   </button>
 

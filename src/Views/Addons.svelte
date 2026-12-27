@@ -9,7 +9,7 @@
   import { _, locale } from "svelte-i18n";
   import { untrack } from "svelte";
   import { get } from "svelte/store";
-  import { RefreshCw, PenTool, Search, PackageOpen, FolderPlus } from "lucide-svelte";
+  import { RefreshCw, PenTool, Search, PackageOpen, FolderPlus, ChevronsLeft, ChevronLeft, ChevronRight, ChevronsRight } from "lucide-svelte";
 
   import { PageHeader, Tabs, Alert, UiButton, EmptyState, type TabItem } from "../ui";
   import BuildPanel from "../Components/Addons/BuildPanel.svelte";
@@ -29,6 +29,9 @@
   import { cardCompat, sourceLabel, type AvailableView, type InstalledView } from "../lib/addons";
 
   const ctl = new AddonsCtl();
+  const CATALOG_PAGE_SIZE = 50;
+  let scroll = $state<HTMLDivElement>();
+  let catalogScrollRestored = false;
 
   let versionOptions = $derived([...$localVersions.values()].map((v) => v.name).sort((a, b) => a.localeCompare(b)));
   let overview = $derived(ctl.overview);
@@ -43,15 +46,15 @@
   let visible = $derived((overview?.available ?? []).filter((a) => a.status === "listed" || installedById.has(a.id)));
   let shown = (a: AvailableView) => !!a.recommended || installedById.has(a.id) || cardCompat(a) === "noGame";
   let hiddenIncompatible = $derived(visible.filter((a) => !shown(a)).length);
-  let catalogItems = $derived.by(() => {
-    const q = addonsUi.search.trim().toLowerCase();
+  // Sort once per filter change. Typing only searches the already sorted rows.
+  let sorted = $derived.by(() => {
+    const { showIncompatible, typeFilter, tagFilter, sourceFilter, sort } = addonsUi;
     const items = visible.filter(
       (a) =>
-        (addonsUi.showIncompatible || shown(a)) &&
-        (!addonsUi.typeFilter || a.typeName === addonsUi.typeFilter) &&
-        (!addonsUi.tagFilter || a.tags.includes(addonsUi.tagFilter)) &&
-        (!addonsUi.sourceFilter || a.source === addonsUi.sourceFilter) &&
-        (!q || [a.id, a.name, a.summary, ...a.authors, ...a.tags].some((s) => s.toLowerCase().includes(q))),
+        (showIncompatible || shown(a)) &&
+        (!typeFilter || a.typeName === typeFilter) &&
+        (!tagFilter || a.tags.includes(tagFilter)) &&
+        (!sourceFilter || a.source === sourceFilter),
     );
     const newest = (a: AvailableView) => a.versions.reduce((m, v) => (v.date > m ? v.date : m), "");
     const by: Record<Sort, (a: AvailableView, b: AvailableView) => number> = {
@@ -60,8 +63,22 @@
       updated: (a, b) => newest(b).localeCompare(newest(a)),
       name: () => 0,
     };
-    return items.sort((a, b) => by[addonsUi.sort](a, b) || a.name.localeCompare(b.name));
+    return items.sort((a, b) => by[sort](a, b) || a.name.localeCompare(b.name));
   });
+  let searchText = $derived(sorted.map((a) => [a.id, a.name, a.summary, ...a.authors, ...a.tags].join("\n").toLowerCase()));
+  let catalogItems = $derived.by(() => {
+    const q = addonsUi.search.trim().toLowerCase();
+    if (!q) return sorted;
+    const text = searchText;
+    return sorted.filter((_, i) => text[i].includes(q));
+  });
+  let catalogPageCount = $derived(Math.max(1, Math.ceil(catalogItems.length / CATALOG_PAGE_SIZE)));
+  let catalogPage = $derived(Math.min(addonsUi.catalogPage, catalogPageCount));
+  let pageStart = $derived((catalogPage - 1) * CATALOG_PAGE_SIZE);
+  let catalogPageItems = $derived(catalogItems.slice(pageStart, pageStart + CATALOG_PAGE_SIZE));
+  let shownCount = $derived(catalogPageCount > 1
+    ? { shown: catalogPageItems.length === 1 ? pageStart + 1 : `${pageStart + 1}–${pageStart + catalogPageItems.length}`, total: catalogItems.length }
+    : { shown: catalogItems.length, total: visible.length });
   let filtersOn = $derived(!!(addonsUi.search || addonsUi.typeFilter || addonsUi.tagFilter || addonsUi.sourceFilter));
 
   // "Installed" (AD-B3): the facets of the state
@@ -140,7 +157,22 @@
   $effect(() => {
     const name = ctl.versionName;
     const lang = $locale;
-    if (name && lang) untrack(() => ctl.load(name, false));
+    if (name && lang) untrack(() => {
+      if (addonsUi.catalogVersionName !== name) {
+        addonsUi.catalogVersionName = name;
+        resetCatalogPage();
+      }
+      ctl.load(name, false);
+    });
+  });
+
+  // Wait for the catalog to arrive before clamping a saved page and restoring its scroll position.
+  $effect(() => {
+    if (!overview) return;
+    if (addonsUi.catalogPage !== catalogPage) untrack(() => setCatalogPage(catalogPage));
+    if (catalogScrollRestored || addonsUi.tab !== "catalog" || !scroll) return;
+    catalogScrollRestored = true;
+    scroll.scrollTop = untrack(() => addonsUi.catalogScrollTop);
   });
 
   // navigate("addons", { tab }) opens a section directly
@@ -168,12 +200,28 @@
     addonsUi.versionName = name;
   }
 
+  function setCatalogPage(page: number) {
+    addonsUi.catalogPage = page;
+    addonsUi.catalogScrollTop = 0;
+    if (addonsUi.tab === "catalog" && scroll) scroll.scrollTop = 0;
+  }
+
+  function resetCatalogPage() {
+    setCatalogPage(1);
+  }
+
+  function saveCatalogScroll() {
+    if (addonsUi.tab === "catalog" && overview && scroll) addonsUi.catalogScrollTop = scroll.scrollTop;
+  }
+
   function openAvailable(a: AvailableView) {
+    saveCatalogScroll();
     navigate("addon", { id: a.id, source: a.source, versionName: ctl.versionName });
   }
 
   /** The page of an installed addon: of the source it came from (none — the first that lists it, or a local one). */
   function openInstalled(a: InstalledView) {
+    saveCatalogScroll();
     navigate("addon", { id: a.id, source: installedSource(a), versionName: ctl.versionName });
   }
 
@@ -182,6 +230,7 @@
     addonsUi.typeFilter = "";
     addonsUi.tagFilter = "";
     addonsUi.sourceFilter = "";
+    resetCatalogPage();
   }
 
   function noticeText(w: { id: string }): string {
@@ -234,7 +283,7 @@
       <section class="pane">
         <Tabs items={tabItems} value={addonsUi.tab} onchange={(id) => (addonsUi.tab = id as Tab)} />
 
-        <div class="scroll">
+        <div class="scroll" bind:this={scroll}>
           {#if banners.length > 0 || ctl.notices.length > 0}
             <div class="banners">
               {#each shownBanners as b (b.key)}
@@ -270,29 +319,29 @@
               <div class="toolbar">
                 <label class="search">
                   <Search size={14} />
-                  <input class="ui-input" type="search" placeholder={$_("app.addons.search")} bind:value={addonsUi.search} />
+                  <input class="ui-input" type="search" placeholder={$_("app.addons.search")} bind:value={addonsUi.search} oninput={resetCatalogPage} />
                 </label>
-                <select class="ui-select" bind:value={addonsUi.typeFilter} title={$_("app.addons.allTypes")}>
+                <select class="ui-select" bind:value={addonsUi.typeFilter} title={$_("app.addons.allTypes")} onchange={resetCatalogPage}>
                   <option value="">{$_("ui.addons.toolbar.type")}</option>
                   {#each types as type}
                     <option value={type}>{$_(`app.addons.types.${type}`, { default: type })}</option>
                   {/each}
                 </select>
-                <select class="ui-select" bind:value={addonsUi.tagFilter} title={$_("app.addons.allTags")}>
+                <select class="ui-select" bind:value={addonsUi.tagFilter} title={$_("app.addons.allTags")} onchange={resetCatalogPage}>
                   <option value="">{$_("ui.addons.toolbar.tag")}</option>
                   {#each tags as tag}
                     <option value={tag}>{tag}</option>
                   {/each}
                 </select>
                 {#if (overview.catalogs?.length ?? 0) > 1}
-                  <select class="ui-select" bind:value={addonsUi.sourceFilter} title={$_("app.addons.sources.all")}>
+                  <select class="ui-select" bind:value={addonsUi.sourceFilter} title={$_("app.addons.sources.all")} onchange={resetCatalogPage}>
                     <option value="">{$_("ui.addons.toolbar.source")}</option>
                     {#each overview.catalogs as c (c.sourceId)}
                       <option value={c.sourceId}>{ctl.sourceNames.get(c.sourceId) ?? c.name}</option>
                     {/each}
                   </select>
                 {/if}
-                <select class="ui-select" bind:value={addonsUi.sort}>
+                <select class="ui-select" bind:value={addonsUi.sort} onchange={resetCatalogPage}>
                   <option value="stars">{$_("app.addons.sort.stars")}</option>
                   <option value="downloads">{$_("app.addons.sort.downloads")}</option>
                   <option value="updated">{$_("app.addons.sort.updated")}</option>
@@ -301,7 +350,7 @@
               </div>
               <div class="toolbar sub">
                 <label class="ui-check">
-                  <input type="checkbox" bind:checked={addonsUi.showIncompatible} />
+                  <input type="checkbox" bind:checked={addonsUi.showIncompatible} onchange={resetCatalogPage} />
                   {$_("app.addons.showIncompatible")}
                   {#if !addonsUi.showIncompatible && hiddenIncompatible > 0}
                     <span class="dim">({$_("app.addons.hiddenCount", { values: { count: hiddenIncompatible } })})</span>
@@ -312,13 +361,40 @@
                     type="checkbox"
                     checked={overview.showBeta}
                     disabled={ctl.loading || ctl.opBusy}
-                    onchange={(e) => ctl.toggleBeta((e.currentTarget as HTMLInputElement).checked)} />
+                    onchange={(e) => {
+                      resetCatalogPage();
+                      ctl.toggleBeta(e.currentTarget.checked);
+                    }} />
                   {$_("app.addons.showBeta")}
                 </label>
-                <span class="spacer"></span>
-                <span class="dim">{$_("ui.addons.shown", { values: { shown: catalogItems.length, total: visible.length } })}</span>
+              </div>
+              <div class="catalog-summary" class:paged={catalogPageCount > 1}>
+                <span class="dim">{$_("ui.addons.shown", { values: shownCount })}</span>
                 {#if filtersOn}
                   <button class="ui-link" onclick={resetFilters}>{$_("ui.addons.resetFilters")}</button>
+                {/if}
+                {#if catalogPageCount > 1}
+                  {#snippet pageButton(Icon: typeof ChevronLeft, label: string, page: number, disabled: boolean)}
+                    <button class="page-button" type="button" aria-label={label} title={label} {disabled} onclick={() => setCatalogPage(page)}>
+                      <Icon size={16} aria-hidden="true" />
+                    </button>
+                  {/snippet}
+                  <nav class="pagination" aria-label={$_("ui.addons.pagination.label")}>
+                    {@render pageButton(ChevronsLeft, $_("ui.addons.pagination.first"), 1, catalogPage === 1)}
+                    {@render pageButton(ChevronLeft, $_("ui.addons.pagination.previous"), catalogPage - 1, catalogPage === 1)}
+                    <select
+                      class="ui-select page-select"
+                      aria-label={$_("ui.addons.pagination.jump")}
+                      title={$_("ui.addons.pagination.jump")}
+                      value={catalogPage}
+                      onchange={(e) => setCatalogPage(Number(e.currentTarget.value))}>
+                      {#each Array(catalogPageCount) as _page, i}
+                        <option value={i + 1}>{$_("ui.addons.pagination.position", { values: { page: i + 1, total: catalogPageCount } })}</option>
+                      {/each}
+                    </select>
+                    {@render pageButton(ChevronRight, $_("ui.addons.pagination.next"), catalogPage + 1, catalogPage === catalogPageCount)}
+                    {@render pageButton(ChevronsRight, $_("ui.addons.pagination.last"), catalogPageCount, catalogPage === catalogPageCount)}
+                  </nav>
                 {/if}
               </div>
 
@@ -332,7 +408,7 @@
                 </EmptyState>
               {/if}
               <div class="grid">
-                {#each catalogItems as a (`${a.source}/${a.id}`)}
+                {#each catalogPageItems as a (`${a.source}/${a.id}`)}
                   <AddonTile {ctl} {a} onOpen={() => openAvailable(a)} />
                 {/each}
               </div>
@@ -500,8 +576,56 @@
   .dim {
     color: var(--c-text-3);
   }
-  .spacer {
-    flex: 1;
+  .catalog-summary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 12px;
+    flex: none;
+    font-size: var(--fs-sm);
+  }
+  .catalog-summary.paged {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    padding: 5px 8px;
+    border-bottom: 1px solid var(--c-line);
+    background: var(--c-panel-solid);
+  }
+  .pagination {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-left: auto;
+  }
+  .page-button {
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border: 1px solid var(--c-line-2);
+    border-radius: var(--r);
+    background: var(--c-panel-2);
+    color: var(--c-text);
+    cursor: pointer;
+  }
+  .page-button:hover:not(:disabled) {
+    background: var(--c-panel-3);
+    border-color: var(--c-text-3);
+  }
+  .page-button:focus-visible {
+    outline: 1px solid var(--c-amber);
+    outline-offset: -1px;
+  }
+  .page-button:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+  .page-select {
+    height: 26px;
+    font-size: var(--fs-sm);
+    font-variant-numeric: tabular-nums;
   }
   .facets {
     gap: 6px;

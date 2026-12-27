@@ -1302,7 +1302,7 @@ async fn the_card_has_the_description_of_the_language_and_every_version() {
   assert_eq!(card.recommended.as_deref(), Some("1.1.0"));
   // The images are paths of catalog/: the view gets them through the backend (addons_get_media)
   assert_eq!(card.screenshots, ["screenshots/01.png", "screenshots/02.jpg"]);
-  assert_eq!(card.icon.as_deref(), Some("icon.png"));
+  assert_eq!(card.icon.as_deref(), Some("icon.webp"));
   assert_eq!(card.repo_url, "https://github.com/Global-War-Addons/my_addon");
   assert_eq!(card.issues_url, "https://github.com/Global-War-Addons/my_addon/issues");
   assert!(card.history_error.is_none() && card.description_error.is_none());

@@ -3441,17 +3441,13 @@ pub(crate) fn manifest_compat(m: &ManifestInfo, engine: Option<ApiVersion>, game
   cat::version_compat(&manifest_version(m), engine, game)
 }
 
-/// The installed addons and the catalogs, as the view "Addons" needs them (K6, K10): `catalogs` — one catalog or the
-/// enabled sources in their order (the same id of several sources is listed once per source, §7.3).
-/// `histories` — the loaded `history` of the addons whose recommended version depends on it ([`needs_history`]), by
-/// [`history_key`].
-pub fn overview(ctx: &AddonsContext, catalogs: impl Catalogs, histories: &HashMap<String, Vec<CatalogVersion>>, lang: &str) -> AddonsOverview {
-  let inst = scan(ctx);
+/// Startup checks only need the installed rows. Avoid building a view of every available version.
+pub fn installed_rows(ctx: &AddonsContext, catalogs: &impl Catalogs, inst: &Installation, histories: &HashMap<String, Vec<CatalogVersion>>, lang: &str) -> Vec<InstalledView> {
   let revoked = catalogs.trust_revoked();
   let engine = ctx.engine_api;
   let game = ctx.game_release.as_ref();
   let history_of = |c: &LoadedCatalog, id: &str| histories.get(&history_key(c.source_id(), id)).map(Vec::as_slice);
-  let installed = inst
+  inst
     .addons
     .iter()
     .map(|a| {
@@ -3486,7 +3482,7 @@ pub fn overview(ctx: &AddonsContext, catalogs: impl Catalogs, histories: &HashMa
         dir: a.dir.to_string_lossy().into_owned(),
         linked: !a.in_addons_dir,
         error: a.manifest_error.clone(),
-        plugin: plugin_state(a, trust, &inst),
+        plugin: plugin_state(a, trust, inst),
         before: a.before(),
         required: trust == TRUST_FIRST_PARTY && a.manifest.as_ref().is_some_and(|m| m.plugin_required),
         icon: shown.and_then(|e| media_path(e, &e.icon)),
@@ -3497,7 +3493,19 @@ pub fn overview(ctx: &AddonsContext, catalogs: impl Catalogs, histories: &HashMa
         source_state: moved.map(|_| "moved".to_string()),
       }
     })
-    .collect();
+    .collect()
+}
+
+/// The installed addons and the catalogs, as the view "Addons" needs them (K6, K10): `catalogs` — one catalog or the
+/// enabled sources in their order (the same id of several sources is listed once per source, §7.3).
+/// `histories` — the loaded `history` of the addons whose recommended version depends on it ([`needs_history`]), by
+/// [`history_key`].
+pub fn overview(ctx: &AddonsContext, catalogs: impl Catalogs, histories: &HashMap<String, Vec<CatalogVersion>>, lang: &str) -> AddonsOverview {
+  let inst = scan(ctx);
+  let installed = installed_rows(ctx, &catalogs, &inst, histories, lang);
+  let engine = ctx.engine_api;
+  let game = ctx.game_release.as_ref();
+  let history_of = |c: &LoadedCatalog, id: &str| histories.get(&history_key(c.source_id(), id)).map(Vec::as_slice);
   let catalog_info = |c: &LoadedCatalog| CatalogInfo {
     source_id: c.source_id().to_string(),
     official: c.official,
@@ -3507,12 +3515,15 @@ pub fn overview(ctx: &AddonsContext, catalogs: impl Catalogs, histories: &HashMa
     stale: c.stale,
     fetched_at: c.fetched_at.clone(),
   };
-  let mut available = Vec::new();
+  // Avoid a scan of every installed addon for every row of the catalog.
+  // Keep the first match as Installation::find does.
+  let by_id: HashMap<_, _> = inst.addons.iter().rev().map(|a| (a.id.as_str(), a)).collect();
+  let mut available = Vec::with_capacity(catalogs.all().iter().map(|c| c.index.addons.len()).sum());
   for c in catalogs.all() {
     let source_name = cat::pick_lang(&c.index.source.name, lang, "ru").unwrap_or(c.source_id()).to_string();
     for e in &c.index.addons {
       let (downloads, stars) = c.stats.as_ref().and_then(|s| s.of(&e.id)).map(|(d, s)| (Some(d), Some(s))).unwrap_or((None, None));
-      let mine = inst.find(&e.id);
+      let mine = by_id.get(e.id.as_str()).copied();
       available.push(AvailableView {
         id: e.id.clone(),
         source: c.source_id().to_string(),

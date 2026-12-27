@@ -367,8 +367,18 @@ pub async fn addons_get_state(
     })
     .take(MAX_HISTORIES_PER_STATE)
     .collect();
+  use futures_util::{stream, StreamExt};
+  let ctx = &r.ctx;
+  let mut tasks = Vec::with_capacity(wanted.len());
   for (c, id) in wanted {
-    match inst::load_history(&NetHttp, &r.ctx, c, &id).await {
+    tasks.push(async move {
+      let result = inst::load_history(&NetHttp, ctx, c, &id).await;
+      (c, id, result)
+    });
+  }
+  let mut pending = stream::iter(tasks).buffer_unordered(6);
+  while let Some((c, id, result)) = pending.next().await {
+    match result {
       Ok(list) => {
         histories.insert(inst::history_key(c.source_id(), &id), list);
       }
@@ -376,9 +386,12 @@ pub async fn addons_get_state(
     }
   }
   let ctx = r.ctx.clone();
-  let set = loaded.set.clone();
+  drop(pending);
   let view_lang = lang.clone();
-  let mut overview = tokio::task::spawn_blocking(move || overview_with_report(&ctx, &set, &histories, &view_lang))
+  let (loaded, mut overview) = tokio::task::spawn_blocking(move || {
+    let overview = overview_with_report(&ctx, &loaded.set, &histories, &view_lang);
+    (loaded, overview)
+  })
     .await
     .map_err(|e| e.to_string())?;
   overview.engine_api_source = r.api_source;
@@ -396,6 +409,8 @@ pub async fn addons_get_state(
       log::warn!("addons: the names of the sources are not saved: {:#}", e);
     }
   }
+  drop(cfg);
+  remember_media(&configured, versionName, r.ctx, loaded.set).await;
   Ok(overview)
 }
 
@@ -432,11 +447,13 @@ pub async fn addons_get_details(
 ) -> Result<inst::AddonDetails, String> {
   let r = resolve(&app, &app_config, &service, versionName.as_deref()).await?;
   let lang = lang_of(&r, lang);
-  let (loaded, _) = load_all(&app_config, &r.ctx, false).await;
+  let (loaded, configured) = load_all(&app_config, &r.ctx, false).await;
   let id = id.trim().to_ascii_lowercase();
   let source = source_arg(source);
   let c = catalog_for(&loaded.set, &inst::scan(&r.ctx), &id, source.as_deref()).map_err(err)?;
-  inst::addon_details_of(&NetHttp, &r.ctx, c, &id, &lang, version.as_deref()).await.map_err(err)
+  let details = inst::addon_details_of(&NetHttp, &r.ctx, c, &id, &lang, version.as_deref()).await.map_err(err)?;
+  remember_media(&configured, versionName, r.ctx, loaded.set).await;
+  Ok(details)
 }
 
 /// The installed addons of a version in the load order, from the install alone (stage 9 A9): no catalog, no network,
@@ -900,28 +917,28 @@ pub async fn addons_get_conflicts(
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct MediaRequest {
   pub id: String,
+  #[serde(default)]
+  pub rev: Option<String>,
   pub path: String,
   /// The source of the addon (K10); none — the source of the installed addon, else the first that lists it.
   #[serde(default)]
   pub source: Option<String>,
 }
 
-/// The sources the images are looked up in: loaded once a minute at most (a view asks for dozens of icons at once).
-static MEDIA_CATALOG: std::sync::LazyLock<Mutex<Option<(Vec<sources::SourceRef>, std::time::Instant, inst::CatalogSet)>>> =
-  std::sync::LazyLock::new(|| Mutex::new(None));
+/// Use the exact snapshot shown by the overview or details page. Resolving the game,
+/// scanning folders and cloning the full index for every visible icon is expensive.
+struct MediaSnapshot {
+  refs: Vec<sources::SourceRef>,
+  version: Option<String>,
+  ctx: AddonsContext,
+  set: inst::CatalogSet,
+}
 
-async fn media_catalogs(app_config: &tauri::State<'_, Arc<Mutex<AppConfig>>>, ctx: &AddonsContext) -> inst::CatalogSet {
-  let configured = app_config.lock().await.addon_sources.clone();
-  let refs = sources::enabled_refs(&inst::official_index_url(), &configured);
-  let mut memo = MEDIA_CATALOG.lock().await;
-  if let Some((r, at, set)) = memo.as_ref() {
-    if *r == refs && at.elapsed() < std::time::Duration::from_secs(60) {
-      return set.clone();
-    }
-  }
-  let set = sources::load_sources(&NetHttp, ctx, &refs, false).await.set;
-  *memo = Some((refs, std::time::Instant::now(), set.clone()));
-  set
+static MEDIA_CATALOG: Mutex<Option<Arc<MediaSnapshot>>> = Mutex::const_new(None);
+
+async fn remember_media(configured: &[AddonSource], version: Option<String>, ctx: AddonsContext, set: inst::CatalogSet) {
+  let refs = sources::enabled_refs(&inst::official_index_url(), configured);
+  *MEDIA_CATALOG.lock().await = Some(Arc::new(MediaSnapshot { refs, version, ctx, set }));
 }
 
 /// Icons, screenshots and the images of descriptions of the catalog (decision 59/4): each `{id, path}` (the `icon` /
@@ -936,13 +953,22 @@ pub async fn addons_get_media(
   service: tauri::State<'_, Arc<Mutex<Service>>>,
   versionName: Option<String>,
   items: Vec<MediaRequest>,
+  cacheOnly: Option<bool>,
 ) -> Result<Vec<Option<String>>, String> {
-  let r = resolve(&app, &app_config, &service, versionName.as_deref()).await?;
-  let set = media_catalogs(&app_config, &r.ctx).await;
+  let refs = sources::enabled_refs(&inst::official_index_url(), &app_config.lock().await.addon_sources);
+  let mut memo = MEDIA_CATALOG.lock().await;
+  if memo.as_ref().is_none_or(|m| m.refs != refs || m.version != versionName) {
+    let ctx = resolve(&app, &app_config, &service, versionName.as_deref()).await?.ctx;
+    let set = sources::load_sources(&NetHttp, &ctx, &refs, false).await.set;
+    *memo = Some(Arc::new(MediaSnapshot { refs, version: versionName, ctx, set }));
+  }
+  let snapshot = Arc::clone(memo.as_ref().unwrap());
+  drop(memo);
+  let set = &snapshot.set;
   if set.catalogs.is_empty() {
     return Err(err(AddonError::new(inst::ERR_CATALOG_UNAVAILABLE, "no catalog loaded")));
   }
-  let scanned = inst::scan(&r.ctx);
+  let mut scanned = None;
   let mut out = Vec::with_capacity(items.len());
   // At most MAX_MEDIA_BYTES_PER_CALL handed back in all: the rest is `null`, the view asks again later
   let limit = addon_media::MAX_MEDIA_BYTES_PER_CALL;
@@ -955,13 +981,18 @@ pub async fn addons_get_media(
     }
     let id = item.id.trim();
     // The images of an addon come from its own source, by its own templates (11 §7.3)
-    let found = catalog_for(&set, &scanned, id, item.source.as_deref());
+    let found = if let Some(source) = item.source.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+      set.get(source).ok_or_else(|| AddonError::new(inst::ERR_SOURCE_UNAVAILABLE, source))
+    } else {
+      catalog_for(set, scanned.get_or_insert_with(|| inst::scan(&snapshot.ctx)), id, None)
+    };
     let result = match found {
-      Ok(c) => addon_media::addon_media(&NetHttp, &r.ctx, c, id, item.path.trim()).await,
+      Ok(c) => addon_media::load_media(&NetHttp, &snapshot.ctx, c, id, item.path.trim(), item.rev.as_deref(), cacheOnly.unwrap_or(false)).await,
       Err(e) => Err(e),
     };
     match result {
-      Ok(url) if budget.take(&url, limit) => out.push(Some(url)),
+      Ok(None) => out.push(None),
+      Ok(Some(url)) if budget.take(&url, limit) => out.push(Some(url)),
       Ok(_) => {
         log::info!("addons: image {} {}: over {} bytes in one call, not sent", item.id, item.path, limit);
         out.push(None);
@@ -973,8 +1004,6 @@ pub async fn addons_get_media(
     }
   }
   out.resize(items.len(), None);
-  let dir = r.ctx.catalog_cache_dir.clone();
-  let _ = tokio::task::spawn_blocking(move || addon_media::prune_media(&dir, addon_media::MEDIA_CACHE_LIMIT_BYTES)).await;
   Ok(out)
 }
 
@@ -1003,8 +1032,8 @@ pub async fn addons_check_updates(
   let ctx = r.ctx.clone();
   let lang = r.lang.clone();
   let ids = tokio::task::spawn_blocking(move || {
-    let view = inst::overview(&ctx, &loaded.set, &std::collections::HashMap::new(), &lang);
-    view.installed.into_iter().filter(|a| a.update.is_some()).map(|a| a.id).collect::<Vec<_>>()
+    let installed = inst::installed_rows(&ctx, &loaded.set, &inst::scan(&ctx), &std::collections::HashMap::new(), &lang);
+    installed.into_iter().filter(|a| a.update.is_some()).map(|a| a.id).collect::<Vec<_>>()
   })
   .await
   .map_err(|e| e.to_string())?;

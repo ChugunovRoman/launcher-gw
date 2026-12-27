@@ -149,6 +149,8 @@ def main():
         index_build.render(idx, IndexConfig(index), quiet, now=T0)
         index_build.stats(idx, provider, quiet, now=T0)
 
+        with open(os.path.join(HERE, "icon.webp"), "wb") as icon:
+            icon.write(util.WEBP_256)
         out_index = os.path.join(HERE, "index")
         out_assets = os.path.join(HERE, "assets")
         for d in (out_index, out_assets):

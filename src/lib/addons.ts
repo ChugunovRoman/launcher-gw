@@ -1,4 +1,6 @@
 /// <reference types="vite/client" />
+import { writable } from "svelte/store";
+import { createMediaLoader } from "./addonMedia";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { Marked } from "marked";
@@ -79,7 +81,7 @@ export interface AvailableView {
   maintainers: string[];
   license: string;
   repo: string;
-  /** A path inside `catalog/` of the addon (`icon.png`), not a URL: shown through `addonMedia` / `AddonImage`. */
+  /** A path inside `catalog/` of the addon (`icon.webp`), not a URL: shown through `addonMedia` / `AddonImage`. */
   icon: string | null;
   /** `rev` of its `catalog/` (the commit the images are of): part of the key of the images kept by the view. */
   rev: string | null;
@@ -131,7 +133,7 @@ export interface InstalledView {
   before: string[];
   /** Official, its plugin required: cannot be switched off. */
   required: boolean;
-  /** A path inside `catalog/` of the addon (`icon.png`), not a URL: shown through `addonMedia` / `AddonImage`. */
+  /** A path inside `catalog/` of the addon (`icon.webp`), not a URL: shown through `addonMedia` / `AddonImage`. */
   icon: string | null;
   /** `rev` of its `catalog/` (the commit the images are of): part of the key of the images kept by the view. */
   rev: string | null;
@@ -687,91 +689,15 @@ export function checkAddonUpdates(versionName?: string): Promise<UpdatesInfo> {
   return call<UpdatesInfo>("addons_check_updates", { versionName: opt(versionName) });
 }
 
-// Images of the catalog (icons, screenshots, the images of a description): only through the backend
-// (`addons_get_media`, data: URLs), never a direct load of a third-party address. One promise per
-// `${id}|${rev}|${path}` (a new `rev` of the addon's `catalog/` is new images); the requests of ~30 ms go in one call.
-// The promises kept are an LRU of MEDIA_CACHE_MAX: a data: URL of a screenshot is up to ~2.7 MB.
-type MediaWaiter = { id: string; path: string; source: string; key: string; resolve: (url: string | null) => void };
-const mediaCache = new Map<string, Promise<string | null>>();
-const mediaMissing = new Set<string>();
-const MEDIA_BATCH_MS = 30;
-/** The backend answers 256 items per call at most. */
-const MEDIA_BATCH_MAX = 200;
-/** The images kept by the view (the least recently used go first). */
-const MEDIA_CACHE_MAX = 300;
-let mediaQueue = new Map<string, MediaWaiter[]>();
-let mediaTimer: ReturnType<typeof setTimeout> | null = null;
+// Only the backend resolves the paths. The view never opens third-party URLs directly.
+export const addonMedia = createMediaLoader((versionName, items, cacheOnly) =>
+  call<(string | null)[]>("addons_get_media", { versionName: opt(versionName), items, cacheOnly }),
+);
 
-const mediaKey = (id: string, rev: string | null | undefined, path: string, source: string) => `${source}|${id}|${rev ?? ""}|${path}`;
-
-/** Puts `key` last in the LRU; the oldest go beyond MEDIA_CACHE_MAX. */
-function rememberMedia(key: string, promise: Promise<string | null>) {
-  mediaCache.delete(key);
-  mediaCache.set(key, promise);
-  while (mediaCache.size > MEDIA_CACHE_MAX) {
-    const oldest = mediaCache.keys().next().value;
-    if (oldest === undefined) break;
-    mediaCache.delete(oldest);
-    mediaMissing.delete(oldest);
-  }
-}
-
-async function flushMedia() {
-  mediaTimer = null;
-  const queue = mediaQueue;
-  mediaQueue = new Map();
-  for (const [versionName, waiters] of queue) {
-    for (let i = 0; i < waiters.length; i += MEDIA_BATCH_MAX) {
-      const part = waiters.slice(i, i + MEDIA_BATCH_MAX);
-      try {
-        const urls = await call<(string | null)[]>("addons_get_media", {
-          versionName: opt(versionName),
-          items: part.map((w) => ({ id: w.id, path: w.path, source: w.source || undefined })),
-        });
-        part.forEach((w, n) => {
-          const url = urls[n] ?? null;
-          // Not available, or over the bytes of one call: asked again after "Refresh"
-          if (!url && mediaCache.has(w.key)) mediaMissing.add(w.key);
-          w.resolve(url);
-        });
-      } catch (e) {
-        // No catalog (offline): asked again on the next request
-        console.info("addons: media", e);
-        part.forEach((w) => {
-          mediaCache.delete(w.key);
-          w.resolve(null);
-        });
-      }
-    }
-  }
-}
-
-/**
- * The image `path` of `catalog/` of the addon `id` at `rev` as a data: URL; null — not available. `source` — its catalog
- * (K10; none — the source of the installed addon, else the first that lists it).
- */
-export function addonMedia(id: string, rev: string | null | undefined, path: string, versionName?: string, source?: string): Promise<string | null> {
-  const key = mediaKey(id, rev, path, source ?? "");
-  const cached = mediaCache.get(key);
-  if (cached) {
-    rememberMedia(key, cached);
-    return cached;
-  }
-  const promise = new Promise<string | null>((resolve) => {
-    const group = versionName ?? "";
-    const list = mediaQueue.get(group) ?? [];
-    list.push({ id, path, source: source ?? "", key, resolve });
-    mediaQueue.set(group, list);
-    if (!mediaTimer) mediaTimer = setTimeout(flushMedia, MEDIA_BATCH_MS);
-  });
-  rememberMedia(key, promise);
-  return promise;
-}
-
-/** "Refresh" of the view: the images that were not available are asked again. */
+// Failed requests are never cached. Retry visible placeholders on an explicit refresh too.
+export const mediaRefresh = writable(0);
 export function forgetMissingMedia() {
-  for (const key of mediaMissing) mediaCache.delete(key);
-  mediaMissing.clear();
+  mediaRefresh.update((n) => n + 1);
 }
 
 /** The folder of the addon is the launcher's own install (removed with the addon): marker index, zip or local. */
@@ -1100,7 +1026,7 @@ export function showMarkdownImages(
   versionName?: string,
   source?: string,
 ): () => void {
-  let alive = true;
+  const abort = new AbortController();
   const prefix = `gw-media:${md.nonce}:`;
   for (const link of Array.from(root.querySelectorAll("a[title]"))) {
     const title = link.getAttribute("title") ?? "";
@@ -1108,8 +1034,8 @@ export function showMarkdownImages(
     const image = md.images[Number(title.slice(prefix.length))];
     if (!image) continue;
     link.removeAttribute("title");
-    addonMedia(id, rev, image.path, versionName, source).then((url) => {
-      if (!alive || !url || !DATA_IMAGE.test(url) || !link.isConnected) return;
+    addonMedia(id, rev, image.path, versionName, source, abort.signal).then((url) => {
+      if (abort.signal.aborted || !url || !DATA_IMAGE.test(url) || !link.isConnected) return;
       const img = document.createElement("img");
       img.className = "markdown-image";
       img.alt = image.alt;
@@ -1117,9 +1043,7 @@ export function showMarkdownImages(
       link.replaceWith(img);
     });
   }
-  return () => {
-    alive = false;
-  };
+  return () => abort.abort();
 }
 
 /** `[value, "gbSfx"]` -> "1.2 ГБ" through app.common. */

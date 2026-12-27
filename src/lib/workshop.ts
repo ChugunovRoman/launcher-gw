@@ -98,7 +98,7 @@ export type Card = {
 };
 
 /**
- * The images of `workshop_save_card` (the backend's `ImagesArg`): `icon` — a data: URL of a PNG to write, `""` — remove
+ * The images of `workshop_save_card` (the backend's `ImagesArg`): `icon` — a data: URL of a WebP to write, `""` — remove
  * the icon, `null` — keep it; `screenshots` — the final list in order (a data: URL is written, a file name of
  * `catalog/screenshots/` is kept), `null` — keep them all.
  */
@@ -323,6 +323,9 @@ export function inCatalog(remote: RemoteState | null): boolean {
 export function workshopError(err: unknown): { key: string; detail: string } {
   const text = typeof err === "string" ? err : String((err as any)?.message ?? err);
   const m = /^(WORKSHOP_ERR_[A-Z0-9_]+)(?::\s?(.*))?$/s.exec(text);
+  if (m?.[1] === "WORKSHOP_ERR_IMAGE" && /^catalog_icon_(bytes|format|size)$/.test(m[2] ?? "")) {
+    return { key: `app.addonAuthor.codes.${m[2]}`, detail: "" };
+  }
   if (m) return { key: `ui.workshop.errors.${m[1]}`, detail: m[2] ?? "" };
   if (/^(AUTHOR_ERR_|INVALID_TOKEN)/.test(text)) return authorError(text);
   if (/^ADDONS_ERR_/.test(text) || (err && typeof err === "object" && "code" in (err as any))) {
@@ -453,25 +456,52 @@ export async function openInEditor(addonPath: string, rel = ""): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Card images: the icon is a 256×256 PNG cropped to the center, screenshots are JPEG up to 1920×1080 / 500 KB
-// (the catalog takes PNG/JPEG; lib/imageCompress.ts encodes WebP for the launcher's own media).
+// Card images: the icon is 256×256 WebP cropped to the center, screenshots are JPEG up to 1920×1080 / 500 KB.
+
+const LEGACY_ICON_PREFIX = "data:image/png;base64,";
+
+export function isLegacyIcon(icon: string | null | undefined): boolean {
+  return icon?.startsWith(LEGACY_ICON_PREFIX) ?? false;
+}
 
 function canvasDataUrl(canvas: HTMLCanvasElement, mime: string, quality?: number): string {
   return canvas.toDataURL(mime, quality);
 }
 
-export async function prepareIcon(file: Blob): Promise<string> {
-  const bmp = await createImageBitmap(file);
-  const side = Math.min(bmp.width, bmp.height);
+export async function prepareIcon(image: Blob | string): Promise<string> {
+  let bmp: ImageBitmap;
+  try {
+    let file: Blob;
+    if (typeof image === "string") {
+      if (!isLegacyIcon(image)) throw new Error();
+      const bytes = Uint8Array.from(atob(image.slice(LEGACY_ICON_PREFIX.length)), (char) => char.charCodeAt(0));
+      file = new Blob([bytes], { type: "image/png" });
+    } else {
+      file = image;
+    }
+    bmp = await createImageBitmap(file);
+  } catch {
+    throw new Error("WORKSHOP_ERR_ICON_DECODE");
+  }
   const canvas = document.createElement("canvas");
   canvas.width = 256;
   canvas.height = 256;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error("canvas 2d context is not available");
-  ctx.imageSmoothingQuality = "high";
-  ctx.drawImage(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side, 0, 0, 256, 256);
-  bmp.close();
-  return canvasDataUrl(canvas, "image/png");
+  try {
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error();
+    const side = Math.min(bmp.width, bmp.height);
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side, 0, 0, 256, 256);
+    const url = canvasDataUrl(canvas, "image/webp", 0.90);
+    if (!url.startsWith("data:image/webp;base64,")) {
+      throw new Error();
+    }
+    return url;
+  } catch {
+    throw new Error("WORKSHOP_ERR_ICON_WEBP_UNAVAILABLE");
+  } finally {
+    bmp.close();
+  }
 }
 
 const SHOT_MAX_BYTES = 500 * 1024;

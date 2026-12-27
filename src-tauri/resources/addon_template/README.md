@@ -29,7 +29,7 @@ English: [README.EN.md](README.EN.md)
 | `addon.ltx` | да | манифест; `id` = имя репо |
 | `catalog/catalog.ltx` | да | поля карточки: название, краткое описание, теги, авторы, лицензия, ссылки |
 | `catalog/description.md`, `catalog/description.<язык>.md` | хотя бы один | описание аддона (markdown) |
-| `catalog/icon.png` | нет | иконка 256x256 |
+| `catalog/icon.webp` | нет | иконка 256x256 |
 | `catalog/screenshots/` | нет | до 10 скриншотов |
 | `.github/workflows/validate.yml` | нет | проверка `addon.ltx` и `catalog/` при push |
 | `.github/workflows/release.yml` | нет | проверка ассетов при публикации релиза |
@@ -114,7 +114,7 @@ donate      = https://boosty.to/me           ; необязательно
   лаунчера (`ru`), потом любой имеющийся вариант. Так же выбирается `description*.md`.
 - **Описание** — `description.md` (без языка) и/или `description.ru.md`, `description.en.md`; нужен хотя бы один
   файл, каждый до 64 КБ, UTF-8.
-- **Иконка** — `icon.png`, ровно 256x256, не больше 256 КБ.
+- **Иконка** — `icon.webp`, WebP 256×256, качество 90, до 256 КиБ. При сохранении в Мастерской лаунчер сам подготовит иконку.
 - **Скриншоты** — `screenshots/`, до 10 файлов `.png`, `.jpg`/`.jpeg`, `.webp`, до 1920 px по длинной стороне, до
   1 МБ каждый, без подпапок.
 - **Теги** — только ключи из `tags.ltx` репо `index` каталога (`weapons`, `armor`, `traders`, `npc`, `quests`,
@@ -381,7 +381,7 @@ Linux/macOS — только замаскирован). Опубликованн
 | `slot_panel_missing` | нет `gamedata/scripts/<panel>.script` для `[slot.<слот>] panel` (в наборе слота — мало: окно грузит панель, пока провайдер не выбран) | положить скрипт в общий `gamedata/scripts/` или исправить `panel` |
 | `ref_without_depends` | файлы ссылаются на `@другой_аддон\...`, а его нет в `depends` | добавить его в `[addon] depends` |
 | `catalog_no_description` | в `catalog/` нет ни одного `description*.md` | добавить `description.md` |
-| `catalog_icon_size` | `icon.png` не 256x256 | пересохранить иконку 256x256 |
+| `catalog_icon_size` | `icon.webp` не 256x256 | пересохранить иконку 256x256 |
 | `catalog_unknown_tag` | тега нет в `tags.ltx` индекса | взять тег из `tags.ltx` |
 
 Предупреждения (`manifest_no_api_min`, `game_version_missing`, `namespace_*`) публикацию не останавливают, но их стоит

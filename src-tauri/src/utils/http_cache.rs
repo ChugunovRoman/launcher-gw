@@ -223,6 +223,30 @@ where
     Ok(out)
 }
 
+// Negotiate compression only for capped catalog metadata. The shared client is also used
+// for byte-exact archive downloads and Range requests, which must keep their wire format.
+fn metadata_request(client: &reqwest::Client, url: &str, max_bytes: Option<u64>) -> reqwest::RequestBuilder {
+    let req = client.get(url);
+    if max_bytes.is_some() {
+        req.header(reqwest::header::ACCEPT_ENCODING, "gzip")
+    } else {
+        req
+    }
+}
+
+fn decompress_metadata(bytes: &[u8], limit: u64) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let mut decoded = Vec::new();
+    flate2::read::MultiGzDecoder::new(bytes)
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut decoded)
+        .context("invalid gzip catalog")?;
+    if decoded.len() as u64 > limit {
+        bail!("decompressed catalog exceeds {} bytes", limit);
+    }
+    Ok(decoded)
+}
+
 /// Shared implementation. `ttl == None` means "never serve from the TTL fast
 /// path — always revalidate"; `max_bytes` — [`fetch_capped`].
 async fn fetch_inner(
@@ -283,7 +307,7 @@ async fn fetch_inner(
         .ok()
         .and_then(|m| m.etag.clone());
 
-    let mut req = client.get(url);
+    let mut req = metadata_request(client, url, max_bytes);
     if let Some(ref et) = etag {
         req = req.header(reqwest::header::IF_NONE_MATCH, et.as_str());
     }
@@ -349,7 +373,7 @@ async fn refetch_and_store(
     body_path: &PathBuf,
     max_bytes: Option<u64>,
 ) -> Result<CachedBody> {
-    let r = client.get(url).send().await
+    let r = metadata_request(client, url, max_bytes).send().await
         .context("http_cache: re-fetch failed after missing body")?;
     check_no_downgrade(url, &r)?;
     if !r.status().is_success() {
@@ -376,9 +400,16 @@ async fn store_response(
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string());
 
+    let gzip = r.headers().get(reqwest::header::CONTENT_ENCODING)
+        .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"gzip"));
     let bytes = read_body_capped(r, url, max_bytes)
         .await
         .context("http_cache: failed to read response body")?;
+
+    let bytes = match max_bytes {
+        Some(limit) if gzip => decompress_metadata(&bytes, limit)?,
+        _ => bytes,
+    };
 
     // Write body via temp file then rename (atomic on same FS)
     let tmp_body = body_path.with_extension("body.tmp");
@@ -741,6 +772,17 @@ pub(crate) mod test_server {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn catalog_gzip_is_bounded_after_decoding() {
+        use std::io::Write;
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gz.write_all(&[1; 8192]).unwrap();
+        let data = gz.finish().unwrap();
+        assert_eq!(decompress_metadata(&data, 8192).unwrap(), vec![1; 8192]);
+        assert!(decompress_metadata(&data, 8191).is_err());
+        assert!(decompress_metadata(&data[..data.len() - 3], 8192).is_err());
+    }
+
     use super::*;
 
     #[test]

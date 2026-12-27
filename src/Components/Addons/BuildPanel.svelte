@@ -5,11 +5,13 @@
   import { _ } from "svelte-i18n";
   import { ArrowUp, ArrowDown, GripVertical, ChevronsLeft, ChevronsRight, FolderPlus, ListOrdered, RefreshCw, ShieldCheck, Lock } from "lucide-svelte";
   import { UiButton, Alert } from "../../ui";
+  import { observeRows } from "./observeTile";
   import AddonImage from "./AddonImage.svelte";
   import ActionMenu from "./ActionMenu.svelte";
   import { addonsUi, hasProblem, installedActions, installedSource, shortStatus, type AddonsCtl } from "./addonsCtl.svelte";
   import type { InstalledView } from "../../lib/addons";
 
+  const { watchRow, near } = observeRows();
   let { ctl, onOpen }: { ctl: AddonsCtl; onOpen: (a: InstalledView) => void } = $props();
 
   let dragId = $state<string | null>(null);
@@ -97,7 +99,7 @@
       <div class="note"><Alert tone="error" compact text={ctl.orderError} /></div>
     {/if}
 
-    <ul class="list">
+    <ul class="list" data-addon-scroll>
       {#if installed.length === 0 && ctl.overview}
         <li class="empty dim">{$_("app.addons.emptyInstalled")}</li>
       {/if}
@@ -106,6 +108,7 @@
         {@const st = shortStatus(a)}
         <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
         <li
+          use:watchRow={a.id}
           class="row"
           class:drop={dragId !== null && dropId === a.id && dragId !== a.id}
           class:dragging={dragId === a.id}
@@ -137,7 +140,7 @@
                 }} />
             {/key}
           </label>
-          <AddonImage id={a.id} rev={a.rev} path={a.icon} placeholder={a.name} versionName={ctl.versionName} source={installedSource(a) ?? ""} style="width: 20px; height: 20px; font-size: 11px;" />
+          <AddonImage id={a.id} rev={a.rev} path={near.has(a.id) ? a.icon : null} placeholder={a.name} versionName={ctl.versionName} source={installedSource(a) ?? ""} style="width: 20px; height: 20px; font-size: 11px;" />
           <button class="name" title={a.name} onclick={() => onOpen(a)}>{a.name}</button>
           {#if a.required}<span class="lock" title={$_("app.addons.requiredHint")}><Lock size={11} /></span>{/if}
           <span class="st {st.tone}" title={st.title}>{st.text}</span>

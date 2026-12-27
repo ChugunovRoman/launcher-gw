@@ -254,11 +254,11 @@ async fn the_card_and_the_images_come_from_the_source() {
   assert_eq!((card.source_id.as_str(), card.repo_url.as_str()), (OTHER_ID, "https://github.com/Other-Org/my_lib"));
   assert!(!card.versions.is_empty() && card.history_error.is_none());
   let addon = other.index.find("my_lib").unwrap();
-  let icon = format!("https://raw.githubusercontent.com/Other-Org/my_lib/{}/catalog/icon.png", addon.rev);
-  http.set(&icon, Some(b"\x89PNG\r\n\x1a\nother"));
-  let data = addon_media::addon_media(&http, &g.ctx, other, "my_lib", "icon.png").await.unwrap();
-  assert!(data.starts_with("data:image/png;base64,"));
-  assert!(g.ctx.catalog_cache_dir.join(OTHER_ID).join("catalog").join("my_lib").is_dir(), "kept under its own source");
+  let icon = format!("https://raw.githubusercontent.com/Other-Org/my_lib/{}/catalog/icon.webp", addon.rev);
+  http.set(&icon, Some(include_bytes!("testdata/catalog/icon.webp")));
+  let data = addon_media::addon_media(&http, &g.ctx, other, "my_lib", "icon.webp").await.unwrap();
+  assert!(data.starts_with("data:image/webp;base64,"));
+  assert!(g.ctx.catalog_cache_dir.join(OTHER_ID).join("catalog").join(".icons").is_dir(), "kept under its own source");
 }
 
 #[tokio::test]
