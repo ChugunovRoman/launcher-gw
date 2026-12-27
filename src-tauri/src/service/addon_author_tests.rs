@@ -192,6 +192,7 @@ fn layout_rules() {
     "textures/a.dds",
     "gamedata/textures/addons/other/a.dds",
     "gamedata/scripts/run.bat",
+    "gamedata/textures/old.PNG",
     "gamedata/A.ltx",
     "gamedata/a.ltx",
   ]
@@ -207,6 +208,7 @@ fn layout_rules() {
     "package_db_v1",
     "package_bin",
     "package_executable",
+    "package_png",
     "package_catalog",
     "package_unknown_folder",
     "package_foreign_namespace",
@@ -301,6 +303,9 @@ fn catalog_images_and_limits() {
     b
   };
   write(&dir.join(LEGACY_ICON_NAME), &png(256, 256));
+  write(&dir.join("screenshots/old.PNG"), &png(10, 10));
+  write(&dir.join("docs/nested/old.png"), &png(20, 20));
+  write(&dir.join("screenshots/renamed.webp"), &png(20, 20));
   write(&dir.join("screenshots/a.gif"), b"GIF89a");
   let jpeg = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0x04, 0x38, 0x0F, 0x00, 0x03];
   write(&dir.join("screenshots/b.jpg"), &jpeg);
@@ -319,6 +324,7 @@ fn catalog_images_and_limits() {
   let mut f = Findings::default();
   let card = check_catalog(&dir, &mut f).unwrap();
   let errors = codes(&f.0, Level::Error);
+  assert_eq!(f.0.iter().filter(|issue| issue.code == "catalog_png").count(), 2);
   for code in ["catalog_icon_legacy", "catalog_icon_size", "catalog_screenshot_type", "catalog_screenshot_size", "catalog_no_description", "catalog_bad_link"] {
     assert!(errors.contains(&code.to_string()), "{} in {:?}", code, errors);
   }

@@ -35,8 +35,7 @@
     }
   }
 
-  function num(n: number | null): string {
-    if (!n) return "0";
+  function num(n: number): string {
     return n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(n);
   }
 </script>
@@ -111,8 +110,10 @@
     </div>
     <div class="meta">
       <span class="authors" title={a.authors.join(", ")}>{a.authors.join(", ")}</span>
-      <span class="stat"><Star size={11} />{num(a.stars)}</span>
-      <span class="stat"><Download size={11} />{num(a.downloads)}</span>
+      {#if a.stars !== null && a.downloads !== null}
+        <span class="stat"><Star size={11} />{num(a.stars)}</span>
+        <span class="stat"><Download size={11} />{num(a.downloads)}</span>
+      {/if}
     </div>
   </div>
 </div>

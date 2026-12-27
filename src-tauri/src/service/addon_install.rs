@@ -456,7 +456,8 @@ pub fn local_dev_catalog(url: &str) -> bool {
   local_catalog_url().is_some_and(|local| local == url)
 }
 
-/// `index.json` (+ `stats.json`, optional) of a source. A third-party source loses the ids of the official addons
+/// Load the index without requesting statistics. The overview reads cached counters and the view refreshes them
+/// separately. A third-party source loses the ids of the official addons
 /// (§7.4). `ERR_CATALOG_UNAVAILABLE` — no network and no copy younger than 7 days.
 pub async fn load_catalog(http: &dyn CatalogHttp, url: &str, official: bool, force: bool, first_party: &[String]) -> AResult<LoadedCatalog> {
   let fetch = |force: bool| async move {
@@ -489,21 +490,33 @@ pub async fn load_catalog(http: &dyn CatalogHttp, url: &str, official: bool, for
       log::warn!("addons: catalog '{}' lists official addon ids, not shown: {:?}", index.source.id, dropped);
     }
   }
-  let stats = match http.get_cached(&cat::stats_url(url), force, MAX_STATS_BYTES).await {
-    Ok(f) => cat::parse_stats(&f.bytes),
-    Err(e) => {
-      log::info!("addons: no stats.json for {}: {:#}", url, e);
-      None
-    }
-  };
   Ok(LoadedCatalog {
     index,
     url: url.to_string(),
     official,
-    stats,
+    stats: None,
     stale: fetched.stale,
     fetched_at: fetched.fetched_at,
   })
+}
+
+/// The last usable counters give a stable initial sort, including when a refresh is due.
+pub fn cached_stats(url: &str) -> Option<(CatalogStats, bool)> {
+  let ttl = Duration::from_secs(crate::consts::INDEX_CACHE_TTL_SECS);
+  let (bytes, fresh) = crate::utils::http_cache::read_recent_capped(&cat::stats_url(url), ttl, MAX_STATS_BYTES)?;
+  Some((cat::parse_stats(&bytes)?, fresh))
+}
+
+/// An unavailable or malformed statistics file never invalidates the index.
+pub async fn load_stats(http: &dyn CatalogHttp, url: &str, force: bool) -> Option<CatalogStats> {
+  match http.get_cached(&cat::stats_url(url), force, MAX_STATS_BYTES).await {
+    Ok(f) if f.bytes.len() as u64 <= MAX_STATS_BYTES => cat::parse_stats(&f.bytes),
+    Ok(_) => None,
+    Err(e) => {
+      log::info!("addons: no stats.json for {}: {:#}", url, e);
+      None
+    }
+  }
 }
 
 /// The file of the catalog cache with the newest `generated_at` accepted of every source (by the URL of its index).
@@ -3200,7 +3213,7 @@ pub fn catalog_file(index: &CatalogIndex, addon: &cat::CatalogAddon, path: &str)
 /// An image of the card (icon, screenshot) as the view asks the backend for it (`addons_get_media`, decision 59/4):
 /// its path in `catalog/` of the addon; `None` — no such file, or a path that may not leave `catalog/`.
 pub fn media_path(addon: &cat::CatalogAddon, path: &str) -> Option<String> {
-  (cat::is_catalog_path(path) && cat::is_valid_rev(&addon.rev)).then(|| path.to_string())
+  (super::addon_media::is_image_path(path) && cat::is_valid_rev(&addon.rev)).then(|| path.to_string())
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -3288,7 +3301,7 @@ pub struct InstalledView {
 
 /// The cover of an addon tile (stage 9 A10): the first screenshot of the card, as a path in `catalog/`.
 pub fn cover_of(addon: &cat::CatalogAddon) -> Option<String> {
-  addon.screenshots.first().and_then(|s| media_path(addon, s))
+  addon.screenshots.iter().find_map(|s| media_path(addon, s))
 }
 
 /// An installed addon as the light list shows it (`addons_list_installed`, stage 9 A9): the install alone — no
@@ -3365,6 +3378,8 @@ pub struct AddonsOverview {
   pub catalog_error: Option<AddonError>,
   /// Every loaded source in its order (11 §7.3).
   pub catalogs: Vec<CatalogInfo>,
+  /// Source ids whose optional counters the view should refresh after displaying this snapshot.
+  pub pending_stats: Vec<String>,
   /// The sources of the player with their state (the tab "Sources", K10); filled by the caller.
   pub sources: Vec<super::addon_sources::SourceView>,
   /// The entries of the config's `addon_sources` that do not read (decision 61/2); filled by the caller.
@@ -3557,6 +3572,7 @@ pub fn overview(ctx: &AddonsContext, catalogs: impl Catalogs, histories: &HashMa
     catalog: catalogs.official().or_else(|| catalogs.all().first()).map(catalog_info),
     catalog_error: None,
     catalogs: catalogs.all().iter().map(catalog_info).collect(),
+    pending_stats: Vec::new(),
     sources: Vec::new(),
     broken_sources: Vec::new(),
     list_exists: inst.list_exists,
@@ -3658,7 +3674,7 @@ pub struct AddonDetails {
   pub rev: Option<String>,
   /// The markdown of `description*.md` in the language of the launcher (§3.3); `None` — the addon has none.
   pub description: Option<String>,
-  /// The path in `catalog/` of that description: its relative images (`![..](img/a.png)`) are resolved against its
+  /// The path in `catalog/` of that description: its relative images (`![..](img/a.webp)`) are resolved against its
   /// folder and shown through `addons_get_media`.
   pub description_file: Option<String>,
   pub description_error: Option<AddonError>,

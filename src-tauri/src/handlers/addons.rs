@@ -389,7 +389,17 @@ pub async fn addons_get_state(
   drop(pending);
   let view_lang = lang.clone();
   let (loaded, mut overview) = tokio::task::spawn_blocking(move || {
-    let overview = overview_with_report(&ctx, &loaded.set, &histories, &view_lang);
+    let mut loaded = loaded;
+    let mut pending = Vec::new();
+    for catalog in &mut loaded.set.catalogs {
+      let cached = inst::cached_stats(&catalog.url);
+      if force.unwrap_or(false) || !matches!(cached, Some((_, true))) {
+        pending.push(catalog.source_id().to_string());
+      }
+      catalog.stats = cached.map(|(stats, _)| stats);
+    }
+    let mut overview = overview_with_report(&ctx, &loaded.set, &histories, &view_lang);
+    overview.pending_stats = pending;
     (loaded, overview)
   })
     .await
@@ -939,6 +949,23 @@ static MEDIA_CATALOG: Mutex<Option<Arc<MediaSnapshot>>> = Mutex::const_new(None)
 async fn remember_media(configured: &[AddonSource], version: Option<String>, ctx: AddonsContext, set: inst::CatalogSet) {
   let refs = sources::enabled_refs(&inst::official_index_url(), configured);
   *MEDIA_CATALOG.lock().await = Some(Arc::new(MediaSnapshot { refs, version, ctx, set }));
+}
+
+/// Resolve an id only against an accepted catalog. Never take a URL from the view or hold the media lock over HTTP.
+#[tauri::command]
+#[allow(non_snake_case)]
+pub async fn addons_get_stats(
+  app_config: tauri::State<'_, Arc<Mutex<AppConfig>>>,
+  versionName: Option<String>,
+  source: String,
+  force: bool,
+) -> Result<Option<std::collections::BTreeMap<String, (u64, u64)>>, String> {
+  let refs = sources::enabled_refs(&inst::official_index_url(), &app_config.lock().await.addon_sources);
+  let snapshot = MEDIA_CATALOG.lock().await.clone();
+  let Some(snapshot) = snapshot.filter(|s| s.refs == refs && s.version == versionName) else { return Ok(None) };
+  let Some(catalog) = snapshot.set.get(&source) else { return Ok(None) };
+  let Some(stats) = inst::load_stats(&NetHttp, &catalog.url, force).await else { return Ok(None) };
+  Ok(Some(catalog.index.addons.iter().filter_map(|a| stats.of(&a.id).map(|pair| (a.id.clone(), pair))).collect()))
 }
 
 /// Icons, screenshots and the images of descriptions of the catalog (decision 59/4): each `{id, path}` (the `icon` /

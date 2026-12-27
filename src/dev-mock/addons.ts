@@ -76,7 +76,7 @@ function card(id: string, name: string, summary: string, over: Partial<Available
     versions: [ver("1.0.0")],
     recommended: "1.0.0",
     installedVersion: null,
-    cover: "screenshots/1.png",
+    cover: "screenshots/1.webp",
     ...over,
   };
 }
@@ -108,7 +108,7 @@ function inst(id: string, name: string, over: Partial<InstalledView> = {}): Inst
     reportState: "loaded",
     reportReason: null,
     sourceState: null,
-    cover: "screenshots/1.png",
+    cover: "screenshots/1.webp",
     ...over,
   };
 }
@@ -458,7 +458,7 @@ ${summary}.
 
 > Если аддон конфликтует с другими, откройте вкладку «Конфликты» — лаунчер подскажет, что выбрать.
 
-![Скриншот](../screenshots/1.png)
+![Скриншот](../screenshots/1.webp)
 
 Обсуждение и баги: [страница проекта](https://github.com/Global-War-Addons).`;
 
@@ -492,7 +492,7 @@ function details(id: string, version?: string): AddonDetails {
     repoUrl: `https://github.com/${a.repo}`,
     issuesUrl: `https://github.com/${a.repo}/issues`,
     icon: a.icon,
-    screenshots: ["screenshots/1.png", "screenshots/2.png", "screenshots/3.png", "screenshots/4.png"],
+    screenshots: ["screenshots/1.webp", "screenshots/2.webp", "screenshots/3.webp", "screenshots/4.webp"],
     rev: a.rev,
     description: DESCRIPTION(a.name, a.summary),
     descriptionFile: "docs/description.md",

@@ -116,8 +116,9 @@ donate      = https://boosty.to/me           ; optional
   launcher's fallback locale (`ru`), then any available variant. `description*.md` is picked the same way.
 - **Description** — `description.md` (no language) and/or `description.ru.md`, `description.en.md`; at least one file
   is required, each up to 64 KB, UTF-8.
+- PNG is prohibited in addon cards and packages. Workshop converts old PNG images to WebP on save. Update links in descriptions.
 - **Icon** — `icon.webp`, WebP, 256×256, quality 90, up to 256 KiB. The launcher prepares the icon when you save the card in the Workshop.
-- **Screenshots** — `screenshots/`, up to 10 `.png`, `.jpg`/`.jpeg`, `.webp` files, up to 1920 px on the long side, up
+- **Screenshots** — `screenshots/`, up to 10 `.jpg`/`.jpeg`, `.webp` files, up to 1920 px on the long side, up
   to 1 MB each, no subfolders.
 - **Tags** — only keys from `tags.ltx` in the catalog's `index` repo (`weapons`, `armor`, `traders`, `npc`, `quests`,
   `locations`, `graphics`, `sounds`, `ui`, `gameplay`, ...). An unknown tag is a `catalog_unknown_tag` error.

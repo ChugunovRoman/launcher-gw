@@ -342,9 +342,9 @@ function details(id: string): AddonDetails {
     repoUrl: `https://github.com/${a.repo}`,
     issuesUrl: `https://github.com/${a.repo}/issues`,
     icon: a.icon,
-    screenshots: a.icon ? ["screenshots/1.png", "screenshots/2.png", "screenshots/3.png"] : [],
+    screenshots: a.icon ? ["screenshots/1.webp", "screenshots/2.webp", "screenshots/3.webp"] : [],
     rev: a.rev,
-    description: `# ${a.name}\n\nОписание аддона на языке лаунчера, **markdown**. [Ссылка](https://example.org).\n\n![Скриншот](../screenshots/1.png)`,
+    description: `# ${a.name}\n\nОписание аддона на языке лаунчера, **markdown**. [Ссылка](https://example.org).\n\n![Скриншот](../screenshots/1.webp)`,
     descriptionFile: "docs/description.md",
     descriptionError: null,
     versions: history,
@@ -553,9 +553,9 @@ function conflicts(predict: boolean): ConflictsView {
   };
 }
 
-/** A small SVG with the first letter of the id (the backend gives PNG / JPEG / WebP / GIF; a mock only). */
+/** A small SVG with the first letter of the id (the backend gives JPEG / WebP / GIF; a mock only). */
 function media(id: string, path: string): string | null {
-  if (path.includes("3.png")) return null;
+  if (path.includes("3.webp")) return null;
   const hue = [...id].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 0);
   const shot = path.startsWith("screenshots/");
   const [w, h] = shot ? [320, 180] : [64, 64];

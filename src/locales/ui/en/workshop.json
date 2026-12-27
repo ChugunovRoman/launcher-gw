@@ -475,7 +475,7 @@
         "shotsCount": "{n} of {max}",
         "shotN": "Screenshot {n}",
         "addShot": "Add",
-        "shotsHint": "16:9, JPG/PNG, compressed to 1920 px and 500 KB",
+        "shotsHint": "16:9, WebP, compressed to 1920 px and 500 KB",
         "fields": {
           "name.ru": "Name",
           "name.en": "Name (en)",

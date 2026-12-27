@@ -424,8 +424,8 @@ async fn images_of_the_card_come_through_the_backend() {
   assert!(!cache.exists());
   // Only the images of its card; only images; within the size
   assert_eq!(addon_media::addon_media(&http, &g.ctx, &c, "my_addon", "description.md").await.unwrap_err().code, ERR_NOT_IN_CATALOG);
-  http.set(&url("screenshots/01.png"), Some(b"<svg onload=alert(1)>"));
-  assert_eq!(addon_media::addon_media(&http, &g.ctx, &c, "my_addon", "screenshots/01.png").await.unwrap_err().code, ERR_CATALOG_UNAVAILABLE);
+  http.set(&url("screenshots/01.webp"), Some(b"<svg onload=alert(1)>"));
+  assert_eq!(addon_media::addon_media(&http, &g.ctx, &c, "my_addon", "screenshots/01.webp").await.unwrap_err().code, ERR_CATALOG_UNAVAILABLE);
   let mut big = b"\xff\xd8\xff".to_vec();
   big.resize(addon_media::MAX_SCREENSHOT_BYTES as usize + 1, 0);
   http.set(&url("screenshots/02.jpg"), Some(&big));

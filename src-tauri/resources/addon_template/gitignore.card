@@ -11,3 +11,4 @@
 !/.gitattributes
 *.zip
 __pycache__/
+*.[pP][nN][gG]

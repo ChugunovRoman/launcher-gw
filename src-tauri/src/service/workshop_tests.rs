@@ -65,7 +65,7 @@ fn write_files(dir: &Path, files: &[(String, Vec<u8>)]) {
 
 #[test]
 fn the_template_is_embedded_with_its_launcher_files() {
-  assert_eq!(tpl::template_version(), 1);
+  assert!(tpl::template_version() >= 2);
   assert!(tpl::file("addon.ltx").is_some() && tpl::file("catalog/catalog.ltx").is_some());
   assert!(tpl::file(tpl::GITIGNORE_CARD).is_some());
   let files = tpl::addon_files();
@@ -75,10 +75,10 @@ fn the_template_is_embedded_with_its_launcher_files() {
   for want in ["addon.ltx", "catalog/catalog.ltx", "catalog/description.md", "README.md", ".gitignore", ".gitattributes", ".github/workflows/validate.yml"] {
     assert!(paths.contains(&want), "{} missing in {:?}", want, paths);
   }
-  // Every current service file is also the history of version 1
+  // Every current service file has a snapshot in the history.
   for (path, bytes) in tpl::service_files(true) {
     let known = tpl::known_versions(&path);
-    assert!(known.iter().any(|(v, t)| *v == 1 && *t == tpl::text_lf(&bytes)), "{} is not in history/v1", path);
+    assert!(known.iter().any(|(v, t)| *v == tpl::template_version() && *t == tpl::text_lf(&bytes)), "{} is missing in the current template history", path);
   }
   assert!(tpl::service_files(false).iter().all(|(p, _)| !p.starts_with(".github/workflows/")));
 }
@@ -308,9 +308,9 @@ fn template_diff_states() {
   let t = TempDir::new("diff");
   write_files(&t.0, &new_addon_files(&request("my_addon", "ui"), "0.1.0"));
   let diff = tpl::diff(&t.0, Some(1), true);
-  assert_eq!(diff.to, 1);
+  assert_eq!(diff.to, tpl::template_version());
   assert!(diff.files.iter().all(|f| f.state == tpl::FileState::Same), "{:?}", diff.files.iter().map(|f| (&f.path, f.state)).collect::<Vec<_>>());
-  assert_eq!(tpl::detect_version(&t.0), Some(1));
+  assert_eq!(tpl::detect_version(&t.0), Some(tpl::template_version()));
   std::fs::write(t.0.join(".gitattributes"), "* text=auto\n").unwrap();
   std::fs::remove_file(t.0.join(".github").join("dependabot.yml")).unwrap();
   let diff = tpl::diff(&t.0, Some(1), true);
@@ -330,7 +330,7 @@ fn template_diff_states() {
   // Applying writes only service files
   let written = apply_template(&t.0, &[".gitattributes".into(), ".github/dependabot.yml".into(), ".gitignore".into()], true).unwrap();
   assert_eq!(written, [".gitattributes", ".github/dependabot.yml"]);
-  assert_eq!(tpl::detect_version(&t.0), Some(1));
+  assert_eq!(tpl::detect_version(&t.0), Some(tpl::template_version()));
   assert!(apply_template(&t.0, &["addon.ltx".into()], true).unwrap_err().starts_with(ERR_BAD_FIELD));
   assert!(apply_template(&t.0, &["../x".into()], true).is_err());
 }
@@ -373,12 +373,12 @@ fn git_versions_and_outputs() {
     "# branch.oid abc\n# branch.head main\n# branch.upstream origin/main\n# branch.ab +2 -1\n\
      1 .M N... 100644 100644 100644 aaa bbb addon.ltx\n\
      2 R. N... 100644 100644 100644 aaa bbb R100 catalog/new name.md\tcatalog/old.md\n\
-     ? gamedata/scripts/x.script\n? catalog/screenshots/01.png\n",
+     ? gamedata/scripts/x.script\n? catalog/screenshots/01.webp\n",
   );
   assert_eq!(p.branch.as_deref(), Some("main"));
   assert_eq!(p.upstream.as_deref(), Some("origin/main"));
   assert_eq!((p.ahead, p.behind), (2, 1));
-  assert_eq!(p.changed, ["addon.ltx", "catalog/new name.md", "gamedata/scripts/x.script", "catalog/screenshots/01.png"]);
+  assert_eq!(p.changed, ["addon.ltx", "catalog/new name.md", "gamedata/scripts/x.script", "catalog/screenshots/01.webp"]);
   assert!(git::parse_porcelain("# branch.head (detached)\n").branch.is_none());
 
   let log = git::parse_log("h1\u{1f}Fix card\u{1f}Ivan\u{1f}2026-12-01T10:00:00+03:00\u{1e}\nh2\u{1f}Create x\u{1f}Ivan\u{1f}2026-11-30T10:00:00+03:00\u{1e}\n", &["h1".to_string()]);
@@ -395,7 +395,7 @@ fn git_versions_and_outputs() {
 
 #[test]
 fn only_the_card_goes_into_git() {
-  for card in ["addon.ltx", "catalog/catalog.ltx", "catalog/screenshots/01.png", "README.md", "README.EN.md", "LICENSE", ".github/workflows/a.yml", ".gitignore", ".gitattributes"] {
+  for card in ["addon.ltx", "catalog/catalog.ltx", "catalog/screenshots/01.webp", "README.md", "README.EN.md", "LICENSE", ".github/workflows/a.yml", ".gitignore", ".gitattributes"] {
     assert!(git::is_card_path(card), "{}", card);
   }
   for other in ["gamedata/scripts/a.script", "slots/x/gamedata/a.ltx", "merge/a.ltx", "notes.txt", "docs/README.md", "../addon.ltx", ".git/config", ".vscode/settings.json"] {
@@ -411,6 +411,11 @@ fn only_the_card_goes_into_git() {
   let run = |args: &[&str]| git::run_ok(Some(&t.0), args, None, std::time::Duration::from_secs(30)).unwrap();
   run(&["config", "user.name", "Test"]);
   run(&["config", "user.email", "test@example.org"]);
+  let legacy = "catalog/old.PNG";
+  std::fs::write(t.0.join(legacy), b"unwanted").unwrap();
+  assert!(git::commit_paths(&t.0, &[legacy.into()], "Reject PNG").unwrap_err().starts_with(ERR_IMAGE));
+  assert!(run(&["status", "--porcelain", "--", legacy]).stdout.is_empty());
+  std::fs::remove_file(t.0.join(legacy)).unwrap();
   // Even when asked for the files of the addon, only the card is committed
   let mut paths = git::card_files(&t.0);
   paths.push("gamedata/scripts/my_addon_main.script".into());
@@ -793,13 +798,17 @@ fn the_card_is_written_only_into_catalog() {
   assert_eq!(read_card(&t.0).unwrap().icon, Some(data_url(&png, "image/png")));
   let mislabeled = ImagesArg::Images(CardImages { icon: Some(data_url(&png, "image/webp")), screenshots: None });
   assert!(save_card(&t.0, &card, Some(&mislabeled)).unwrap_err().ends_with("catalog_icon_format"));
+  for shot in [data_url(&png, "image/png"), data_url(&png, "image/webp"), "old.PNG".to_string()] {
+    let bad = ImagesArg::Images(CardImages { icon: None, screenshots: Some(vec![shot]) });
+    assert!(save_card(&t.0, &card, Some(&bad)).unwrap_err().starts_with(ERR_IMAGE));
+  }
   let mut small = webp.clone();
   small[24] = 127;
   let wrong_size = ImagesArg::Images(CardImages { icon: Some(data_url(&small, "image/webp")), screenshots: None });
   assert!(save_card(&t.0, &card, Some(&wrong_size)).unwrap_err().ends_with("catalog_icon_size"));
   let images = ImagesArg::Images(CardImages {
     icon: Some(data_url(&webp, "image/webp")),
-    screenshots: Some(vec![data_url(&png, "image/png")]),
+    screenshots: Some(vec![data_url(&webp, "image/webp")]),
   });
   std::fs::create_dir(&webp_path).unwrap();
   assert!(save_card(&t.0, &card, Some(&images)).is_err());
@@ -817,12 +826,12 @@ fn the_card_is_written_only_into_catalog() {
   assert_eq!(std::fs::read(&webp_path).unwrap(), webp);
   assert!(!legacy_path.exists());
   assert_eq!(saved.screenshots.len(), 1);
-  assert!(t.0.join("catalog").join("screenshots").join("01.png").is_file());
+  assert!(t.0.join("catalog").join("screenshots").join("01.webp").is_file());
   assert!(!t.0.join("catalog").join("description.md").exists());
   // Keep the screenshot by its name, drop the icon
   std::fs::write(&legacy_path, &png).unwrap();
   assert_eq!(read_card(&t.0).unwrap().icon, saved.icon);
-  let images = ImagesArg::Images(CardImages { icon: Some(String::new()), screenshots: Some(vec!["01.png".into()]) });
+  let images = ImagesArg::Images(CardImages { icon: Some(String::new()), screenshots: Some(vec!["01.webp".into()]) });
   let saved = save_card(&t.0, &saved, Some(&images)).unwrap();
   assert!(saved.icon.is_none() && saved.screenshots.len() == 1);
   assert!(!legacy_path.exists() && !webp_path.exists());
@@ -853,7 +862,7 @@ fn a_workshop_tile_reads_the_folder() {
     mode: WorkshopMode::Official,
     repo: None,
     issue: Some(5),
-    template_version: Some(1),
+    template_version: Some(tpl::template_version()),
     own_index_repo: None,
   };
   let view = addon_view(&entry, vec!["GW 1.4".into()], false);
@@ -873,7 +882,7 @@ fn a_workshop_tile_reads_the_folder() {
   let renamed = WorkshopEntry { id: "old_id".into(), ..entry.clone() };
   assert!(addon_view(&renamed, Vec::new(), false).id_mismatch);
   let imported = import_entry(&t.0).unwrap();
-  assert_eq!((imported.id.as_str(), imported.mode, imported.template_version), ("my_addon", WorkshopMode::None, Some(1)));
+  assert_eq!((imported.id.as_str(), imported.mode, imported.template_version), ("my_addon", WorkshopMode::None, Some(tpl::template_version())));
 }
 
 #[test]
@@ -951,7 +960,7 @@ fn a_kept_screenshot_is_a_bare_image_name() {
   let t = TempDir::new("shots");
   write_files(&t.0, &new_addon_files(&request("my_addon", "content"), "0.1.0"));
   let card = read_card(&t.0).unwrap();
-  for bad in ["C:foo.png", "../x.png", "a/b.png", "notes.txt", "01.png:evil"] {
+  for bad in ["C:foo.webp", "../x.webp", "a/b.webp", "notes.txt", "01.webp:evil"] {
     let images = ImagesArg::Images(CardImages { icon: None, screenshots: Some(vec![bad.into()]) });
     assert!(save_card(&t.0, &card, Some(&images)).unwrap_err().starts_with(ERR_IMAGE), "{}", bad);
   }

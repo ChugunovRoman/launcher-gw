@@ -44,7 +44,8 @@ function Test-SameBytes([string]$a, [string]$b) {
 
 # 1. Replace the copy of the template (everything but the launcher's own files)
 Get-ChildItem -Force -Path $dest | Where-Object { $own -notcontains $_.Name } | Remove-Item -Recurse -Force
-Get-ChildItem -Force -Path $Source | Where-Object { $_.Name -ne '.git' } | ForEach-Object {
+# The standalone shell release helper is not part of Workshop addons.
+Get-ChildItem -Force -Path $Source | Where-Object { $_.Name -notin @('.git', 'bump.sh') } | ForEach-Object {
   Copy-Item -Recurse -Force -Path $_.FullName -Destination $dest
 }
 
@@ -88,5 +89,5 @@ if (Test-Path $reserved) {
   Copy-Item -Force -Path $reserved -Destination (Join-Path $PSScriptRoot '..\src-tauri\resources\reserved_ids.ltx')
   Write-Host 'reserved_ids.ltx synced.'
 } else {
-  Write-Host "No $reserved: src-tauri/resources/reserved_ids.ltx is left as it is." -ForegroundColor Yellow
+  Write-Host "No ${reserved}: src-tauri/resources/reserved_ids.ltx is left as it is." -ForegroundColor Yellow
 }

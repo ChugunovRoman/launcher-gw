@@ -723,6 +723,9 @@ pub fn check_layout(files: &BTreeMap<String, u64>, manifest: Option<&ManifestSum
     let (top, rest) = name.split_once('/').unwrap_or((name.as_str(), ""));
     let low = top.to_lowercase();
     let lname = name.to_lowercase();
+    if lname.ends_with(".png") {
+      f.error("package_png", "PNG files are not allowed in addon packages", name.as_str());
+    }
     if EXEC_EXT.iter().any(|e| lname.ends_with(e)) {
       f.error("package_executable", "executables, libraries and OS scripts are not allowed (11 section 3.4)", name.as_str());
     }
@@ -1079,6 +1082,19 @@ pub fn check_catalog(catalog_dir: &Path, f: &mut Findings) -> Option<CardSummary
   if card.descriptions.is_empty() {
     f.error("catalog_no_description", "at least one catalog/description.md or description.<lang>.md is required", "catalog/");
   }
+  // Cover embedded images in subdirectories of catalog/ as well as screenshots.
+  let entries = walkdir::WalkDir::new(catalog_dir).follow_links(false).sort_by_file_name().into_iter()
+    .filter_entry(|e| !e.file_type().is_dir() || !is_linked_dir(e.path()));
+  for entry in entries.flatten() {
+    if !entry.file_type().is_file() || !entry.file_name().to_string_lossy().to_ascii_lowercase().ends_with(".png") {
+      continue;
+    }
+    if let Ok(rel) = entry.path().strip_prefix(catalog_dir) {
+      if rel != Path::new(LEGACY_ICON_NAME) {
+        f.error("catalog_png", "convert the image to WebP and update its references", format!("catalog/{}", rel.to_string_lossy().replace('\\', "/")));
+      }
+    }
+  }
   if names.iter().any(|name| name == LEGACY_ICON_NAME) {
     f.error("catalog_icon_legacy", format!("convert the icon to WebP and replace it with catalog/{}", ICON_NAME),
             format!("catalog/{}", LEGACY_ICON_NAME));
@@ -1106,11 +1122,11 @@ pub fn check_catalog(catalog_dir: &Path, f: &mut Findings) -> Option<CardSummary
       }
       let ext = name.rfind('.').map(|i| name[i..].to_lowercase()).unwrap_or_default();
       let want = match ext.as_str() {
-        ".png" => "png",
+        ".png" => continue, // already reported above
         ".jpg" | ".jpeg" => "jpeg",
         ".webp" => "webp",
         _ => {
-          f.error("catalog_screenshot_type", "only .png, .jpg, .jpeg, .webp", path);
+          f.error("catalog_screenshot_type", "only .jpg, .jpeg, .webp", path);
           continue;
         }
       };

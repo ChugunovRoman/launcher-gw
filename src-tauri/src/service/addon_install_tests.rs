@@ -213,7 +213,9 @@ fn installed_version(g: &Game, id: &str) -> Option<String> {
 async fn install_with_dependency_makes_the_first_list() {
   let g = game("first");
   let http = FakeHttp::default();
-  let c = load(&http).await;
+  let mut c = load(&http).await;
+  assert_eq!(http.count("stats.json"), 0);
+  c.stats = load_stats(&http, &c.url, false).await;
   assert!(c.stats.as_ref().is_some_and(|s| s.of("my_addon") == Some((9, 5))));
 
   let plan = plan_install(&http, &g.ctx, &c, &scan(&g.ctx), &PlanRequest { id: "my_addon".into(), version: None, pin: false, ..Default::default() }).await.unwrap();
@@ -944,6 +946,24 @@ async fn plugin_consent_of_a_local_addon() {
 }
 
 #[tokio::test]
+async fn catalog_can_be_displayed_without_a_statistics_request() {
+  let http = FakeHttp::default();
+  let g = game("without_stats");
+  let c = load(&http).await;
+  let view = overview(&g.ctx, &c, &HashMap::new(), "en");
+  assert!(!view.available.is_empty());
+  assert!(view.available.iter().all(|a| a.stars.is_none() && a.downloads.is_none()));
+  assert_eq!(http.count("stats.json"), 0);
+  let url = cat::stats_url(&c.url);
+  for body in [None, Some(b"not json".as_slice()), Some(br#"{"schema":999}"#.as_slice())] {
+    http.set(&url, body);
+    assert!(load_stats(&http, &c.url, false).await.is_none());
+  }
+  assert_eq!(http.count("stats.json"), 3);
+  assert_eq!(http.count("index.json"), 1);
+}
+
+#[tokio::test]
 async fn catalog_offline_and_stale() {
   let http = FakeHttp { offline: true, ..Default::default() };
   let e = load_catalog(&http, cat::OFFICIAL_INDEX_URL, true, false, &[]).await.unwrap_err();
@@ -1301,7 +1321,7 @@ async fn the_card_has_the_description_of_the_language_and_every_version() {
   );
   assert_eq!(card.recommended.as_deref(), Some("1.1.0"));
   // The images are paths of catalog/: the view gets them through the backend (addons_get_media)
-  assert_eq!(card.screenshots, ["screenshots/01.png", "screenshots/02.jpg"]);
+  assert_eq!(card.screenshots, ["screenshots/01.webp", "screenshots/02.jpg"]);
   assert_eq!(card.icon.as_deref(), Some("icon.webp"));
   assert_eq!(card.repo_url, "https://github.com/Global-War-Addons/my_addon");
   assert_eq!(card.issues_url, "https://github.com/Global-War-Addons/my_addon/issues");
@@ -1321,9 +1341,9 @@ async fn the_card_has_the_description_of_the_language_and_every_version() {
   assert_eq!(addon_details(&http, &g.ctx, &c, "nope", "ru").await.unwrap_err().code, ERR_NOT_IN_CATALOG);
 
   // A path out of catalog/ is never fetched
-  assert!(cat::is_catalog_path("screenshots/01.png") && !cat::is_catalog_path("../x.png") && !cat::is_catalog_path("a//b"));
-  assert!(!cat::is_catalog_path("/abs.png") && !cat::is_catalog_path("a\\b.png") && !cat::is_catalog_path("x?y=1"));
-  assert!(!cat::is_catalog_path("a/.../b.png") && !cat::is_catalog_path("a/b.") && !cat::is_catalog_path("./a.png"));
+  assert!(cat::is_catalog_path("screenshots/01.webp") && !cat::is_catalog_path("../x.webp") && !cat::is_catalog_path("a//b"));
+  assert!(!cat::is_catalog_path("/abs.webp") && !cat::is_catalog_path("a\\b.webp") && !cat::is_catalog_path("x?y=1"));
+  assert!(!cat::is_catalog_path("a/.../b.webp") && !cat::is_catalog_path("a/b.") && !cat::is_catalog_path("./a.webp"));
 }
 
 #[test]
@@ -1356,7 +1376,11 @@ async fn the_tiles_have_the_first_screenshot_as_the_cover() {
   let http = FakeHttp::default();
   let c = load(&http).await;
   let addon = c.index.find("my_addon").unwrap();
-  assert_eq!(cover_of(addon).as_deref(), Some("screenshots/01.png"));
+  assert_eq!(cover_of(addon).as_deref(), Some("screenshots/01.webp"));
+  let mut old = addon.clone();
+  old.screenshots.insert(0, "screenshots/old.PNG".into());
+  assert_eq!(media_path(&old, &old.screenshots[0]), None);
+  assert_eq!(cover_of(&old).as_deref(), Some("screenshots/01.webp"));
 }
 
 #[test]

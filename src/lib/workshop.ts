@@ -456,33 +456,38 @@ export async function openInEditor(addonPath: string, rel = ""): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Card images: the icon is 256×256 WebP cropped to the center, screenshots are JPEG up to 1920×1080 / 500 KB.
+// Card images: the icon is 256×256 WebP cropped to the center, screenshots are WebP up to 1920×1080 / 500 KB.
 
-const LEGACY_ICON_PREFIX = "data:image/png;base64,";
+const LEGACY_PNG_PREFIX = "data:image/png;base64,";
 
-export function isLegacyIcon(icon: string | null | undefined): boolean {
-  return icon?.startsWith(LEGACY_ICON_PREFIX) ?? false;
+export function isLegacyPng(icon: string | null | undefined): boolean {
+  return icon?.startsWith(LEGACY_PNG_PREFIX) ?? false;
 }
 
-function canvasDataUrl(canvas: HTMLCanvasElement, mime: string, quality?: number): string {
-  return canvas.toDataURL(mime, quality);
-}
-
-export async function prepareIcon(image: Blob | string): Promise<string> {
-  let bmp: ImageBitmap;
+async function decodeCardImage(image: Blob | string, errorCode: string): Promise<ImageBitmap> {
   try {
     let file: Blob;
     if (typeof image === "string") {
-      if (!isLegacyIcon(image)) throw new Error();
-      const bytes = Uint8Array.from(atob(image.slice(LEGACY_ICON_PREFIX.length)), (char) => char.charCodeAt(0));
+      if (!isLegacyPng(image)) throw new Error();
+      const bytes = Uint8Array.from(atob(image.slice(LEGACY_PNG_PREFIX.length)), (char) => char.charCodeAt(0));
       file = new Blob([bytes], { type: "image/png" });
     } else {
       file = image;
     }
-    bmp = await createImageBitmap(file);
+    return await createImageBitmap(file);
   } catch {
-    throw new Error("WORKSHOP_ERR_ICON_DECODE");
+    throw new Error(errorCode);
   }
+}
+
+function webpDataUrl(canvas: HTMLCanvasElement, quality: number): string {
+  const url = canvas.toDataURL("image/webp", quality);
+  if (!url.startsWith("data:image/webp;base64,")) throw new Error("WORKSHOP_ERR_IMAGE");
+  return url;
+}
+
+export async function prepareIcon(image: Blob | string): Promise<string> {
+  const bmp = await decodeCardImage(image, "WORKSHOP_ERR_ICON_DECODE");
   const canvas = document.createElement("canvas");
   canvas.width = 256;
   canvas.height = 256;
@@ -492,11 +497,7 @@ export async function prepareIcon(image: Blob | string): Promise<string> {
     const side = Math.min(bmp.width, bmp.height);
     ctx.imageSmoothingQuality = "high";
     ctx.drawImage(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side, 0, 0, 256, 256);
-    const url = canvasDataUrl(canvas, "image/webp", 0.90);
-    if (!url.startsWith("data:image/webp;base64,")) {
-      throw new Error();
-    }
-    return url;
+    return webpDataUrl(canvas, 0.90);
   } catch {
     throw new Error("WORKSHOP_ERR_ICON_WEBP_UNAVAILABLE");
   } finally {
@@ -506,24 +507,25 @@ export async function prepareIcon(image: Blob | string): Promise<string> {
 
 const SHOT_MAX_BYTES = 500 * 1024;
 
-export async function prepareScreenshot(file: Blob): Promise<string> {
-  const bmp = await createImageBitmap(file);
-  const scale = Math.min(1, 1920 / bmp.width, 1080 / bmp.height);
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.max(1, Math.round(bmp.width * scale));
-  canvas.height = Math.max(1, Math.round(bmp.height * scale));
-  const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error("canvas 2d context is not available");
-  ctx.imageSmoothingQuality = "high";
-  ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
-  bmp.close();
-  let url = "";
-  for (const q of [0.88, 0.8, 0.72, 0.62, 0.5]) {
-    url = canvasDataUrl(canvas, "image/jpeg", q);
-    // base64: 4 chars per 3 bytes
-    if ((url.length - url.indexOf(",") - 1) * 0.75 <= SHOT_MAX_BYTES) break;
+export async function prepareScreenshot(image: Blob | string): Promise<string> {
+  const bmp = await decodeCardImage(image, "WORKSHOP_ERR_IMAGE");
+  try {
+    const scale = Math.min(1, 1920 / bmp.width, 1080 / bmp.height);
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(bmp.width * scale));
+    canvas.height = Math.max(1, Math.round(bmp.height * scale));
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("WORKSHOP_ERR_IMAGE");
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+    for (const q of [0.90, 0.8, 0.72, 0.62, 0.5]) {
+      const url = webpDataUrl(canvas, q);
+      if (dataUrlBytes(url) <= SHOT_MAX_BYTES) return url;
+    }
+    throw new Error("WORKSHOP_ERR_IMAGE");
+  } finally {
+    bmp.close();
   }
-  return url;
 }
 
 /** Bytes of a data: URL (for the size line under the icon). */
