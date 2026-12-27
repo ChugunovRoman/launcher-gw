@@ -381,12 +381,12 @@ pub fn scan_save_breaking(patch_dir: &Path, deleted_files: &[String]) -> Vec<Str
 /// directory, and case-sensitive masks let logs and user dirs into the patch
 /// (item 71). Returns `None` when there is nothing to exclude.
 fn build_exclude_set(exclude_patterns: &[String]) -> Result<Option<GlobSet>> {
-  if exclude_patterns.is_empty() {
-    return Ok(None);
-  }
+  // The masks of every packing of the launcher (`.git`, caches, dev artifacts — `utils::exclude`) stay, whatever the
+  // view sent: a patch of the repo checkout never carries the repo or a cache either.
+  let patterns = crate::utils::exclude::with_defaults(exclude_patterns);
 
   let mut builder = GlobSetBuilder::new();
-  for pat in exclude_patterns {
+  for pat in &patterns {
     builder.add(
       GlobBuilder::new(pat)
         .case_insensitive(true)
@@ -911,9 +911,15 @@ mod tests {
     assert!(!set.is_match(Path::new("gamedata/configs/x.ltx")));
   }
 
+  /// The masks of every packing of the launcher stay even when the view sends nothing: a patch never carries a repo
+  /// checkout or a cache.
   #[test]
-  fn empty_exclude_list_yields_no_set() {
-    assert!(build_exclude_set(&[]).expect("ok").is_none());
+  fn an_empty_list_still_gets_the_default_masks() {
+    let set = build_exclude_set(&[]).expect("glob set builds").expect("the defaults always yield a set");
+
+    assert!(set.is_match(Path::new("gamedata/levels/aver/.git/config")));
+    assert!(set.is_match(Path::new("appdata/logs/x.log")));
+    assert!(!set.is_match(Path::new("gamedata/levels/aver/level.ltx")));
   }
 
   /// Every save-breaking marker must match its intended spelling and ignore

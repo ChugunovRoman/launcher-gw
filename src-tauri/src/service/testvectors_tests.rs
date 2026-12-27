@@ -228,6 +228,7 @@ fn package_excluded_lists() {
   let list = |key: &str| -> Vec<String> { cases(&v["excluded"], key).iter().map(|x| x.as_str().unwrap().to_string()).collect() };
   assert_eq!(addon_author::EXCLUDED_DIRS.to_vec(), list("dirs"));
   assert_eq!(addon_author::EXCLUDED_FILES.to_vec(), list("files"));
+  assert_eq!(crate::utils::exclude::DEFAULT_EXCLUDE_PATTERNS.to_vec(), list("masks"));
 }
 
 #[test]
@@ -259,7 +260,7 @@ fn package_root_exclusions() {
     std::fs::write(dir.0.join("addon.ltx"), "[addon]\n").unwrap();
     let full = path.split('/').fold(dir.0.clone(), |p, part| p.join(part));
     std::fs::create_dir_all(if is_dir { full.as_path() } else { full.parent().unwrap() }).unwrap();
-    let inner = if is_dir { format!("{}/x.txt", path) } else { path.to_string() };
+    let inner = if is_dir { format!("{}/x.bin", path) } else { path.to_string() };
     std::fs::write(inner.split('/').fold(dir.0.clone(), |p, part| p.join(part)), "x").unwrap();
     let mut f = Findings::default();
     let listing = addon_author::folder_files(&dir.0, &mut f);

@@ -625,8 +625,10 @@ pub fn check_name(name: &str, f: &mut Findings) -> bool {
   true
 }
 
-/// The files of the package in a working folder: posix path -> size. The repo things (`EXCLUDED_DIRS`,
-/// `EXCLUDED_FILES` at the root) are left out and listed in `excluded`; symbolic links and bad names are errors.
+/// The files of the package in a working folder: posix path -> size. The repo things (`EXCLUDED_DIRS`, `EXCLUDED_FILES`
+/// at the root) and the masks of every packing of the launcher (`utils::exclude`, at any depth — the `.git` of a submodule
+/// of a level pack, `Thumbs.db`, dev artifacts) are left out and listed in `excluded`; symbolic links and bad names are
+/// errors.
 #[derive(Debug, Default, Clone)]
 pub struct FolderFiles {
   pub files: BTreeMap<String, u64>,
@@ -635,6 +637,8 @@ pub struct FolderFiles {
 
 pub fn folder_files(root: &Path, f: &mut Findings) -> FolderFiles {
   let mut out = FolderFiles::default();
+  // `.git` of a submodule deep inside the folder, caches, dev artifacts: never a part of the package either
+  let masks = crate::utils::exclude::default_set();
   let mut walker = walkdir::WalkDir::new(root).follow_links(false).sort_by_file_name().into_iter();
   while let Some(entry) = walker.next() {
     let entry = match entry {
@@ -650,16 +654,14 @@ pub fn folder_files(root: &Path, f: &mut Findings) -> FolderFiles {
     let rel = entry.path().strip_prefix(root).unwrap_or(entry.path());
     let rel = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/");
     let file_type = entry.file_type();
-    if entry.depth() == 1 {
-      let low = rel.to_lowercase();
-      let excluded = if file_type.is_dir() { EXCLUDED_DIRS.contains(&low.as_str()) } else { EXCLUDED_FILES.contains(&low.as_str()) };
-      if excluded {
-        out.excluded.push(if file_type.is_dir() { format!("{}/", rel) } else { rel });
-        if file_type.is_dir() {
-          walker.skip_current_dir();
-        }
-        continue;
+    let repo_thing = entry.depth() == 1
+      && if file_type.is_dir() { EXCLUDED_DIRS.contains(&rel.to_lowercase().as_str()) } else { EXCLUDED_FILES.contains(&rel.to_lowercase().as_str()) };
+    if repo_thing || masks.is_match(&rel) {
+      out.excluded.push(if file_type.is_dir() { format!("{}/", rel) } else { rel });
+      if file_type.is_dir() {
+        walker.skip_current_dir();
       }
+      continue;
     }
     if file_type.is_symlink() || (file_type.is_dir() && is_linked_dir(entry.path())) {
       f.error("package_symlink", "a symbolic link", rel);

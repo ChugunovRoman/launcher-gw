@@ -2,6 +2,7 @@ pub mod CountingWriter;
 pub mod encoding;
 pub mod engine;
 pub mod engine_detect;
+pub mod exclude;
 pub mod errors;
 pub mod git;
 pub mod hash;

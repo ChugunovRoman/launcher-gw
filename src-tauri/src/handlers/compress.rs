@@ -143,6 +143,9 @@ pub async fn create_split_archives(
   // Default false: the developer's own installs never ship (decision 59/3).
   includeCatalogAddons: Option<bool>,
 ) -> Result<PackResult, String> {
+  // The masks of every packing of the launcher stay, whatever the view sent with the pack
+  let excludePatterns = crate::utils::exclude::with_defaults(&excludePatterns);
+
   let manual_pin = engine_detect::normalize_manual_pin(engineVersion.as_deref()).map_err(str::to_string)?;
 
   // Engine pin (fixes plan §1.2): a source with an engine is checked against
@@ -268,6 +271,8 @@ pub async fn pack_split_archives_reported(
   extra_raw_files: Vec<(PathBuf, String)>,
   include_catalog_addons: bool,
 ) -> Result<(ReleaseManifest, Vec<String>, Vec<PackAddonWarning>), String> {
+  // The masks of every packing of the launcher stay, whatever the view sent with the pack
+  let excludePatterns = crate::utils::exclude::with_defaults(&excludePatterns);
   // Zip+zstd packing of tens of GB is pure sync CPU/IO — run it on the
   // blocking pool so it does not stall the async runtime (and every IPC
   // command with it) for minutes.
