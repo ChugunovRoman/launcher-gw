@@ -147,7 +147,7 @@ pub async fn create_split_archives(
 ) -> Result<PackResult, String> {
   // The masks of every packing of the launcher stay, whatever the view sent with the pack
   let excludePatterns = crate::utils::exclude::with_defaults(&excludePatterns);
-  
+
   let manual_pin = engine_detect::normalize_manual_pin(engineVersion.as_deref()).map_err(str::to_string)?;
 
   // Engine pin (fixes plan §1.2): a source with an engine is checked against
