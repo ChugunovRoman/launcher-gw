@@ -1,0 +1,781 @@
+
+========== Launcher started: 2026-12-24 23:44:03 ==========
+[2026-12-24 23:44:04] INFO - gw_launcher_lib::setup - Start app setup
+[2026-12-24 23:44:04] WARN - gw_launcher_lib::configs::AppConfig - get_available_resolutions failed, keeping saved list: Не удалось создать EventLoop: EventLoop can't be recreated
+[2026-12-24 23:44:04] INFO - gw_launcher_lib::utils::http_cache - HTTP cache initialised at "C:\\Users\\ruut\\AppData\\Roaming\\com.ruut.stalker\\http_cache"
+[2026-12-24 23:44:04] INFO - gw_launcher_lib::setup - Init AppConfig Completed
+[2026-12-24 23:44:04] INFO - gw_launcher_lib::setup - Init user.ltx Completed
+[2026-12-24 23:44:04] INFO - gw_launcher_lib::providers::Github::Github - Start init Github client with User-Agent: Mozilla/6.0 (Elementary OS; Raspberry Pi 4) AppleWebKit/602.1.50 (KHTML, like Gecko) SlimBrowser/94.0.412 Safari/602.1.50
+[2026-12-24 23:44:04] INFO - gw_launcher_lib::service::main - Register provider: github
+[2026-12-24 23:44:04] INFO - gw_launcher_lib::providers::Gitlab::Gitlab - Start init Gitlab client with User-Agent: Opera/9.52 (Deepin; LG G8 ThinQ) AppleWebKit/608.2.11 (KHTML, like Gecko) Falkon/69.0.139 Safari/608.2.11
+[2026-12-24 23:44:04] INFO - gw_launcher_lib::service::main - Register provider: gitlab
+[2026-12-24 23:44:04] INFO - gw_launcher_lib::providers::ApiClient::ApiClient - set_current_provider, id: gitlab
+[2026-12-24 23:44:04] INFO - gw_launcher_lib::setup - Init Service Completed
+[2026-12-24 23:44:04] INFO - gw_launcher_lib::setup - init App State Completed
+[2026-12-24 23:44:04] INFO - gw_launcher_lib::setup - init App Completed
+[2026-12-24 23:44:04] DEBUG - gw_launcher_lib::service::keybind_manager - Load keybind profile, name: default.ltx path: "C:\\Users\\ruut\\AppData\\Roaming\\com.ruut.stalker\\profiles\\default.ltx" file_name: "default.ltx" entry: DirEntry("C:\\Users\\ruut\\AppData\\Roaming\\com.ruut.stalker\\profiles\\default.ltx")
+[2026-12-24 23:44:04] INFO - gw_launcher_lib::providers::Github::Github - Start PING provider: github, url: https://github.com/ChugunovRoman/launcher-gw/raw/master/src%2Fstatic%2Fbg.jpg
+[2026-12-24 23:44:04] DEBUG - gw_launcher_lib::service::keybind_manager - Load keybind profile, name: Мой профиль основной.ltx path: "C:\\Users\\ruut\\AppData\\Roaming\\com.ruut.stalker\\profiles\\Мой профиль основной.ltx" file_name: "Мой профиль основной.ltx" entry: DirEntry("C:\\Users\\ruut\\AppData\\Roaming\\com.ruut.stalker\\profiles\\Мой профиль основной.ltx")
+[2026-12-24 23:44:04] DEBUG - reqwest::connect - starting new connection: https://github.com/
+[2026-12-24 23:44:04] INFO - gw_launcher_lib::providers::Gitlab::Gitlab - Start PING provider: gitlab, url: https://gitlab.com/api/v4/projects/75545910
+[2026-12-24 23:44:04] DEBUG - reqwest::connect - starting new connection: https://gitlab.com/
+[2026-12-24 23:44:04] INFO - gw_launcher_lib::handlers::process - launch target (Edition("release")): exe "D:\\Games\\GlobalWar\\versions\\Global-War-Dev\\bin\\xrEngine.exe", cwd "D:\\Games\\GlobalWar\\versions\\Global-War-Dev"
+[2026-12-24 23:44:04] DEBUG - reqwest::connect - starting new connection: https://gitlab.com/
+[2026-12-24 23:44:04] INFO - gw_launcher_lib::service::get_release - get_local_version_from_config, name "0.3 Alpha" path: "D:\\Games\\GlobalWar\\versions\\0.3-Alpha"
+[2026-12-24 23:44:04] INFO - gw_launcher_lib::service::get_release - get_local_version_from_config, name "0.4 Alpha" path: "D:\\Games\\GlobalWar\\versions\\0.4-Alpha"
+[2026-12-24 23:44:04] INFO - gw_launcher_lib::service::get_release - get_local_version_from_config, name "Global War Dev" path: "D:\\Games\\GlobalWar\\versions\\Global-War-Dev"
+[2026-12-24 23:44:04] DEBUG - gw_launcher_lib::handlers::release - get_installed_versions, filter version: 0.4 Alpha installed_path: D:\Games\GlobalWar\versions\0.4-Alpha game_exe: xrEngine.exe
+[2026-12-24 23:44:04] DEBUG - gw_launcher_lib::handlers::release - get_installed_versions, filter version: SecretTrails 2025 OGSR installed_path: F:\Games\STALKER\SecretTrails game_exe: xrEngine.exe
+[2026-12-24 23:44:04] DEBUG - gw_launcher_lib::handlers::release - get_installed_versions, filter version: 0.3 Alpha installed_path: D:\Games\GlobalWar\versions\0.3-Alpha game_exe: xrEngine.exe
+[2026-12-24 23:44:04] DEBUG - gw_launcher_lib::handlers::release - get_installed_versions, filter version: Global War Dev installed_path: D:\Games\GlobalWar\versions\Global-War-Dev game_exe: xrEngine.exe
+[2026-12-24 23:44:04] INFO - gw_launcher_lib::handlers::process - launch target (Edition("release")): exe "D:\\Games\\GlobalWar\\versions\\Global-War-Dev\\bin\\xrEngine.exe", cwd "D:\\Games\\GlobalWar\\versions\\Global-War-Dev"
+[2026-12-24 23:44:04] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-24 23:44:04] INFO - gw_launcher_lib::providers::Gitlab::Gitlab - PING provider gitlab result, status: 200 OK, ms: 422
+[2026-12-24 23:44:04] INFO - gw_launcher_lib::providers::ApiClient::ApiClient - Provider 'gitlab' is UP ms: Some(422)
+[2026-12-24 23:44:04] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-24 23:44:04] DEBUG - reqwest::connect - starting new connection: https://raw.githubusercontent.com/
+[2026-12-24 23:44:04] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-24 23:44:04] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: 200 updated cache for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-24 23:44:04] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Updated)
+[2026-12-24 23:44:04] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit (locked) for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-24 23:44:04] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-24 23:44:04] DEBUG - reqwest::connect - starting new connection: https://raw.githubusercontent.com/
+[2026-12-24 23:44:04] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-24 23:44:04] INFO - gw_launcher_lib::providers::Github::Github - PING provider github result, status: 200 OK, ms: 805
+[2026-12-24 23:44:04] INFO - gw_launcher_lib::providers::ApiClient::ApiClient - Provider 'github' is UP ms: Some(805)
+[2026-12-24 23:44:04] INFO - gw_launcher_lib::service::main - refresh_provider_stats: [("gitlab", ProviderStatus { available: true, latency_ms: Some(422) }), ("github", ProviderStatus { available: true, latency_ms: Some(805) })]
+[2026-12-24 23:44:04] INFO - gw_launcher_lib::providers::ApiClient::ApiClient - set_current_provider, id: gitlab
+[2026-12-24 23:44:04] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-24 23:44:04] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-24 23:44:04] INFO - gw_launcher_lib::service::get_release - get_releases: loaded from static index (5 releases)
+[2026-12-24 23:44:04] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-24 23:44:04] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-24 23:44:04] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/75545910/repository/files/data%2Fbg%2Fbg.jpg/raw?ref=master
+[2026-12-24 23:44:04] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-24 23:44:04] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-24 23:44:04] INFO - gw_launcher_lib::handlers::patch_install - get_version_patches 'Global War Dev': loaded 5 patches from index
+[2026-12-24 23:44:04] INFO - gw_launcher_lib::handlers::patch_install - get_version_patches 'Global War Dev': 5 patches, 0 missing
+[2026-12-24 23:44:04] DEBUG - gw_launcher_lib::service::updater - ServiceUpdater.check, start
+[2026-12-24 23:44:04] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-24 23:44:04] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-24 23:44:04] DEBUG - gw_launcher_lib::service::updater - ServiceUpdater.check, launcher version from index: 0.3.7
+[2026-12-24 23:44:04] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-24 23:44:04] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-24 23:44:04] INFO - gw_launcher_lib::setup - User data fetched
+[2026-12-24 23:44:04] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-24 23:44:04] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-24 23:44:04] INFO - gw_launcher_lib::handlers::patch_install - Auto-check '0.4 Alpha': 0 patches from index (0 installed)
+[2026-12-24 23:44:04] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-24 23:44:04] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-24 23:44:04] DEBUG - reqwest::connect - starting new connection: https://gitlab.com/
+[2026-12-24 23:44:04] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-24 23:44:04] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-24 23:44:04] INFO - gw_launcher_lib::handlers::patch_install - Auto-check '0.3 Alpha': 0 patches from index (0 installed)
+[2026-12-24 23:44:04] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-24 23:44:04] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-24 23:44:04] INFO - gw_launcher_lib::handlers::patch_install - Auto-check 'Global War Dev': 5 patches from index (5 installed)
+[2026-12-24 23:44:04] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-24 23:44:04] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-24 23:44:04] INFO - gw_launcher_lib::handlers::patch_install - get_version_patches '0.4 Alpha': loaded 0 patches from index
+[2026-12-24 23:44:04] INFO - gw_launcher_lib::handlers::patch_install - get_version_patches '0.4 Alpha': 0 patches, 0 missing
+[2026-12-24 23:44:04] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-24 23:44:04] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-24 23:44:04] INFO - gw_launcher_lib::handlers::patch_install - get_version_patches '0.3 Alpha': loaded 0 patches from index
+[2026-12-24 23:44:04] INFO - gw_launcher_lib::handlers::patch_install - get_version_patches '0.3 Alpha': 0 patches, 0 missing
+[2026-12-24 23:44:05] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-24 23:44:05] WARN - gw_launcher_lib::handlers::patch_install - Auto-check: cannot resolve updates repo for 'SecretTrails 2025 OGSR': Release 'SecretTrails 2025 OGSR' not found
+[2026-12-24 23:44:05] INFO - gw_launcher_lib::setup - Auto-check: '0.4 Alpha' is up to date
+[2026-12-24 23:44:05] WARN - gw_launcher_lib::setup - Auto-check: could not check patches for 'SecretTrails 2025 OGSR'
+[2026-12-24 23:44:05] INFO - gw_launcher_lib::setup - Auto-check: '0.3 Alpha' is up to date
+[2026-12-24 23:44:05] INFO - gw_launcher_lib::setup - Auto-check: 'Global War Dev' is up to date
+[2026-12-24 23:44:06] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-24 23:44:06] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: 304 revalidated for https://raw.githubusercontent.com/Global-War-Addons/index/HEAD/index.json
+[2026-12-24 23:44:06] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit (locked) for https://raw.githubusercontent.com/Global-War-Addons/index/HEAD/index.json
+[2026-12-24 23:44:06] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-24 23:44:06] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: 200 updated cache for https://gitlab.com/api/v4/projects/85506224/repository/files/media.json/raw?ref=master
+[2026-12-24 23:44:07] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-24 23:44:07] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: 200 updated cache for https://gitlab.com/api/v4/projects/85506224/repository/files/news.json/raw?ref=master
+[2026-12-24 23:44:07] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-24 23:44:07] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: 304 revalidated for https://raw.githubusercontent.com/Global-War-Addons/index/HEAD/stats.json
+[2026-12-24 23:44:07] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit (locked) for https://raw.githubusercontent.com/Global-War-Addons/index/HEAD/stats.json
+[2026-12-24 23:44:07] DEBUG - reqwest::connect - starting new connection: https://api.github.com/
+[2026-12-24 23:44:07] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-24 23:44:07] INFO - gw_launcher_lib::handlers::process - launch target (Edition("release")): exe "D:\\Games\\GlobalWar\\versions\\Global-War-Dev\\bin\\xrEngine.exe", cwd "D:\\Games\\GlobalWar\\versions\\Global-War-Dev"
+[2026-12-24 23:44:08] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-24 23:54:10] INFO - gw_launcher_lib::handlers::addon_author - addon author: packed levels_0_3_alpha 0.1.0 into 9 asset(s) at C:\Users\ruut\AppData\Roaming\com.ruut.stalker\addon-author\levels_0_3_alpha-0.1.0
+[2026-12-24 23:56:41] WARN - tao::platform_impl::platform::event_loop::runner - NewEvents emitted without explicit RedrawEventsCleared
+[2026-12-24 23:56:41] WARN - tao::platform_impl::platform::event_loop::runner - RedrawEventsCleared emitted without explicit MainEventsCleared
+[2026-12-25 00:01:02] INFO - gw_launcher_lib::handlers::window - app_exit: starting graceful shutdown
+[2026-12-25 00:01:02] INFO - gw_launcher_lib::handlers::window - app_exit: graceful shutdown complete, exiting process
+
+========== Launcher started: 2026-12-25 00:01:16 ==========
+[2026-12-25 00:01:17] INFO - gw_launcher_lib::setup - Start app setup
+[2026-12-25 00:01:17] WARN - gw_launcher_lib::configs::AppConfig - get_available_resolutions failed, keeping saved list: Не удалось создать EventLoop: EventLoop can't be recreated
+[2026-12-25 00:01:17] INFO - gw_launcher_lib::utils::http_cache - HTTP cache initialised at "C:\\Users\\ruut\\AppData\\Roaming\\com.ruut.stalker\\http_cache"
+[2026-12-25 00:01:17] INFO - gw_launcher_lib::setup - Init AppConfig Completed
+[2026-12-25 00:01:17] INFO - gw_launcher_lib::setup - Init user.ltx Completed
+[2026-12-25 00:01:17] INFO - gw_launcher_lib::providers::Github::Github - Start init Github client with User-Agent: Opera/6.03 (iPad; CPU OS 13_2 like Mac OS X; LG G8 ThinQ) AppleWebKit/537.71 (KHTML, like Gecko) Ghost Browser/69.0.482 Safari/537.71
+[2026-12-25 00:01:17] INFO - gw_launcher_lib::service::main - Register provider: github
+[2026-12-25 00:01:17] INFO - gw_launcher_lib::providers::Gitlab::Gitlab - Start init Gitlab client with User-Agent: Opera/6.11 (Haiku; Alienware M15) AppleWebKit/607.3.1 (KHTML, like Gecko) Internet Explorer/84.0.429 Safari/607.3.1
+[2026-12-25 00:01:17] INFO - gw_launcher_lib::service::main - Register provider: gitlab
+[2026-12-25 00:01:17] INFO - gw_launcher_lib::providers::ApiClient::ApiClient - set_current_provider, id: gitlab
+[2026-12-25 00:01:17] INFO - gw_launcher_lib::setup - Init Service Completed
+[2026-12-25 00:01:17] INFO - gw_launcher_lib::setup - init App State Completed
+[2026-12-25 00:01:17] INFO - gw_launcher_lib::setup - init App Completed
+[2026-12-25 00:01:17] DEBUG - reqwest::connect - starting new connection: https://github.com/
+[2026-12-25 00:01:17] INFO - gw_launcher_lib::providers::Gitlab::Gitlab - Start PING provider: gitlab, url: https://gitlab.com/api/v4/projects/75545910
+[2026-12-25 00:01:17] DEBUG - reqwest::connect - starting new connection: https://gitlab.com/
+[2026-12-25 00:01:17] DEBUG - gw_launcher_lib::service::keybind_manager - Load keybind profile, name: Мой профиль основной.ltx path: "C:\\Users\\ruut\\AppData\\Roaming\\com.ruut.stalker\\profiles\\Мой профиль основной.ltx" file_name: "Мой профиль основной.ltx" entry: DirEntry("C:\\Users\\ruut\\AppData\\Roaming\\com.ruut.stalker\\profiles\\Мой профиль основной.ltx")
+[2026-12-25 00:01:17] INFO - gw_launcher_lib::handlers::process - launch target (Edition("release")): exe "D:\\Games\\GlobalWar\\versions\\Global-War-Dev\\bin\\xrEngine.exe", cwd "D:\\Games\\GlobalWar\\versions\\Global-War-Dev"
+[2026-12-25 00:01:17] INFO - gw_launcher_lib::service::get_release - get_local_version_from_config, name "0.3 Alpha" path: "D:\\Games\\GlobalWar\\versions\\0.3-Alpha"
+[2026-12-25 00:01:17] INFO - gw_launcher_lib::service::get_release - get_local_version_from_config, name "0.4 Alpha" path: "D:\\Games\\GlobalWar\\versions\\0.4-Alpha"
+[2026-12-25 00:01:17] INFO - gw_launcher_lib::service::get_release - get_local_version_from_config, name "Global War Dev" path: "D:\\Games\\GlobalWar\\versions\\Global-War-Dev"
+[2026-12-25 00:01:17] DEBUG - reqwest::connect - starting new connection: https://gitlab.com/
+[2026-12-25 00:01:17] DEBUG - gw_launcher_lib::handlers::release - get_installed_versions, filter version: 0.3 Alpha installed_path: D:\Games\GlobalWar\versions\0.3-Alpha game_exe: xrEngine.exe
+[2026-12-25 00:01:17] DEBUG - gw_launcher_lib::handlers::release - get_installed_versions, filter version: SecretTrails 2025 OGSR installed_path: F:\Games\STALKER\SecretTrails game_exe: xrEngine.exe
+[2026-12-25 00:01:17] DEBUG - gw_launcher_lib::handlers::release - get_installed_versions, filter version: 0.4 Alpha installed_path: D:\Games\GlobalWar\versions\0.4-Alpha game_exe: xrEngine.exe
+[2026-12-25 00:01:17] DEBUG - gw_launcher_lib::handlers::release - get_installed_versions, filter version: Global War Dev installed_path: D:\Games\GlobalWar\versions\Global-War-Dev game_exe: xrEngine.exe
+[2026-12-25 00:01:17] INFO - gw_launcher_lib::handlers::process - launch target (Edition("release")): exe "D:\\Games\\GlobalWar\\versions\\Global-War-Dev\\bin\\xrEngine.exe", cwd "D:\\Games\\GlobalWar\\versions\\Global-War-Dev"
+[2026-12-25 00:01:17] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 00:01:17] INFO - gw_launcher_lib::providers::Gitlab::Gitlab - PING provider gitlab result, status: 200 OK, ms: 426
+[2026-12-25 00:01:17] INFO - gw_launcher_lib::providers::ApiClient::ApiClient - Provider 'gitlab' is UP ms: Some(426)
+[2026-12-25 00:01:17] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 00:01:17] DEBUG - reqwest::connect - starting new connection: https://raw.githubusercontent.com/
+[2026-12-25 00:01:18] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 00:01:18] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: 200 updated cache for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:01:18] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Updated)
+[2026-12-25 00:01:18] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit (locked) for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:01:18] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 00:01:18] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 00:01:18] INFO - gw_launcher_lib::providers::Github::Github - PING provider github result, status: 200 OK, ms: 983
+[2026-12-25 00:01:18] INFO - gw_launcher_lib::providers::ApiClient::ApiClient - Provider 'github' is UP ms: Some(983)
+[2026-12-25 00:01:18] INFO - gw_launcher_lib::service::main - refresh_provider_stats: [("gitlab", ProviderStatus { available: true, latency_ms: Some(426) }), ("github", ProviderStatus { available: true, latency_ms: Some(983) })]
+[2026-12-25 00:01:18] INFO - gw_launcher_lib::providers::ApiClient::ApiClient - set_current_provider, id: gitlab
+[2026-12-25 00:01:18] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:01:18] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 00:01:18] INFO - gw_launcher_lib::service::get_release - get_releases: loaded from static index (5 releases)
+[2026-12-25 00:01:18] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:01:18] DEBUG - gw_launcher_lib::service::updater - ServiceUpdater.check, start
+[2026-12-25 00:01:18] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:01:18] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 00:01:18] DEBUG - gw_launcher_lib::service::updater - ServiceUpdater.check, launcher version from index: 0.3.7
+[2026-12-25 00:01:18] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:01:18] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 00:01:18] INFO - gw_launcher_lib::handlers::patch_install - get_version_patches 'Global War Dev': loaded 5 patches from index
+[2026-12-25 00:01:18] INFO - gw_launcher_lib::handlers::patch_install - get_version_patches 'Global War Dev': 5 patches, 0 missing
+[2026-12-25 00:01:18] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:01:18] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/75545910/repository/files/data%2Fbg%2Fbg.jpg/raw?ref=master
+[2026-12-25 00:01:18] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 00:01:18] INFO - gw_launcher_lib::setup - User data fetched
+[2026-12-25 00:01:18] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:01:18] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 00:01:18] INFO - gw_launcher_lib::handlers::patch_install - Auto-check '0.3 Alpha': 0 patches from index (0 installed)
+[2026-12-25 00:01:18] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:01:18] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 00:01:18] DEBUG - reqwest::connect - starting new connection: https://gitlab.com/
+[2026-12-25 00:01:18] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:01:18] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 00:01:18] INFO - gw_launcher_lib::handlers::patch_install - Auto-check '0.4 Alpha': 0 patches from index (0 installed)
+[2026-12-25 00:01:18] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:01:18] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 00:01:18] INFO - gw_launcher_lib::handlers::patch_install - Auto-check 'Global War Dev': 5 patches from index (5 installed)
+[2026-12-25 00:01:18] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:01:18] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 00:01:18] INFO - gw_launcher_lib::handlers::patch_install - get_version_patches '0.3 Alpha': loaded 0 patches from index
+[2026-12-25 00:01:18] INFO - gw_launcher_lib::handlers::patch_install - get_version_patches '0.3 Alpha': 0 patches, 0 missing
+[2026-12-25 00:01:18] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:01:18] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 00:01:18] INFO - gw_launcher_lib::handlers::patch_install - get_version_patches '0.4 Alpha': loaded 0 patches from index
+[2026-12-25 00:01:18] INFO - gw_launcher_lib::handlers::patch_install - get_version_patches '0.4 Alpha': 0 patches, 0 missing
+[2026-12-25 00:01:18] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 00:01:18] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: 304 revalidated for https://raw.githubusercontent.com/Global-War-Addons/index/HEAD/index.json
+[2026-12-25 00:01:18] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit (locked) for https://raw.githubusercontent.com/Global-War-Addons/index/HEAD/index.json
+[2026-12-25 00:01:18] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 00:01:18] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: 200 updated cache for https://gitlab.com/api/v4/projects/85506224/repository/files/media.json/raw?ref=master
+[2026-12-25 00:01:18] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 00:01:18] WARN - gw_launcher_lib::handlers::patch_install - Auto-check: cannot resolve updates repo for 'SecretTrails 2025 OGSR': Release 'SecretTrails 2025 OGSR' not found
+[2026-12-25 00:01:18] INFO - gw_launcher_lib::setup - Auto-check: '0.3 Alpha' is up to date
+[2026-12-25 00:01:18] WARN - gw_launcher_lib::setup - Auto-check: could not check patches for 'SecretTrails 2025 OGSR'
+[2026-12-25 00:01:18] INFO - gw_launcher_lib::setup - Auto-check: '0.4 Alpha' is up to date
+[2026-12-25 00:01:18] INFO - gw_launcher_lib::setup - Auto-check: 'Global War Dev' is up to date
+[2026-12-25 00:01:19] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 00:01:19] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: 200 updated cache for https://gitlab.com/api/v4/projects/85506224/repository/files/news.json/raw?ref=master
+[2026-12-25 00:01:19] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 00:01:19] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: 304 revalidated for https://raw.githubusercontent.com/Global-War-Addons/index/HEAD/stats.json
+[2026-12-25 00:01:19] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit (locked) for https://raw.githubusercontent.com/Global-War-Addons/index/HEAD/stats.json
+[2026-12-25 00:01:19] DEBUG - reqwest::connect - starting new connection: https://api.github.com/
+[2026-12-25 00:01:19] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 00:01:19] INFO - gw_launcher_lib::handlers::process - launch target (Edition("release")): exe "D:\\Games\\GlobalWar\\versions\\Global-War-Dev\\bin\\xrEngine.exe", cwd "D:\\Games\\GlobalWar\\versions\\Global-War-Dev"
+[2026-12-25 00:01:19] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 00:01:33] INFO - gw_launcher_lib::service::main - invalidate_releases: cache cleared for 'gitlab'
+[2026-12-25 00:01:33] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 00:01:33] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: 200 updated cache for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:01:33] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Updated)
+[2026-12-25 00:01:33] INFO - gw_launcher_lib::service::get_release - refresh_releases: loaded from index with forced revalidation (5 releases)
+[2026-12-25 00:01:34] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 00:01:34] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:01:34] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 00:01:34] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 00:01:46] INFO - gw_launcher_lib::handlers::process - launch target (Edition("release")): exe "D:\\Games\\GlobalWar\\versions\\Global-War-Dev\\bin\\xrEngine.exe", cwd "D:\\Games\\GlobalWar\\versions\\Global-War-Dev"
+[2026-12-25 00:01:46] INFO - gw_launcher_lib::handlers::process - launch target (Edition("release")): exe "D:\\Games\\GlobalWar\\versions\\Global-War-Dev\\bin\\xrEngine.exe", cwd "D:\\Games\\GlobalWar\\versions\\Global-War-Dev"
+[2026-12-25 00:01:46] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:01:46] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 00:02:47] DEBUG - reqwest::connect - starting new connection: https://api.github.com/
+[2026-12-25 00:02:47] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 00:02:47] INFO - gw_launcher_lib::handlers::process - launch target (Edition("release")): exe "D:\\Games\\GlobalWar\\versions\\Global-War-Dev\\bin\\xrEngine.exe", cwd "D:\\Games\\GlobalWar\\versions\\Global-War-Dev"
+[2026-12-25 00:03:02] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 00:03:02] INFO - gw_launcher_lib::handlers::process - launch target (Edition("release")): exe "D:\\Games\\GlobalWar\\versions\\Global-War-Dev\\bin\\xrEngine.exe", cwd "D:\\Games\\GlobalWar\\versions\\Global-War-Dev"
+[2026-12-25 00:04:10] DEBUG - reqwest::connect - starting new connection: https://api.github.com/
+[2026-12-25 00:04:10] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 00:04:10] INFO - gw_launcher_lib::handlers::process - launch target (Edition("release")): exe "D:\\Games\\GlobalWar\\versions\\Global-War-Dev\\bin\\xrEngine.exe", cwd "D:\\Games\\GlobalWar\\versions\\Global-War-Dev"
+[2026-12-25 00:07:03] INFO - gw_launcher_lib::handlers::window - app_exit: starting graceful shutdown
+[2026-12-25 00:07:03] INFO - gw_launcher_lib::handlers::window - app_exit: graceful shutdown complete, exiting process
+
+========== Launcher started: 2026-12-25 00:28:47 ==========
+[2026-12-25 00:28:48] INFO - gw_launcher_lib::setup - Start app setup
+[2026-12-25 00:28:48] WARN - gw_launcher_lib::configs::AppConfig - get_available_resolutions failed, keeping saved list: Не удалось создать EventLoop: EventLoop can't be recreated
+[2026-12-25 00:28:48] INFO - gw_launcher_lib::utils::http_cache - HTTP cache initialised at "C:\\Users\\ruut\\AppData\\Roaming\\com.ruut.stalker\\http_cache"
+[2026-12-25 00:28:48] INFO - gw_launcher_lib::setup - Init AppConfig Completed
+[2026-12-25 00:28:48] INFO - gw_launcher_lib::setup - Init user.ltx Completed
+[2026-12-25 00:28:48] INFO - gw_launcher_lib::providers::Github::Github - Start init Github client with User-Agent: Opera/6.11 (ReactOS; Realme X50 Pro) AppleWebKit/643.4.5 (KHTML, like Gecko) Samsung Internet/77.0.167 Safari/643.4.5
+[2026-12-25 00:28:48] INFO - gw_launcher_lib::service::main - Register provider: github
+[2026-12-25 00:28:48] INFO - gw_launcher_lib::providers::Gitlab::Gitlab - Start init Gitlab client with User-Agent: Opera/12.16 (openSUSE Tumbleweed; CPU iPhone OS) AppleWebKit/534.30 (KHTML, like Gecko) QtWeb/81.0.333 Safari/534.30
+[2026-12-25 00:28:48] INFO - gw_launcher_lib::service::main - Register provider: gitlab
+[2026-12-25 00:28:48] INFO - gw_launcher_lib::providers::ApiClient::ApiClient - set_current_provider, id: gitlab
+[2026-12-25 00:28:48] INFO - gw_launcher_lib::setup - Init Service Completed
+[2026-12-25 00:28:48] INFO - gw_launcher_lib::setup - init App State Completed
+[2026-12-25 00:28:48] INFO - gw_launcher_lib::setup - init App Completed
+[2026-12-25 00:28:48] DEBUG - gw_launcher_lib::service::keybind_manager - Load keybind profile, name: default.ltx path: "C:\\Users\\ruut\\AppData\\Roaming\\com.ruut.stalker\\profiles\\default.ltx" file_name: "default.ltx" entry: DirEntry("C:\\Users\\ruut\\AppData\\Roaming\\com.ruut.stalker\\profiles\\default.ltx")
+[2026-12-25 00:28:48] INFO - gw_launcher_lib::providers::Github::Github - Start PING provider: github, url: https://github.com/ChugunovRoman/launcher-gw/raw/master/src%2Fstatic%2Fbg.jpg
+[2026-12-25 00:28:48] DEBUG - gw_launcher_lib::service::keybind_manager - Load keybind profile, name: Мой профиль основной.ltx path: "C:\\Users\\ruut\\AppData\\Roaming\\com.ruut.stalker\\profiles\\Мой профиль основной.ltx" file_name: "Мой профиль основной.ltx" entry: DirEntry("C:\\Users\\ruut\\AppData\\Roaming\\com.ruut.stalker\\profiles\\Мой профиль основной.ltx")
+[2026-12-25 00:28:48] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 00:28:48] INFO - gw_launcher_lib::providers::Gitlab::Gitlab - PING provider gitlab result, status: 200 OK, ms: 410
+[2026-12-25 00:28:48] INFO - gw_launcher_lib::providers::ApiClient::ApiClient - Provider 'gitlab' is UP ms: Some(410)
+[2026-12-25 00:28:49] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 00:28:49] DEBUG - reqwest::connect - starting new connection: https://raw.githubusercontent.com/
+[2026-12-25 00:28:50] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 00:28:50] INFO - gw_launcher_lib::providers::Github::Github - PING provider github result, status: 200 OK, ms: 1670
+[2026-12-25 00:28:50] INFO - gw_launcher_lib::providers::ApiClient::ApiClient - Provider 'github' is UP ms: Some(1670)
+[2026-12-25 00:28:50] INFO - gw_launcher_lib::service::main - refresh_provider_stats: [("gitlab", ProviderStatus { available: true, latency_ms: Some(410) }), ("github", ProviderStatus { available: true, latency_ms: Some(1670) })]
+[2026-12-25 00:28:50] INFO - gw_launcher_lib::providers::ApiClient::ApiClient - set_current_provider, id: gitlab
+[2026-12-25 00:28:50] DEBUG - reqwest::connect - starting new connection: https://gitlab.com/
+[2026-12-25 00:28:50] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 00:28:50] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: 200 updated cache for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:28:50] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Updated)
+[2026-12-25 00:28:50] INFO - gw_launcher_lib::service::get_release - get_releases: loaded from static index (5 releases)
+[2026-12-25 00:28:50] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:28:50] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 00:28:50] INFO - gw_launcher_lib::setup - User data fetched
+[2026-12-25 00:28:50] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:28:50] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 00:28:50] DEBUG - reqwest::connect - starting new connection: https://gitlab.com/
+[2026-12-25 00:28:50] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:28:50] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 00:28:50] INFO - gw_launcher_lib::handlers::patch_install - Auto-check '0.3 Alpha': 0 patches from index (0 installed)
+[2026-12-25 00:28:50] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:28:50] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 00:28:50] INFO - gw_launcher_lib::handlers::patch_install - Auto-check '0.4 Alpha': 0 patches from index (0 installed)
+[2026-12-25 00:28:50] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:28:50] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 00:28:50] INFO - gw_launcher_lib::handlers::patch_install - Auto-check 'Global War Dev': 5 patches from index (5 installed)
+[2026-12-25 00:28:51] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 00:28:51] WARN - gw_launcher_lib::handlers::patch_install - Auto-check: cannot resolve updates repo for 'SecretTrails 2025 OGSR': Release 'SecretTrails 2025 OGSR' not found
+[2026-12-25 00:28:51] WARN - gw_launcher_lib::setup - Auto-check: could not check patches for 'SecretTrails 2025 OGSR'
+[2026-12-25 00:28:51] INFO - gw_launcher_lib::setup - Auto-check: '0.3 Alpha' is up to date
+[2026-12-25 00:28:51] INFO - gw_launcher_lib::setup - Auto-check: '0.4 Alpha' is up to date
+[2026-12-25 00:28:51] INFO - gw_launcher_lib::setup - Auto-check: 'Global War Dev' is up to date
+[2026-12-25 00:28:54] INFO - gw_launcher_lib - Window close requested: running graceful shutdown
+
+========== Launcher started: 2026-12-25 00:33:06 ==========
+[2026-12-25 00:33:06] INFO - gw_launcher_lib::setup - Start app setup
+[2026-12-25 00:33:06] WARN - gw_launcher_lib::configs::AppConfig - get_available_resolutions failed, keeping saved list: Не удалось создать EventLoop: EventLoop can't be recreated
+[2026-12-25 00:33:06] INFO - gw_launcher_lib::utils::http_cache - HTTP cache initialised at "C:\\Users\\ruut\\AppData\\Roaming\\com.ruut.stalker\\http_cache"
+[2026-12-25 00:33:06] INFO - gw_launcher_lib::setup - Init AppConfig Completed
+[2026-12-25 00:33:06] INFO - gw_launcher_lib::setup - Init user.ltx Completed
+[2026-12-25 00:33:06] INFO - gw_launcher_lib::providers::Github::Github - Start init Github client with User-Agent: Opera/10.00 (Ubuntu 18.04; Vivo NEX 3) AppleWebKit/619.1.22 (KHTML, like Gecko) Tor Browser/74.0.338 Safari/619.1.22
+[2026-12-25 00:33:06] INFO - gw_launcher_lib::service::main - Register provider: github
+[2026-12-25 00:33:06] INFO - gw_launcher_lib::providers::Gitlab::Gitlab - Start init Gitlab client with User-Agent: Mozilla/9.0 (Android 8.1.0; Asus ROG Phone) AppleWebKit/639.1.22 (KHTML, like Gecko) Camino/62.0.289 Safari/639.1.22
+[2026-12-25 00:33:06] INFO - gw_launcher_lib::service::main - Register provider: gitlab
+[2026-12-25 00:33:06] INFO - gw_launcher_lib::providers::ApiClient::ApiClient - set_current_provider, id: gitlab
+[2026-12-25 00:33:06] INFO - gw_launcher_lib::setup - Init Service Completed
+[2026-12-25 00:33:06] INFO - gw_launcher_lib::setup - init App State Completed
+[2026-12-25 00:33:06] INFO - gw_launcher_lib::setup - init App Completed
+[2026-12-25 00:33:06] DEBUG - reqwest::connect - starting new connection: https://gitlab.com/
+[2026-12-25 00:33:06] INFO - gw_launcher_lib::providers::Github::Github - Start PING provider: github, url: https://github.com/ChugunovRoman/launcher-gw/raw/master/src%2Fstatic%2Fbg.jpg
+[2026-12-25 00:33:06] DEBUG - reqwest::connect - starting new connection: https://github.com/
+[2026-12-25 00:33:06] INFO - gw_launcher_lib::handlers::process - launch target (Edition("release")): exe "D:\\Games\\GlobalWar\\versions\\Global-War-Dev\\bin\\xrEngine.exe", cwd "D:\\Games\\GlobalWar\\versions\\Global-War-Dev"
+[2026-12-25 00:33:06] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:33:06] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 00:33:06] DEBUG - reqwest::connect - starting new connection: https://raw.githubusercontent.com/
+[2026-12-25 00:33:06] INFO - gw_launcher_lib::service::get_release - get_local_version_from_config, name "0.3 Alpha" path: "D:\\Games\\GlobalWar\\versions\\0.3-Alpha"
+[2026-12-25 00:33:06] INFO - gw_launcher_lib::service::get_release - get_local_version_from_config, name "0.4 Alpha" path: "D:\\Games\\GlobalWar\\versions\\0.4-Alpha"
+[2026-12-25 00:33:06] INFO - gw_launcher_lib::service::get_release - get_local_version_from_config, name "Global War Dev" path: "D:\\Games\\GlobalWar\\versions\\Global-War-Dev"
+[2026-12-25 00:33:06] DEBUG - gw_launcher_lib::handlers::release - get_installed_versions, filter version: 0.4 Alpha installed_path: D:\Games\GlobalWar\versions\0.4-Alpha game_exe: xrEngine.exe
+[2026-12-25 00:33:06] DEBUG - gw_launcher_lib::handlers::release - get_installed_versions, filter version: 0.3 Alpha installed_path: D:\Games\GlobalWar\versions\0.3-Alpha game_exe: xrEngine.exe
+[2026-12-25 00:33:06] DEBUG - gw_launcher_lib::handlers::release - get_installed_versions, filter version: SecretTrails 2025 OGSR installed_path: F:\Games\STALKER\SecretTrails game_exe: xrEngine.exe
+[2026-12-25 00:33:06] DEBUG - gw_launcher_lib::handlers::release - get_installed_versions, filter version: Global War Dev installed_path: D:\Games\GlobalWar\versions\Global-War-Dev game_exe: xrEngine.exe
+[2026-12-25 00:33:06] INFO - gw_launcher_lib::handlers::process - launch target (Edition("release")): exe "D:\\Games\\GlobalWar\\versions\\Global-War-Dev\\bin\\xrEngine.exe", cwd "D:\\Games\\GlobalWar\\versions\\Global-War-Dev"
+[2026-12-25 00:33:06] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:33:06] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 00:33:06] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 00:33:06] INFO - gw_launcher_lib::providers::Gitlab::Gitlab - PING provider gitlab result, status: 200 OK, ms: 387
+[2026-12-25 00:33:06] INFO - gw_launcher_lib::providers::ApiClient::ApiClient - Provider 'gitlab' is UP ms: Some(387)
+[2026-12-25 00:33:06] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 00:33:06] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: 304 revalidated for https://raw.githubusercontent.com/Global-War-Addons/index/HEAD/index.json
+[2026-12-25 00:33:06] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit (locked) for https://raw.githubusercontent.com/Global-War-Addons/index/HEAD/index.json
+[2026-12-25 00:33:07] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 00:33:07] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: 304 revalidated for https://raw.githubusercontent.com/Global-War-Addons/index/HEAD/stats.json
+[2026-12-25 00:33:07] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit (locked) for https://raw.githubusercontent.com/Global-War-Addons/index/HEAD/stats.json
+[2026-12-25 00:33:07] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 00:33:07] DEBUG - reqwest::connect - starting new connection: https://raw.githubusercontent.com/
+[2026-12-25 00:33:07] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 00:33:07] INFO - gw_launcher_lib::providers::Github::Github - PING provider github result, status: 200 OK, ms: 1102
+[2026-12-25 00:33:07] INFO - gw_launcher_lib::providers::ApiClient::ApiClient - Provider 'github' is UP ms: Some(1102)
+[2026-12-25 00:33:07] INFO - gw_launcher_lib::service::main - refresh_provider_stats: [("gitlab", ProviderStatus { available: true, latency_ms: Some(387) }), ("github", ProviderStatus { available: true, latency_ms: Some(1102) })]
+[2026-12-25 00:33:07] INFO - gw_launcher_lib::providers::ApiClient::ApiClient - set_current_provider, id: gitlab
+[2026-12-25 00:33:07] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:33:07] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 00:33:07] INFO - gw_launcher_lib::service::get_release - get_releases: loaded from static index (5 releases)
+[2026-12-25 00:33:07] DEBUG - reqwest::connect - starting new connection: https://gitlab.com/
+[2026-12-25 00:33:07] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 00:33:07] DEBUG - gw_launcher_lib::service::updater - ServiceUpdater.check, start
+[2026-12-25 00:33:07] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:33:07] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:33:07] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 00:33:07] DEBUG - gw_launcher_lib::service::updater - ServiceUpdater.check, launcher version from index: 0.3.7
+[2026-12-25 00:33:07] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:33:07] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 00:33:07] INFO - gw_launcher_lib::setup - User data fetched
+[2026-12-25 00:33:07] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:33:07] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 00:33:07] INFO - gw_launcher_lib::handlers::patch_install - Auto-check '0.4 Alpha': 0 patches from index (0 installed)
+[2026-12-25 00:33:07] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:33:07] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 00:33:07] INFO - gw_launcher_lib::handlers::patch_install - Auto-check '0.3 Alpha': 0 patches from index (0 installed)
+[2026-12-25 00:33:07] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:33:07] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 00:33:07] DEBUG - reqwest::connect - starting new connection: https://gitlab.com/
+[2026-12-25 00:33:07] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:33:07] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 00:33:07] INFO - gw_launcher_lib::handlers::patch_install - Auto-check 'Global War Dev': 5 patches from index (5 installed)
+[2026-12-25 00:33:07] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:33:07] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 00:33:07] INFO - gw_launcher_lib::handlers::patch_install - get_version_patches '0.4 Alpha': loaded 0 patches from index
+[2026-12-25 00:33:07] INFO - gw_launcher_lib::handlers::patch_install - get_version_patches '0.4 Alpha': 0 patches, 0 missing
+[2026-12-25 00:33:07] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:33:07] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 00:33:07] INFO - gw_launcher_lib::handlers::patch_install - get_version_patches '0.3 Alpha': loaded 0 patches from index
+[2026-12-25 00:33:07] INFO - gw_launcher_lib::handlers::patch_install - get_version_patches '0.3 Alpha': 0 patches, 0 missing
+[2026-12-25 00:33:07] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 00:33:07] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: 200 updated cache for https://gitlab.com/api/v4/projects/85506224/repository/files/media.json/raw?ref=master
+[2026-12-25 00:33:08] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 00:33:08] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: 200 updated cache for https://gitlab.com/api/v4/projects/85506224/repository/files/news.json/raw?ref=master
+[2026-12-25 00:33:08] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 00:33:08] WARN - gw_launcher_lib::handlers::patch_install - Auto-check: cannot resolve updates repo for 'SecretTrails 2025 OGSR': Release 'SecretTrails 2025 OGSR' not found
+[2026-12-25 00:33:08] INFO - gw_launcher_lib::setup - Auto-check: '0.4 Alpha' is up to date
+[2026-12-25 00:33:08] INFO - gw_launcher_lib::setup - Auto-check: '0.3 Alpha' is up to date
+[2026-12-25 00:33:08] WARN - gw_launcher_lib::setup - Auto-check: could not check patches for 'SecretTrails 2025 OGSR'
+[2026-12-25 00:33:08] INFO - gw_launcher_lib::setup - Auto-check: 'Global War Dev' is up to date
+[2026-12-25 00:33:08] INFO - gw_launcher_lib::service::main - invalidate_releases: cache cleared for 'gitlab'
+[2026-12-25 00:33:09] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 00:33:09] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: 200 updated cache for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:33:09] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Updated)
+[2026-12-25 00:33:09] INFO - gw_launcher_lib::service::get_release - refresh_releases: loaded from index with forced revalidation (5 releases)
+[2026-12-25 00:33:09] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 00:33:09] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:33:09] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 00:33:09] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 00:33:10] DEBUG - reqwest::connect - starting new connection: https://api.github.com/
+[2026-12-25 00:33:10] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 00:33:10] INFO - gw_launcher_lib::handlers::process - launch target (Edition("release")): exe "D:\\Games\\GlobalWar\\versions\\Global-War-Dev\\bin\\xrEngine.exe", cwd "D:\\Games\\GlobalWar\\versions\\Global-War-Dev"
+[2026-12-25 00:33:11] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 00:33:37] INFO - gw_launcher_lib::handlers::addon_author - addon author: packed levels_0_3_alpha 0.1.0 into 9 asset(s) at C:\Users\ruut\AppData\Roaming\com.ruut.stalker\addon-author\levels_0_3_alpha-0.1.0
+[2026-12-25 00:33:41] INFO - gw_launcher_lib::handlers::process - open_explorer: C:\Users\ruut\AppData\Roaming\com.ruut.stalker\addon-author\levels_0_3_alpha-0.1.0
+[2026-12-25 00:33:41] WARN - gw_launcher_lib::handlers::process - open_explorer: cannot start Explorer for C:\Users\ruut\AppData\Roaming\com.ruut.stalker\addon-author\levels_0_3_alpha-0.1.0: The request is not supported. (os error 50)
+[2026-12-25 00:34:21] INFO - gw_launcher_lib::handlers::process - launch target (Edition("release")): exe "D:\\Games\\GlobalWar\\versions\\Global-War-Dev\\bin\\xrEngine.exe", cwd "D:\\Games\\GlobalWar\\versions\\Global-War-Dev"
+[2026-12-25 00:34:21] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 00:34:21] INFO - gw_launcher_lib::service::get_release - get_local_version_from_config, name "0.3 Alpha" path: "D:\\Games\\GlobalWar\\versions\\0.3-Alpha"
+[2026-12-25 00:34:21] INFO - gw_launcher_lib::service::get_release - get_local_version_from_config, name "0.4 Alpha" path: "D:\\Games\\GlobalWar\\versions\\0.4-Alpha"
+[2026-12-25 00:34:21] INFO - gw_launcher_lib::service::get_release - get_local_version_from_config, name "Global War Dev" path: "D:\\Games\\GlobalWar\\versions\\Global-War-Dev"
+[2026-12-25 00:34:21] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://raw.githubusercontent.com/Global-War-Addons/index/HEAD/index.json
+[2026-12-25 00:34:21] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://raw.githubusercontent.com/Global-War-Addons/index/HEAD/stats.json
+[2026-12-25 00:34:21] DEBUG - gw_launcher_lib::handlers::release - get_installed_versions, filter version: 0.4 Alpha installed_path: D:\Games\GlobalWar\versions\0.4-Alpha game_exe: xrEngine.exe
+[2026-12-25 00:34:21] DEBUG - gw_launcher_lib::handlers::release - get_installed_versions, filter version: 0.3 Alpha installed_path: D:\Games\GlobalWar\versions\0.3-Alpha game_exe: xrEngine.exe
+[2026-12-25 00:34:21] DEBUG - gw_launcher_lib::handlers::release - get_installed_versions, filter version: SecretTrails 2025 OGSR installed_path: F:\Games\STALKER\SecretTrails game_exe: xrEngine.exe
+[2026-12-25 00:34:21] DEBUG - gw_launcher_lib::handlers::release - get_installed_versions, filter version: Global War Dev installed_path: D:\Games\GlobalWar\versions\Global-War-Dev game_exe: xrEngine.exe
+[2026-12-25 00:34:21] DEBUG - gw_launcher_lib::service::updater - ServiceUpdater.check, start
+[2026-12-25 00:34:21] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/news.json/raw?ref=master
+[2026-12-25 00:34:21] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:34:21] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:34:21] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 00:34:21] INFO - gw_launcher_lib::handlers::patch_install - get_version_patches 'Global War Dev': loaded 5 patches from index
+[2026-12-25 00:34:21] INFO - gw_launcher_lib::handlers::patch_install - get_version_patches 'Global War Dev': 5 patches, 0 missing
+[2026-12-25 00:34:21] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://raw.githubusercontent.com/Global-War-Addons/index/HEAD/index.json
+[2026-12-25 00:34:21] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://raw.githubusercontent.com/Global-War-Addons/index/HEAD/stats.json
+[2026-12-25 00:34:21] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:34:21] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 00:34:21] INFO - gw_launcher_lib::handlers::patch_install - get_version_patches '0.4 Alpha': loaded 0 patches from index
+[2026-12-25 00:34:21] INFO - gw_launcher_lib::handlers::patch_install - get_version_patches '0.4 Alpha': 0 patches, 0 missing
+[2026-12-25 00:34:21] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:34:21] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 00:34:21] INFO - gw_launcher_lib::handlers::patch_install - get_version_patches '0.3 Alpha': loaded 0 patches from index
+[2026-12-25 00:34:21] INFO - gw_launcher_lib::handlers::patch_install - get_version_patches '0.3 Alpha': 0 patches, 0 missing
+[2026-12-25 00:34:23] INFO - gw_launcher_lib::handlers::window - app_exit: starting graceful shutdown
+[2026-12-25 00:34:23] INFO - gw_launcher_lib::handlers::window - app_exit: graceful shutdown complete, exiting process
+
+========== Launcher started: 2026-12-25 00:43:57 ==========
+[2026-12-25 00:43:57] INFO - gw_launcher_lib::setup - Start app setup
+[2026-12-25 00:43:57] WARN - gw_launcher_lib::configs::AppConfig - get_available_resolutions failed, keeping saved list: Не удалось создать EventLoop: EventLoop can't be recreated
+[2026-12-25 00:43:57] INFO - gw_launcher_lib::utils::http_cache - HTTP cache initialised at "C:\\Users\\ruut\\AppData\\Roaming\\com.ruut.stalker\\http_cache"
+[2026-12-25 00:43:57] INFO - gw_launcher_lib::setup - Init AppConfig Completed
+[2026-12-25 00:43:57] INFO - gw_launcher_lib::setup - Init user.ltx Completed
+[2026-12-25 00:43:57] INFO - gw_launcher_lib::providers::Github::Github - Start init Github client with User-Agent: Opera/8.54 (OpenBSD; Alienware M15) AppleWebKit/624.3.1 (KHTML, like Gecko) Dooble/63.0.334 Safari/624.3.1
+[2026-12-25 00:43:57] INFO - gw_launcher_lib::service::main - Register provider: github
+[2026-12-25 00:43:57] INFO - gw_launcher_lib::providers::Gitlab::Gitlab - Start init Gitlab client with User-Agent: Mozilla/1.0 (iPhone OS 13_5; MSI GS66 Stealth) AppleWebKit/609.1.22 (KHTML, like Gecko) Light/79.0.189 Safari/609.1.22
+[2026-12-25 00:43:57] INFO - gw_launcher_lib::service::main - Register provider: gitlab
+[2026-12-25 00:43:57] INFO - gw_launcher_lib::providers::ApiClient::ApiClient - set_current_provider, id: gitlab
+[2026-12-25 00:43:57] INFO - gw_launcher_lib::setup - Init Service Completed
+[2026-12-25 00:43:57] INFO - gw_launcher_lib::setup - init App State Completed
+[2026-12-25 00:43:57] INFO - gw_launcher_lib::setup - init App Completed
+[2026-12-25 00:43:57] DEBUG - reqwest::connect - starting new connection: https://github.com/
+[2026-12-25 00:43:57] INFO - gw_launcher_lib::providers::Gitlab::Gitlab - Start PING provider: gitlab, url: https://gitlab.com/api/v4/projects/75545910
+[2026-12-25 00:43:57] DEBUG - reqwest::connect - starting new connection: https://gitlab.com/
+[2026-12-25 00:43:58] INFO - gw_launcher_lib::handlers::process - launch target (Edition("release")): exe "D:\\Games\\GlobalWar\\versions\\Global-War-Dev\\bin\\xrEngine.exe", cwd "D:\\Games\\GlobalWar\\versions\\Global-War-Dev"
+[2026-12-25 00:43:58] INFO - gw_launcher_lib::handlers::process - launch target (Edition("release")): exe "D:\\Games\\GlobalWar\\versions\\Global-War-Dev\\bin\\xrEngine.exe", cwd "D:\\Games\\GlobalWar\\versions\\Global-War-Dev"
+[2026-12-25 00:43:58] DEBUG - reqwest::connect - starting new connection: https://gitlab.com/
+[2026-12-25 00:43:58] INFO - gw_launcher_lib::service::get_release - get_local_version_from_config, name "0.3 Alpha" path: "D:\\Games\\GlobalWar\\versions\\0.3-Alpha"
+[2026-12-25 00:43:58] INFO - gw_launcher_lib::service::get_release - get_local_version_from_config, name "0.4 Alpha" path: "D:\\Games\\GlobalWar\\versions\\0.4-Alpha"
+[2026-12-25 00:43:58] INFO - gw_launcher_lib::service::get_release - get_local_version_from_config, name "Global War Dev" path: "D:\\Games\\GlobalWar\\versions\\Global-War-Dev"
+[2026-12-25 00:43:58] DEBUG - gw_launcher_lib::handlers::release - get_installed_versions, filter version: 0.3 Alpha installed_path: D:\Games\GlobalWar\versions\0.3-Alpha game_exe: xrEngine.exe
+[2026-12-25 00:43:58] DEBUG - gw_launcher_lib::handlers::release - get_installed_versions, filter version: SecretTrails 2025 OGSR installed_path: F:\Games\STALKER\SecretTrails game_exe: xrEngine.exe
+[2026-12-25 00:43:58] DEBUG - gw_launcher_lib::handlers::release - get_installed_versions, filter version: 0.4 Alpha installed_path: D:\Games\GlobalWar\versions\0.4-Alpha game_exe: xrEngine.exe
+[2026-12-25 00:43:58] DEBUG - gw_launcher_lib::handlers::release - get_installed_versions, filter version: Global War Dev installed_path: D:\Games\GlobalWar\versions\Global-War-Dev game_exe: xrEngine.exe
+[2026-12-25 00:43:58] INFO - gw_launcher_lib::handlers::process - launch target (Edition("release")): exe "D:\\Games\\GlobalWar\\versions\\Global-War-Dev\\bin\\xrEngine.exe", cwd "D:\\Games\\GlobalWar\\versions\\Global-War-Dev"
+[2026-12-25 00:43:58] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 00:43:58] INFO - gw_launcher_lib::providers::Gitlab::Gitlab - PING provider gitlab result, status: 200 OK, ms: 410
+[2026-12-25 00:43:58] INFO - gw_launcher_lib::providers::ApiClient::ApiClient - Provider 'gitlab' is UP ms: Some(410)
+[2026-12-25 00:43:58] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 00:43:58] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 00:43:58] DEBUG - reqwest::connect - starting new connection: https://raw.githubusercontent.com/
+[2026-12-25 00:43:58] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: 200 updated cache for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:43:58] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Updated)
+[2026-12-25 00:43:58] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit (locked) for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:43:58] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 00:43:58] DEBUG - reqwest::connect - starting new connection: https://raw.githubusercontent.com/
+[2026-12-25 00:43:58] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 00:43:58] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: 304 revalidated for https://raw.githubusercontent.com/Global-War-Addons/index/HEAD/index.json
+[2026-12-25 00:43:58] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit (locked) for https://raw.githubusercontent.com/Global-War-Addons/index/HEAD/index.json
+[2026-12-25 00:43:58] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 00:43:58] INFO - gw_launcher_lib::providers::Github::Github - PING provider github result, status: 200 OK, ms: 1026
+[2026-12-25 00:43:59] INFO - gw_launcher_lib::providers::ApiClient::ApiClient - Provider 'github' is UP ms: Some(1026)
+[2026-12-25 00:43:59] INFO - gw_launcher_lib::service::main - refresh_provider_stats: [("gitlab", ProviderStatus { available: true, latency_ms: Some(410) }), ("github", ProviderStatus { available: true, latency_ms: Some(1026) })]
+[2026-12-25 00:43:59] INFO - gw_launcher_lib::providers::ApiClient::ApiClient - set_current_provider, id: gitlab
+[2026-12-25 00:43:59] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:43:59] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 00:43:59] INFO - gw_launcher_lib::service::get_release - get_releases: loaded from static index (5 releases)
+[2026-12-25 00:43:59] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:43:59] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 00:43:59] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:43:59] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 00:43:59] INFO - gw_launcher_lib::handlers::patch_install - get_version_patches 'Global War Dev': loaded 5 patches from index
+[2026-12-25 00:43:59] INFO - gw_launcher_lib::handlers::patch_install - get_version_patches 'Global War Dev': 5 patches, 0 missing
+[2026-12-25 00:43:59] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:43:59] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 00:43:59] INFO - gw_launcher_lib::setup - User data fetched
+[2026-12-25 00:43:59] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:43:59] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 00:43:59] INFO - gw_launcher_lib::handlers::patch_install - Auto-check '0.3 Alpha': 0 patches from index (0 installed)
+[2026-12-25 00:43:59] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:43:59] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 00:43:59] DEBUG - reqwest::connect - starting new connection: https://gitlab.com/
+[2026-12-25 00:43:59] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:43:59] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 00:43:59] INFO - gw_launcher_lib::handlers::patch_install - Auto-check '0.4 Alpha': 0 patches from index (0 installed)
+[2026-12-25 00:43:59] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:43:59] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 00:43:59] INFO - gw_launcher_lib::handlers::patch_install - Auto-check 'Global War Dev': 5 patches from index (5 installed)
+[2026-12-25 00:43:59] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:43:59] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 00:43:59] INFO - gw_launcher_lib::handlers::patch_install - get_version_patches '0.3 Alpha': loaded 0 patches from index
+[2026-12-25 00:43:59] INFO - gw_launcher_lib::handlers::patch_install - get_version_patches '0.3 Alpha': 0 patches, 0 missing
+[2026-12-25 00:43:59] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 00:43:59] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 00:43:59] INFO - gw_launcher_lib::handlers::patch_install - get_version_patches '0.4 Alpha': loaded 0 patches from index
+[2026-12-25 00:43:59] INFO - gw_launcher_lib::handlers::patch_install - get_version_patches '0.4 Alpha': 0 patches, 0 missing
+[2026-12-25 00:43:59] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 00:43:59] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: 304 revalidated for https://raw.githubusercontent.com/Global-War-Addons/index/HEAD/stats.json
+[2026-12-25 00:43:59] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit (locked) for https://raw.githubusercontent.com/Global-War-Addons/index/HEAD/stats.json
+[2026-12-25 00:43:59] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 00:43:59] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: 200 updated cache for https://gitlab.com/api/v4/projects/85506224/repository/files/media.json/raw?ref=master
+[2026-12-25 00:43:59] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 00:43:59] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: 200 updated cache for https://gitlab.com/api/v4/projects/85506224/repository/files/news.json/raw?ref=master
+[2026-12-25 00:43:59] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 00:43:59] WARN - gw_launcher_lib::handlers::patch_install - Auto-check: cannot resolve updates repo for 'SecretTrails 2025 OGSR': Release 'SecretTrails 2025 OGSR' not found
+[2026-12-25 00:43:59] INFO - gw_launcher_lib::setup - Auto-check: '0.3 Alpha' is up to date
+[2026-12-25 00:43:59] WARN - gw_launcher_lib::setup - Auto-check: could not check patches for 'SecretTrails 2025 OGSR'
+[2026-12-25 00:43:59] INFO - gw_launcher_lib::setup - Auto-check: '0.4 Alpha' is up to date
+[2026-12-25 00:43:59] INFO - gw_launcher_lib::setup - Auto-check: 'Global War Dev' is up to date
+[2026-12-25 00:44:00] DEBUG - reqwest::connect - starting new connection: https://api.github.com/
+[2026-12-25 00:44:00] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 00:44:00] INFO - gw_launcher_lib::handlers::process - launch target (Edition("release")): exe "D:\\Games\\GlobalWar\\versions\\Global-War-Dev\\bin\\xrEngine.exe", cwd "D:\\Games\\GlobalWar\\versions\\Global-War-Dev"
+[2026-12-25 00:44:00] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 00:44:08] INFO - gw_launcher_lib::handlers::addon_author - addon author: packed levels_0_3_alpha 0.1.0 into 9 asset(s) at C:\Users\ruut\AppData\Roaming\com.ruut.stalker\addon-author\levels_0_3_alpha-0.1.0
+[2026-12-25 00:44:10] INFO - gw_launcher_lib::handlers::process - open_explorer: C:\Users\ruut\AppData\Roaming\com.ruut.stalker\addon-author\levels_0_3_alpha-0.1.0
+[2026-12-25 00:44:10] INFO - gw_launcher_lib::handlers::process - open_explorer: opened C:\Users\ruut\AppData\Roaming\com.ruut.stalker\addon-author\levels_0_3_alpha-0.1.0 through the shell
+[2026-12-25 00:44:20] INFO - gw_launcher_lib::handlers::window - app_exit: starting graceful shutdown
+[2026-12-25 00:44:20] INFO - gw_launcher_lib::handlers::window - app_exit: graceful shutdown complete, exiting process
+
+========== Launcher started: 2026-12-25 01:36:10 ==========
+[2026-12-25 01:36:10] INFO - gw_launcher_lib::setup - Start app setup
+[2026-12-25 01:36:11] WARN - gw_launcher_lib::configs::AppConfig - get_available_resolutions failed, keeping saved list: Не удалось создать EventLoop: EventLoop can't be recreated
+[2026-12-25 01:36:11] INFO - gw_launcher_lib::utils::http_cache - HTTP cache initialised at "C:\\Users\\ruut\\AppData\\Roaming\\com.ruut.stalker\\http_cache"
+[2026-12-25 01:36:11] INFO - gw_launcher_lib::setup - Init AppConfig Completed
+[2026-12-25 01:36:11] INFO - gw_launcher_lib::setup - Init user.ltx Completed
+[2026-12-25 01:36:11] INFO - gw_launcher_lib::providers::Github::Github - Start init Github client with User-Agent: Opera/9.52 (iPad; CPU OS 13_2 like Mac OS X; Asus ZenBook 14) AppleWebKit/637.1.8 (KHTML, like Gecko) Cyberfox/85.0.445 Safari/637.1.8
+[2026-12-25 01:36:11] INFO - gw_launcher_lib::service::main - Register provider: github
+[2026-12-25 01:36:11] INFO - gw_launcher_lib::providers::Gitlab::Gitlab - Start init Gitlab client with User-Agent: Mozilla/6.0 (Android 8.1.0; Win64; x64) AppleWebKit/537.71 (KHTML, like Gecko) Qutebrowser/87.0.375 Safari/537.71
+[2026-12-25 01:36:11] INFO - gw_launcher_lib::service::main - Register provider: gitlab
+[2026-12-25 01:36:11] INFO - gw_launcher_lib::providers::ApiClient::ApiClient - set_current_provider, id: gitlab
+[2026-12-25 01:36:11] INFO - gw_launcher_lib::setup - Init Service Completed
+[2026-12-25 01:36:11] INFO - gw_launcher_lib::setup - init App State Completed
+[2026-12-25 01:36:11] INFO - gw_launcher_lib::setup - init App Completed
+[2026-12-25 01:36:11] DEBUG - reqwest::connect - starting new connection: https://gitlab.com/
+[2026-12-25 01:36:11] INFO - gw_launcher_lib::providers::Github::Github - Start PING provider: github, url: https://github.com/ChugunovRoman/launcher-gw/raw/master/src%2Fstatic%2Fbg.jpg
+[2026-12-25 01:36:11] DEBUG - reqwest::connect - starting new connection: https://github.com/
+[2026-12-25 01:36:11] INFO - gw_launcher_lib::handlers::process - launch target (Edition("release")): exe "D:\\Games\\GlobalWar\\versions\\Global-War-Dev\\bin\\xrEngine.exe", cwd "D:\\Games\\GlobalWar\\versions\\Global-War-Dev"
+[2026-12-25 01:36:11] DEBUG - reqwest::connect - starting new connection: https://gitlab.com/
+[2026-12-25 01:36:11] INFO - gw_launcher_lib::service::get_release - get_local_version_from_config, name "0.3 Alpha" path: "D:\\Games\\GlobalWar\\versions\\0.3-Alpha"
+[2026-12-25 01:36:11] INFO - gw_launcher_lib::service::get_release - get_local_version_from_config, name "0.4 Alpha" path: "D:\\Games\\GlobalWar\\versions\\0.4-Alpha"
+[2026-12-25 01:36:11] INFO - gw_launcher_lib::service::get_release - get_local_version_from_config, name "Global War Dev" path: "D:\\Games\\GlobalWar\\versions\\Global-War-Dev"
+[2026-12-25 01:36:11] DEBUG - gw_launcher_lib::handlers::release - get_installed_versions, filter version: SecretTrails 2025 OGSR installed_path: F:\Games\STALKER\SecretTrails game_exe: xrEngine.exe
+[2026-12-25 01:36:11] DEBUG - gw_launcher_lib::handlers::release - get_installed_versions, filter version: 0.3 Alpha installed_path: D:\Games\GlobalWar\versions\0.3-Alpha game_exe: xrEngine.exe
+[2026-12-25 01:36:11] DEBUG - gw_launcher_lib::handlers::release - get_installed_versions, filter version: 0.4 Alpha installed_path: D:\Games\GlobalWar\versions\0.4-Alpha game_exe: xrEngine.exe
+[2026-12-25 01:36:11] DEBUG - gw_launcher_lib::handlers::release - get_installed_versions, filter version: Global War Dev installed_path: D:\Games\GlobalWar\versions\Global-War-Dev game_exe: xrEngine.exe
+[2026-12-25 01:36:11] INFO - gw_launcher_lib::handlers::process - launch target (Edition("release")): exe "D:\\Games\\GlobalWar\\versions\\Global-War-Dev\\bin\\xrEngine.exe", cwd "D:\\Games\\GlobalWar\\versions\\Global-War-Dev"
+[2026-12-25 01:36:11] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 01:36:11] INFO - gw_launcher_lib::providers::Gitlab::Gitlab - PING provider gitlab result, status: 200 OK, ms: 414
+[2026-12-25 01:36:11] INFO - gw_launcher_lib::providers::ApiClient::ApiClient - Provider 'gitlab' is UP ms: Some(414)
+[2026-12-25 01:36:11] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 01:36:11] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: 200 updated cache for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 01:36:11] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Updated)
+[2026-12-25 01:36:11] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit (locked) for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 01:36:11] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 01:36:11] DEBUG - reqwest::connect - starting new connection: https://raw.githubusercontent.com/
+[2026-12-25 01:36:12] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 01:36:12] DEBUG - reqwest::connect - starting new connection: https://raw.githubusercontent.com/
+[2026-12-25 01:36:12] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 01:36:12] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: 304 revalidated for https://raw.githubusercontent.com/Global-War-Addons/index/HEAD/index.json
+[2026-12-25 01:36:12] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit (locked) for https://raw.githubusercontent.com/Global-War-Addons/index/HEAD/index.json
+[2026-12-25 01:36:12] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 01:36:12] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: 304 revalidated for https://raw.githubusercontent.com/Global-War-Addons/index/HEAD/stats.json
+[2026-12-25 01:36:12] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit (locked) for https://raw.githubusercontent.com/Global-War-Addons/index/HEAD/stats.json
+[2026-12-25 01:36:12] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 01:36:12] INFO - gw_launcher_lib::providers::Github::Github - PING provider github result, status: 200 OK, ms: 1279
+[2026-12-25 01:36:12] INFO - gw_launcher_lib::providers::ApiClient::ApiClient - Provider 'github' is UP ms: Some(1279)
+[2026-12-25 01:36:12] INFO - gw_launcher_lib::service::main - refresh_provider_stats: [("gitlab", ProviderStatus { available: true, latency_ms: Some(414) }), ("github", ProviderStatus { available: true, latency_ms: Some(1279) })]
+[2026-12-25 01:36:12] INFO - gw_launcher_lib::providers::ApiClient::ApiClient - set_current_provider, id: gitlab
+[2026-12-25 01:36:12] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 01:36:12] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 01:36:12] INFO - gw_launcher_lib::service::get_release - get_releases: loaded from static index (5 releases)
+[2026-12-25 01:36:12] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 01:36:12] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 01:36:12] INFO - gw_launcher_lib::handlers::patch_install - get_version_patches 'Global War Dev': loaded 5 patches from index
+[2026-12-25 01:36:12] INFO - gw_launcher_lib::handlers::patch_install - get_version_patches 'Global War Dev': 5 patches, 0 missing
+[2026-12-25 01:36:12] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 01:36:12] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 01:36:12] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/75545910/repository/files/data%2Fbg%2Fbg.jpg/raw?ref=master
+[2026-12-25 01:36:12] DEBUG - gw_launcher_lib::service::updater - ServiceUpdater.check, start
+[2026-12-25 01:36:12] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 01:36:12] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 01:36:12] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 01:36:12] INFO - gw_launcher_lib::setup - User data fetched
+[2026-12-25 01:36:12] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 01:36:12] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 01:36:12] DEBUG - reqwest::connect - starting new connection: https://gitlab.com/
+[2026-12-25 01:36:12] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 01:36:12] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 01:36:12] INFO - gw_launcher_lib::handlers::patch_install - Auto-check '0.3 Alpha': 0 patches from index (0 installed)
+[2026-12-25 01:36:12] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 01:36:12] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 01:36:12] INFO - gw_launcher_lib::handlers::patch_install - Auto-check '0.4 Alpha': 0 patches from index (0 installed)
+[2026-12-25 01:36:12] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 01:36:12] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 01:36:12] INFO - gw_launcher_lib::handlers::patch_install - Auto-check 'Global War Dev': 5 patches from index (5 installed)
+[2026-12-25 01:36:12] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 01:36:12] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 01:36:12] INFO - gw_launcher_lib::handlers::patch_install - get_version_patches '0.3 Alpha': loaded 0 patches from index
+[2026-12-25 01:36:12] INFO - gw_launcher_lib::handlers::patch_install - get_version_patches '0.3 Alpha': 0 patches, 0 missing
+[2026-12-25 01:36:12] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 01:36:12] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 01:36:12] INFO - gw_launcher_lib::handlers::patch_install - get_version_patches '0.4 Alpha': loaded 0 patches from index
+[2026-12-25 01:36:12] INFO - gw_launcher_lib::handlers::patch_install - get_version_patches '0.4 Alpha': 0 patches, 0 missing
+[2026-12-25 01:36:12] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 01:36:12] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: 200 updated cache for https://gitlab.com/api/v4/projects/85506224/repository/files/media.json/raw?ref=master
+[2026-12-25 01:36:12] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 01:36:12] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: 200 updated cache for https://gitlab.com/api/v4/projects/85506224/repository/files/news.json/raw?ref=master
+[2026-12-25 01:36:13] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 01:36:13] WARN - gw_launcher_lib::handlers::patch_install - Auto-check: cannot resolve updates repo for 'SecretTrails 2025 OGSR': Release 'SecretTrails 2025 OGSR' not found
+[2026-12-25 01:36:13] WARN - gw_launcher_lib::setup - Auto-check: could not check patches for 'SecretTrails 2025 OGSR'
+[2026-12-25 01:36:13] INFO - gw_launcher_lib::setup - Auto-check: '0.3 Alpha' is up to date
+[2026-12-25 01:36:13] INFO - gw_launcher_lib::setup - Auto-check: '0.4 Alpha' is up to date
+[2026-12-25 01:36:13] INFO - gw_launcher_lib::setup - Auto-check: 'Global War Dev' is up to date
+[2026-12-25 01:36:14] INFO - gw_launcher_lib::service::main - invalidate_releases: cache cleared for 'gitlab'
+[2026-12-25 01:36:14] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 01:36:14] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: 200 updated cache for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 01:36:14] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Updated)
+[2026-12-25 01:36:14] INFO - gw_launcher_lib::service::get_release - refresh_releases: loaded from index with forced revalidation (5 releases)
+[2026-12-25 01:36:15] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 01:36:15] DEBUG - gw_launcher_lib::utils::http_cache - http_cache: fresh hit for https://gitlab.com/api/v4/projects/85506224/repository/files/index.json/raw?ref=master
+[2026-12-25 01:36:15] INFO - gw_launcher_lib::service::index - Release index loaded for provider 'gitlab' (schema=1, 5 releases, cache=Fresh)
+[2026-12-25 01:36:16] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 01:36:17] DEBUG - reqwest::connect - starting new connection: https://api.github.com/
+[2026-12-25 01:36:17] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 01:36:17] INFO - gw_launcher_lib::handlers::process - launch target (Edition("release")): exe "D:\\Games\\GlobalWar\\versions\\Global-War-Dev\\bin\\xrEngine.exe", cwd "D:\\Games\\GlobalWar\\versions\\Global-War-Dev"
+[2026-12-25 01:36:18] DEBUG - reqwest::retry - shouldn't retry!
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("*.git")` converted to regex: `"(?-u)(?i)^.*\\.git$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("*.git/**")` converted to regex: `"(?-u)(?i)^.*\\.git/.*$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob(".gitlab-ci.yml")` converted to regex: `"(?-u)(?i)^\\.gitlab\\-ci\\.yml$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("*/.gitlab-ci.yml")` converted to regex: `"(?-u)(?i)^.*/\\.gitlab\\-ci\\.yml$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob(".editorconfig")` converted to regex: `"(?-u)(?i)^\\.editorconfig$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("*/.editorconfig")` converted to regex: `"(?-u)(?i)^.*/\\.editorconfig$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob(".gitignore")` converted to regex: `"(?-u)(?i)^\\.gitignore$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("*/.gitignore")` converted to regex: `"(?-u)(?i)^.*/\\.gitignore$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob(".gitmodules")` converted to regex: `"(?-u)(?i)^\\.gitmodules$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("*/.gitmodules")` converted to regex: `"(?-u)(?i)^.*/\\.gitmodules$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob(".gitconfig")` converted to regex: `"(?-u)(?i)^\\.gitconfig$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("*/.gitconfig")` converted to regex: `"(?-u)(?i)^.*/\\.gitconfig$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob(".gitattributes")` converted to regex: `"(?-u)(?i)^\\.gitattributes$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("*/.gitattributes")` converted to regex: `"(?-u)(?i)^.*/\\.gitattributes$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("*.pl")` converted to regex: `"(?-u)(?i)^.*\\.pl$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("*.sh")` converted to regex: `"(?-u)(?i)^.*\\.sh$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("utils/**")` converted to regex: `"(?-u)(?i)^utils/.*$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("utils")` converted to regex: `"(?-u)(?i)^utils$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("*.rar")` converted to regex: `"(?-u)(?i)^.*\\.rar$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("*.zig")` converted to regex: `"(?-u)(?i)^.*\\.zig$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("addons/build")` converted to regex: `"(?-u)(?i)^addons/build$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("addons/.zig*")` converted to regex: `"(?-u)(?i)^addons/\\.zig.*$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob(".vscode")` converted to regex: `"(?-u)(?i)^\\.vscode$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob(".vscode/**")` converted to regex: `"(?-u)(?i)^\\.vscode/.*$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("*/.vscode/**")` converted to regex: `"(?-u)(?i)^.*/\\.vscode/.*$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("xrLost.exe")` converted to regex: `"(?-u)(?i)^xrLost\\.exe$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("xrPlay.ini")` converted to regex: `"(?-u)(?i)^xrPlay\\.ini$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("packer.exe")` converted to regex: `"(?-u)(?i)^packer\\.exe$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("gamedata/helpers")` converted to regex: `"(?-u)(?i)^gamedata/helpers$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("gamedata/helpers/**")` converted to regex: `"(?-u)(?i)^gamedata/helpers/.*$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("appdata/*.ltx")` converted to regex: `"(?-u)(?i)^appdata/.*\\.ltx$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("appdata/logs")` converted to regex: `"(?-u)(?i)^appdata/logs$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("appdata/logs/**")` converted to regex: `"(?-u)(?i)^appdata/logs/.*$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("appdata/cache")` converted to regex: `"(?-u)(?i)^appdata/cache$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("appdata/cache/**")` converted to regex: `"(?-u)(?i)^appdata/cache/.*$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("appdata/captures")` converted to regex: `"(?-u)(?i)^appdata/captures$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("appdata/captures/**")` converted to regex: `"(?-u)(?i)^appdata/captures/.*$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("appdata/savedgames")` converted to regex: `"(?-u)(?i)^appdata/savedgames$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("appdata/savedgames/**")` converted to regex: `"(?-u)(?i)^appdata/savedgames/.*$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("appdata/screenshots")` converted to regex: `"(?-u)(?i)^appdata/screenshots$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("appdata/screenshots/**")` converted to regex: `"(?-u)(?i)^appdata/screenshots/.*$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("appdata/shaders_cache")` converted to regex: `"(?-u)(?i)^appdata/shaders_cache$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("appdata/shaders_cache/**")` converted to regex: `"(?-u)(?i)^appdata/shaders_cache/.*$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("appdata/shaders_cache_oxr")` converted to regex: `"(?-u)(?i)^appdata/shaders_cache_oxr$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("appdata/shaders_cache_oxr/**")` converted to regex: `"(?-u)(?i)^appdata/shaders_cache_oxr/.*$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("appdata/launcherdata")` converted to regex: `"(?-u)(?i)^appdata/launcherdata$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("appdata/launcherdata/**")` converted to regex: `"(?-u)(?i)^appdata/launcherdata/.*$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("appdata/cdb_cache")` converted to regex: `"(?-u)(?i)^appdata/cdb_cache$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("appdata/cdb_cache/**")` converted to regex: `"(?-u)(?i)^appdata/cdb_cache/.*$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("appdata/reports")` converted to regex: `"(?-u)(?i)^appdata/reports$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("appdata/reports/**")` converted to regex: `"(?-u)(?i)^appdata/reports/.*$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("appdata/crashreports")` converted to regex: `"(?-u)(?i)^appdata/crashreports$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("appdata/crashreports/**")` converted to regex: `"(?-u)(?i)^appdata/crashreports/.*$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("appdata/cached_dyn_textures")` converted to regex: `"(?-u)(?i)^appdata/cached_dyn_textures$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("appdata/cached_dyn_textures/**")` converted to regex: `"(?-u)(?i)^appdata/cached_dyn_textures/.*$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("gamedata/configs/misc/armament/custom")` converted to regex: `"(?-u)(?i)^gamedata/configs/misc/armament/custom$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("gamedata/configs/misc/armament/custom/**")` converted to regex: `"(?-u)(?i)^gamedata/configs/misc/armament/custom/.*$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("gamedata/configs/faction_editor_config.ltx")` converted to regex: `"(?-u)(?i)^gamedata/configs/faction_editor_config\\.ltx$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("gamedata/configs/faction_editor_config.write.ltx")` converted to regex: `"(?-u)(?i)^gamedata/configs/faction_editor_config\\.write\\.ltx$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("gamedata/configs/creatures/game_relations_custom.ltx")` converted to regex: `"(?-u)(?i)^gamedata/configs/creatures/game_relations_custom\\.ltx$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("gamedata/configs/misc/simulations/default_custom.ltx")` converted to regex: `"(?-u)(?i)^gamedata/configs/misc/simulations/default_custom\\.ltx$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("gamedata/configs/misc/simulation_objects_props_custom.ltx")` converted to regex: `"(?-u)(?i)^gamedata/configs/misc/simulation_objects_props_custom\\.ltx$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("gamedata/configs/misc/squad_descr/custom")` converted to regex: `"(?-u)(?i)^gamedata/configs/misc/squad_descr/custom$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("gamedata/configs/misc/squad_descr/custom/**")` converted to regex: `"(?-u)(?i)^gamedata/configs/misc/squad_descr/custom/.*$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("*.pdb")` converted to regex: `"(?-u)(?i)^.*\\.pdb$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("**/*.pdb")` converted to regex: `"(?-u)(?i)^(?:/?|.*/).*\\.pdb$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("*JSGME*")` converted to regex: `"(?-u)(?i)^.*JSGME.*$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("*.lnk")` converted to regex: `"(?-u)(?i)^.*\\.lnk$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("*.txt")` converted to regex: `"(?-u)(?i)^.*\\.txt$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("installer")` converted to regex: `"(?-u)(?i)^installer$"`
+[2026-12-25 01:36:18] DEBUG - globset - glob `Glob("Compressor")` converted to regex: `"(?-u)(?i)^Compressor$"`
+[2026-12-25 01:36:18] DEBUG - globset - built glob set; 0 literals, 0 basenames, 0 extensions, 0 prefixes, 0 suffixes, 0 required extensions, 71 regexes
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("*.git")` converted to regex: `"(?-u)(?i)^.*\\.git$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("*.git/**")` converted to regex: `"(?-u)(?i)^.*\\.git/.*$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob(".gitlab-ci.yml")` converted to regex: `"(?-u)(?i)^\\.gitlab\\-ci\\.yml$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("*/.gitlab-ci.yml")` converted to regex: `"(?-u)(?i)^.*/\\.gitlab\\-ci\\.yml$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob(".editorconfig")` converted to regex: `"(?-u)(?i)^\\.editorconfig$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("*/.editorconfig")` converted to regex: `"(?-u)(?i)^.*/\\.editorconfig$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob(".gitignore")` converted to regex: `"(?-u)(?i)^\\.gitignore$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("*/.gitignore")` converted to regex: `"(?-u)(?i)^.*/\\.gitignore$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob(".gitmodules")` converted to regex: `"(?-u)(?i)^\\.gitmodules$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("*/.gitmodules")` converted to regex: `"(?-u)(?i)^.*/\\.gitmodules$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob(".gitconfig")` converted to regex: `"(?-u)(?i)^\\.gitconfig$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("*/.gitconfig")` converted to regex: `"(?-u)(?i)^.*/\\.gitconfig$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob(".gitattributes")` converted to regex: `"(?-u)(?i)^\\.gitattributes$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("*/.gitattributes")` converted to regex: `"(?-u)(?i)^.*/\\.gitattributes$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("*.pl")` converted to regex: `"(?-u)(?i)^.*\\.pl$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("*.sh")` converted to regex: `"(?-u)(?i)^.*\\.sh$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("utils/**")` converted to regex: `"(?-u)(?i)^utils/.*$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("utils")` converted to regex: `"(?-u)(?i)^utils$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("*.rar")` converted to regex: `"(?-u)(?i)^.*\\.rar$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("*.zig")` converted to regex: `"(?-u)(?i)^.*\\.zig$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("addons/build")` converted to regex: `"(?-u)(?i)^addons/build$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("addons/.zig*")` converted to regex: `"(?-u)(?i)^addons/\\.zig.*$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob(".vscode")` converted to regex: `"(?-u)(?i)^\\.vscode$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob(".vscode/**")` converted to regex: `"(?-u)(?i)^\\.vscode/.*$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("*/.vscode/**")` converted to regex: `"(?-u)(?i)^.*/\\.vscode/.*$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("xrLost.exe")` converted to regex: `"(?-u)(?i)^xrLost\\.exe$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("xrPlay.ini")` converted to regex: `"(?-u)(?i)^xrPlay\\.ini$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("packer.exe")` converted to regex: `"(?-u)(?i)^packer\\.exe$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("gamedata/helpers")` converted to regex: `"(?-u)(?i)^gamedata/helpers$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("gamedata/helpers/**")` converted to regex: `"(?-u)(?i)^gamedata/helpers/.*$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("appdata/*.ltx")` converted to regex: `"(?-u)(?i)^appdata/.*\\.ltx$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("appdata/logs")` converted to regex: `"(?-u)(?i)^appdata/logs$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("appdata/logs/**")` converted to regex: `"(?-u)(?i)^appdata/logs/.*$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("appdata/cache")` converted to regex: `"(?-u)(?i)^appdata/cache$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("appdata/cache/**")` converted to regex: `"(?-u)(?i)^appdata/cache/.*$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("appdata/captures")` converted to regex: `"(?-u)(?i)^appdata/captures$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("appdata/captures/**")` converted to regex: `"(?-u)(?i)^appdata/captures/.*$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("appdata/savedgames")` converted to regex: `"(?-u)(?i)^appdata/savedgames$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("appdata/savedgames/**")` converted to regex: `"(?-u)(?i)^appdata/savedgames/.*$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("appdata/screenshots")` converted to regex: `"(?-u)(?i)^appdata/screenshots$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("appdata/screenshots/**")` converted to regex: `"(?-u)(?i)^appdata/screenshots/.*$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("appdata/shaders_cache")` converted to regex: `"(?-u)(?i)^appdata/shaders_cache$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("appdata/shaders_cache/**")` converted to regex: `"(?-u)(?i)^appdata/shaders_cache/.*$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("appdata/shaders_cache_oxr")` converted to regex: `"(?-u)(?i)^appdata/shaders_cache_oxr$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("appdata/shaders_cache_oxr/**")` converted to regex: `"(?-u)(?i)^appdata/shaders_cache_oxr/.*$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("appdata/launcherdata")` converted to regex: `"(?-u)(?i)^appdata/launcherdata$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("appdata/launcherdata/**")` converted to regex: `"(?-u)(?i)^appdata/launcherdata/.*$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("appdata/cdb_cache")` converted to regex: `"(?-u)(?i)^appdata/cdb_cache$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("appdata/cdb_cache/**")` converted to regex: `"(?-u)(?i)^appdata/cdb_cache/.*$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("appdata/reports")` converted to regex: `"(?-u)(?i)^appdata/reports$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("appdata/reports/**")` converted to regex: `"(?-u)(?i)^appdata/reports/.*$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("appdata/crashreports")` converted to regex: `"(?-u)(?i)^appdata/crashreports$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("appdata/crashreports/**")` converted to regex: `"(?-u)(?i)^appdata/crashreports/.*$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("appdata/cached_dyn_textures")` converted to regex: `"(?-u)(?i)^appdata/cached_dyn_textures$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("appdata/cached_dyn_textures/**")` converted to regex: `"(?-u)(?i)^appdata/cached_dyn_textures/.*$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("gamedata/configs/misc/armament/custom")` converted to regex: `"(?-u)(?i)^gamedata/configs/misc/armament/custom$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("gamedata/configs/misc/armament/custom/**")` converted to regex: `"(?-u)(?i)^gamedata/configs/misc/armament/custom/.*$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("gamedata/configs/faction_editor_config.ltx")` converted to regex: `"(?-u)(?i)^gamedata/configs/faction_editor_config\\.ltx$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("gamedata/configs/faction_editor_config.write.ltx")` converted to regex: `"(?-u)(?i)^gamedata/configs/faction_editor_config\\.write\\.ltx$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("gamedata/configs/creatures/game_relations_custom.ltx")` converted to regex: `"(?-u)(?i)^gamedata/configs/creatures/game_relations_custom\\.ltx$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("gamedata/configs/misc/simulations/default_custom.ltx")` converted to regex: `"(?-u)(?i)^gamedata/configs/misc/simulations/default_custom\\.ltx$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("gamedata/configs/misc/simulation_objects_props_custom.ltx")` converted to regex: `"(?-u)(?i)^gamedata/configs/misc/simulation_objects_props_custom\\.ltx$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("gamedata/configs/misc/squad_descr/custom")` converted to regex: `"(?-u)(?i)^gamedata/configs/misc/squad_descr/custom$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("gamedata/configs/misc/squad_descr/custom/**")` converted to regex: `"(?-u)(?i)^gamedata/configs/misc/squad_descr/custom/.*$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("*.pdb")` converted to regex: `"(?-u)(?i)^.*\\.pdb$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("**/*.pdb")` converted to regex: `"(?-u)(?i)^(?:/?|.*/).*\\.pdb$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("*JSGME*")` converted to regex: `"(?-u)(?i)^.*JSGME.*$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("*.lnk")` converted to regex: `"(?-u)(?i)^.*\\.lnk$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("*.txt")` converted to regex: `"(?-u)(?i)^.*\\.txt$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("installer")` converted to regex: `"(?-u)(?i)^installer$"`
+[2026-12-25 01:36:24] DEBUG - globset - glob `Glob("Compressor")` converted to regex: `"(?-u)(?i)^Compressor$"`
+[2026-12-25 01:36:24] DEBUG - globset - built glob set; 0 literals, 0 basenames, 0 extensions, 0 prefixes, 0 suffixes, 0 required extensions, 71 regexes
+[2026-12-25 01:39:57] INFO - gw_launcher_lib::handlers::addon_author - addon author: packed levels_0_3_alpha 0.1.0 into 5 asset(s) at C:\Users\ruut\AppData\Roaming\com.ruut.stalker\addon-author\levels_0_3_alpha-0.1.0
+[2026-12-25 01:56:42] INFO - gw_launcher_lib::handlers::window - app_exit: starting graceful shutdown
+[2026-12-25 01:56:42] INFO - gw_launcher_lib::handlers::window - app_exit: graceful shutdown complete, exiting process
