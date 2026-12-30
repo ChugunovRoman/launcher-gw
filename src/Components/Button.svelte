@@ -15,9 +15,9 @@
   };
 </script>
 
-<span
-  role="button"
-  tabindex="0"
+<button
+  type="button"
+  disabled={isDisabled}
   class="btn"
   class:btn_inactive={isDisabled}
   class:btn_red={isRed}
@@ -25,7 +25,7 @@
   style="{style} {sizes[size]}"
   {onclick}>
   {@render children?.()}
-</span>
+</button>
 
 <style>
   .btn {

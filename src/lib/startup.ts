@@ -4,6 +4,7 @@ import { _, locale } from "svelte-i18n";
 
 import {
   configReady,
+  localVersions,
   gameStatus,
   launcherDwnNeedUpdate,
   launcherDwnProgress,
@@ -375,7 +376,7 @@ export function initStartup() {
       if (!firstPassDone) {
         firstPassDone = true;
         void checkAllInstalled(v);
-      } else if (v && !get(patchChecks).get(v)) {
+      } else if (v && get(localVersions).has(v) && !get(patchChecks).get(v)) {
         void checkVersionPatches(v);
       }
     },

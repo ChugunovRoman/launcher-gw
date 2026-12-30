@@ -237,16 +237,24 @@ impl CatalogHttp for NetHttp {
     use tokio::io::AsyncWriteExt;
     let part = part_path(dest);
     let mut attempt = 0u32;
+    let mut stalled = 0u32;
+    let mut best = 0u64;
+    let mut request_full = false;
     loop {
       attempt += 1;
       let offset = tokio::fs::metadata(&part).await.map(|m| m.len()).unwrap_or(0);
+      best = best.max(offset);
+      let requested = if request_full { 0 } else { offset };
       let result: Result<()> = async {
         // A big pack takes long: the total timeout of the shared client is for metadata, the read timeout stays
-        let mut req = crate::utils::http_cache::SHARED_CLIENT.get(url).timeout(Duration::from_secs(12 * 3600));
-        if offset > 0 {
-          req = req.header(reqwest::header::RANGE, format!("bytes={}-", offset));
+        let mut req = crate::utils::http_cache::SHARED_CLIENT.get(url)
+          .header(reqwest::header::ACCEPT_ENCODING, "identity")
+          .header(reqwest::header::CACHE_CONTROL, "no-cache, no-transform")
+          .timeout(Duration::from_secs(12 * 3600));
+        if requested > 0 {
+          req = req.header(reqwest::header::RANGE, format!("bytes={}-", requested));
         }
-        let resp = req.send().await?;
+        let resp = req.send().await.map_err(reqwest::Error::without_url)?;
         check_no_downgrade(url, &resp)?;
         let status = resp.status();
         if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
@@ -256,9 +264,22 @@ impl CatalogHttp for NetHttp {
         if !status.is_success() {
           anyhow::bail!("HTTP {}", status);
         }
-        let append = offset > 0 && status == reqwest::StatusCode::PARTIAL_CONTENT;
-        let mut done = if append { offset } else { 0 };
-        let total = resp.content_length().map(|l| l + done).unwrap_or(0);
+        // A 206 is usable only at the requested offset. Keep the existing
+        // prefix intact on a broken response and ask for a full object next.
+        request_full = true;
+        let mut done = crate::utils::parse_strings::stream_offset(&resp)?;
+        let partial = status == reqwest::StatusCode::PARTIAL_CONTENT;
+        if partial && done != requested {
+          anyhow::bail!("unexpected addon range: requested {}, received {}", requested, done);
+        }
+        request_full = false;
+        let append = done > 0;
+        let range_size = if partial {
+          resp.headers().get(reqwest::header::CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok()).and_then(|v| v.split_once('/')).and_then(|(_, n)| n.parse::<u64>().ok())
+        } else { None };
+        let body_end = resp.content_length().map(|l| l.saturating_add(done)).unwrap_or(0);
+        let total = range_size.unwrap_or(body_end).max(body_end);
         if total > max_bytes {
           return Err(TooBig(format!("{} bytes, the asset of the index is at most {}", total, max_bytes)).into());
         }
@@ -271,8 +292,8 @@ impl CatalogHttp for NetHttp {
           .await?;
         let mut stream = resp.bytes_stream();
         while let Some(chunk) = stream.next().await {
-          let chunk = chunk?;
-          if done + chunk.len() as u64 > max_bytes {
+          let chunk = chunk.map_err(reqwest::Error::without_url)?;
+          if done.saturating_add(chunk.len() as u64) > max_bytes {
             return Err(TooBig(format!("more than {} bytes, the size of the asset of the index", max_bytes)).into());
           }
           file.write_all(&chunk).await?;
@@ -280,6 +301,9 @@ impl CatalogHttp for NetHttp {
           progress(done, total);
         }
         file.flush().await?;
+        if total > 0 && done < total {
+          anyhow::bail!("incomplete addon download: received {} of {} bytes", done, total);
+        }
         Ok(())
       }
       .await;
@@ -294,10 +318,15 @@ impl CatalogHttp for NetHttp {
           log::warn!("addons: download of {} stopped: {:#}", url, e);
           return Err(e.context(format!("GET {}", url)));
         }
-        Err(e) if attempt > crate::consts::MAX_DOWNLOAD_RETRIES => return Err(e.context(format!("GET {}", url))),
+        Err(e) if e.is::<std::io::Error>() => return Err(e.context(format!("writing {:?}", part))),
         Err(e) => {
-          log::warn!("addons: download of {} failed (attempt {}): {:#}", url, attempt, e);
-          tokio::time::sleep(Duration::from_secs(u64::from(attempt.min(5)) * 2)).await;
+          let saved = tokio::fs::metadata(&part).await.map(|m| m.len()).unwrap_or(0);
+          stalled = if saved > best { 0 } else { stalled + 1 };
+          if stalled > crate::consts::MAX_DOWNLOAD_RETRIES || attempt >= crate::consts::MAX_DOWNLOAD_ATTEMPTS_PER_FILE {
+            return Err(e.context(format!("GET {}", url)));
+          }
+          log::warn!("addons: download of {} failed (attempt {}, saved {} bytes): {:#}", url, attempt, saved, e);
+          tokio::time::sleep(Duration::from_secs(u64::from(stalled.clamp(1, 5)) * 2)).await;
         }
       }
     }
@@ -2116,29 +2145,52 @@ async fn fetch_archives(http: &dyn CatalogHttp, ctx: &AddonsContext, catalog: &L
     if let Some(parent) = path.parent() {
       std::fs::create_dir_all(parent).map_err(|e| AddonError::new(ERR_IO, format!("{}: {}", parent.display(), e)))?;
     }
+    // A shutdown may leave a complete .part just before the rename.
+    // Check it before asking a server for an empty range (HTTP 416).
+    let part = part_path(&path);
+    if tokio::fs::metadata(&part).await.is_ok_and(|m| m.len() >= asset.size) {
+      if verify(&part, asset).await.is_ok() {
+        tokio::fs::rename(&part, &path).await.map_err(|e| AddonError::new(ERR_IO, e.to_string()))?;
+        out.push(path);
+        continue;
+      }
+      tokio::fs::remove_file(&part).await.map_err(|e| AddonError::new(ERR_IO, e.to_string()))?;
+    }
     let mut last = String::new();
     let mut code = ERR_DOWNLOAD;
     let mut ok = false;
-    for url in cat::asset_urls(&catalog.index, addon, entry, asset) {
+    let urls = cat::asset_urls(&catalog.index, addon, entry, asset);
+    // A transfer can resume inside download(), even on a fresh install.
+    // Prefer the next mirror. With a single source, allow one clean retry.
+    let mut clean_retry = urls.len() == 1;
+    'sources: for url in urls {
       let report = |done: u64, total: u64| {
         progress(ProgressEvent { id: step.id.clone(), version: step.version.clone(), stage: "download", file: asset.name.clone(), done, total: total.max(asset.size) })
       };
-      match http.download(&url, &path, asset.size.saturating_add(DOWNLOAD_SLACK_BYTES), &report).await {
-        Err(e) => {
-          last = format!("{}: {:#}", url, e);
-          code = ERR_DOWNLOAD;
+      loop {
+        match http.download(&url, &path, asset.size.saturating_add(DOWNLOAD_SLACK_BYTES), &report).await {
+          Err(e) => {
+            last = format!("{}: {:#}", url, e);
+            code = ERR_DOWNLOAD;
+          }
+          Ok(()) => match verify(&path, asset).await {
+            Ok(()) => {
+              ok = true;
+              break 'sources;
+            }
+            Err(why) => {
+              tokio::fs::remove_file(&path).await.map_err(|e| AddonError::new(ERR_IO, e.to_string()))?;
+              last = format!("{}: {}", asset.name, why);
+              code = ERR_CHECKSUM;
+              if clean_retry {
+                clean_retry = false;
+                log::warn!("addons: {}, retrying once from byte zero", last);
+                continue;
+              }
+            }
+          },
         }
-        Ok(()) => match verify(&path, asset).await {
-          Ok(()) => {
-            ok = true;
-            break;
-          }
-          Err(why) => {
-            let _ = std::fs::remove_file(&path);
-            last = format!("{}: {}", asset.name, why);
-            code = ERR_CHECKSUM;
-          }
-        },
+        break;
       }
       log::warn!("addons: {}", last);
     }
@@ -2244,17 +2296,12 @@ async fn install_step(http: &dyn CatalogHttp, ctx: &AddonsContext, catalog: &Loa
   let staging = staging_root.join(format!("{}-{}", step.id, step.version));
   let _ = std::fs::remove_dir_all(&staging);
   std::fs::create_dir_all(&staging).map_err(|e| AddonError::new(ERR_IO, format!("{}: {}", staging.display(), e)))?;
-  let result = stage_and_swap(http, ctx, catalog, step, entry, addon, &archives, &declared, &staging, progress).await;
+  let result = stage_and_swap(http, ctx, catalog, step, entry, addon, &archives, &declared, &staging, progress, revoked).await;
   if staging.exists() {
     let _ = std::fs::remove_dir_all(&staging);
   }
   remove_dir_if_empty(&staging_root);
-  let mut warnings = result?;
-  if let Err(e) = put_into_list(ctx, &step.id, true, revoked) {
-    warnings.push(AddonWarning::new("listNotWritten", &step.id, e.to_string()));
-    return Err(e);
-  }
-  Ok(warnings)
+  result
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2269,6 +2316,7 @@ async fn stage_and_swap(
   declared: &[u64],
   staging: &Path,
   progress: ProgressFn<'_>,
+  revoked: &[String],
 ) -> AResult<Vec<AddonWarning>> {
   for (i, archive) in archives.iter().enumerate() {
     let name = archive.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -2315,7 +2363,7 @@ async fn stage_and_swap(
   std::fs::write(staging.join(MARKER_FILE), json).map_err(|e| AddonError::new(ERR_IO, e.to_string()))?;
 
   progress(ProgressEvent { id: step.id.clone(), version: step.version.clone(), stage: "install", file: String::new(), done: 0, total: 1 });
-  swap_into_place(ctx, &step.id, staging).map(|mut w| {
+  swap_into_place_by(ctx, &step.id, staging, &[SOURCE_INDEX], revoked).map(|mut w| {
     w.splice(0..0, warnings);
     w
   })
@@ -2449,7 +2497,10 @@ pub fn recover_interrupted(ctx: &AddonsContext) -> Vec<String> {
           restored.push(id);
           continue;
         }
-        Err(e) => log::error!("addons: cannot put {:?} back to {:?}: {}", place, target, e),
+        Err(e) => {
+          log::error!("addons: cannot put {:?} back to {:?}: {}", place, target, e);
+          continue;
+        }
       }
     }
     if let Err(e) = std::fs::remove_dir_all(&place) {
@@ -2467,12 +2518,7 @@ pub fn recover_interrupted(ctx: &AddonsContext) -> Vec<String> {
 
 /// `addons\<id>` -> `.trash\<id>-old`, `.staging\...` -> `addons\<id>`, then `.trash` goes; the old folder comes
 /// back when the second rename fails.
-fn swap_into_place(ctx: &AddonsContext, id: &str, staging: &Path) -> AResult<Vec<AddonWarning>> {
-  swap_into_place_by(ctx, id, staging, &[SOURCE_INDEX])
-}
-
-/// [`swap_into_place`] replacing an install of the marker sources `sources` ([`ensure_replaceable_by`]).
-pub(crate) fn swap_into_place_by(ctx: &AddonsContext, id: &str, staging: &Path, sources: &[&str]) -> AResult<Vec<AddonWarning>> {
+pub(crate) fn swap_into_place_by(ctx: &AddonsContext, id: &str, staging: &Path, sources: &[&str], revoked: &[String]) -> AResult<Vec<AddonWarning>> {
   ensure_replaceable_by(ctx, id, sources)?;
   let target = ctx.paths.addons_dir.join(id);
   let trash_root = ctx.paths.addons_dir.join(TRASH_DIR);
@@ -2493,6 +2539,20 @@ pub(crate) fn swap_into_place_by(ctx: &AddonsContext, id: &str, staging: &Path, 
     }
     remove_dir_if_empty(&trash_root);
     return Err(AddonError::new(ERR_IO, format!("{} -> {}: {}", staging.display(), target.display(), e)));
+  }
+  // Only release the old directory once addons.ltx refers to the new files.
+  if let Err(e) = put_into_list(ctx, id, true, revoked) {
+    match std::fs::rename(&target, staging) {
+      Ok(()) => {
+        if let Some(place) = &trash {
+          if let Err(back) = std::fs::rename(place, &target) {
+            log::error!("addons: could not restore {:?}: {}", place, back);
+          }
+        }
+      }
+      Err(back) => log::error!("addons: could not roll back {:?}: {}", target, back),
+    }
+    return Err(e);
   }
   let mut warnings = Vec::new();
   if let Some(place) = trash {

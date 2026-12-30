@@ -1,10 +1,11 @@
 <script lang="ts">
   import { fly, fade } from "svelte/transition";
+  import { _ } from "svelte-i18n";
   import { X } from "lucide-svelte";
 
   let { showModal = $bindable(false), header, children, footer, onClose, maxWidth = "500px" } = $props();
 
-  let dialog: HTMLDialogElement;
+  let dialog = $state<HTMLDialogElement>();
 
   $effect(() => {
     if (showModal) {
@@ -15,6 +16,7 @@
   });
 
   function close() {
+    if (!showModal) return;
     showModal = false;
     if (onClose) onClose();
   }
@@ -32,7 +34,7 @@
         {#if header}
           {@render header()}
         {/if}
-        <div role="button" onclick={close} class="close-btn"><X size={16} /></div>
+        <button type="button" aria-label={$_("app.dlg.close")} onclick={close} class="close-btn"><X size={16} /></button>
       </header>
 
       <main>
@@ -101,6 +103,8 @@
   }
 
   .close-btn {
+    border: 0;
+    background: transparent;
     display: inline-flex;
     padding: 4px;
     cursor: pointer;

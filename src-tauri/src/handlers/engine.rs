@@ -155,8 +155,8 @@ fn engine_ops() -> &'static StdMutex<HashMap<String, EngineOp>> {
 /// Something that can hold a version busy (see `version_busy_reason`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BusyKind {
-  /// Any game session is running (`GameTracker`).
-  Game,
+  /// A different game session is running (`GameTracker`).
+  OtherGames,
   /// Version download/repair: `CancelMap[<name>]`.
   Download,
   /// `UploadCancelMap["patch-install:<name>"]`.
@@ -174,14 +174,6 @@ pub(crate) enum BusyKind {
 pub(crate) async fn version_busy_reason(app: &tauri::AppHandle, version_name: &str, skip: &[BusyKind]) -> Option<&'static str> {
   let checks = |kind: BusyKind| !skip.contains(&kind);
 
-  if checks(BusyKind::Game) {
-    if let Some(tracker) = app.try_state::<Arc<crate::service::game_tracker::GameTracker>>() {
-      if tracker.status().await.running {
-        return Some(ERR_GAME_IS_RUNNING);
-      }
-    }
-  }
-
   let mut aliases = vec![version_name.to_string()];
   if let Some(cfg) = app.try_state::<Arc<Mutex<AppConfig>>>() {
     if let Some(v) = cfg.lock().await.installed_version(version_name) {
@@ -190,6 +182,15 @@ pub(crate) async fn version_busy_reason(app: &tauri::AppHandle, version_name: &s
           aliases.push(alias.clone());
         }
       }
+    }
+  }
+
+  if let Some(tracker) = app.try_state::<Arc<crate::service::game_tracker::GameTracker>>() {
+    let status = tracker.status().await;
+    // try_claim reserves the slot with a blank name until the process starts.
+    if status.running && (checks(BusyKind::OtherGames)
+      || status.version_name.as_ref().is_none_or(|name| name.is_empty() || aliases.contains(name))) {
+      return Some(ERR_GAME_IS_RUNNING);
     }
   }
 
@@ -273,7 +274,11 @@ pub(crate) async fn lock_engine_operation(app: &tauri::AppHandle, version_name: 
   let map = app
     .try_state::<UploadCancelMap>()
     .ok_or_else(|| "Cancel map not initialized".to_string())?;
-  EngineLock::acquire(&map, version_name, op, None).map_err(str::to_string)
+  let lock = EngineLock::acquire(&map, version_name, op, None).map_err(str::to_string)?;
+  if let Some(reason) = version_busy_reason(app, version_name, &[BusyKind::Engine]).await {
+    return Err(reason.to_string());
+  }
+  Ok(lock)
 }
 
 fn is_cancelled(rx: &mut broadcast::Receiver<()>) -> bool {
@@ -325,12 +330,9 @@ pub(crate) fn engine_target_version(v: &Version) -> Option<String> {
 /// else straight from the release's `engine_1` repo through the current
 /// provider's API. Fails when the build is published nowhere.
 pub(crate) async fn resolve_engine_artifacts(service: &Arc<Mutex<Service>>, version_name: &str, engine_version: &str) -> Result<(ApiClient, EngineIndex)> {
-  let (api_client, release) = {
-    let svc = service.lock().await;
-    let api_client = svc.api_client.clone();
-    let release = svc.get_main_release(version_name).await;
-    (api_client, release)
-  };
+  let metadata = service.lock().await.for_install();
+  let release = metadata.get_main_release(version_name).await;
+  let api_client = metadata.api_client;
   let release_name = match &release {
     Ok(r) => {
       if let Some(engine) = r.engine.as_ref().filter(|e| e.version == engine_version) {
@@ -390,7 +392,10 @@ async fn download_engine_asset(
   let mut total = asset.size;
   if total == 0 {
     // Some providers omit the size in the index; ask the server.
-    total = api.get_file_content_size(&asset.url).await.unwrap_or(0);
+    total = tokio::select! {
+      _ = rx.recv() => bail!(ERR_USER_CANCELLED),
+      result = api.get_file_content_size(&asset.url) => result.unwrap_or(0),
+    };
   }
 
   let mut attempt: u32 = 0;
@@ -400,7 +405,10 @@ async fn download_engine_asset(
       bail!(ERR_USER_CANCELLED);
     }
     let result: Result<()> = async {
-      let (mut stream, _) = api.get_blob_by_url_stream(&asset.url, &None).await?;
+      let (mut stream, _) = tokio::select! {
+        _ = rx.recv() => bail!(ERR_USER_CANCELLED),
+        result = crate::providers::Gitlab::rate_limit::during_install(api.get_blob_by_url_stream(&asset.url, &None)) => result?,
+      };
       let mut file = tokio::fs::File::create(dest).await.with_context(|| format!("create {:?}", dest))?;
       let mut received: u64 = 0;
       let mut last_emit = Instant::now();
@@ -410,6 +418,9 @@ async fn download_engine_asset(
           bail!(ERR_USER_CANCELLED);
         }
         let chunk = chunk.context("read chunk")?;
+        if total > 0 && chunk.len() as u64 > total.saturating_sub(received) {
+          bail!("Engine asset exceeds declared size");
+        }
         file.write_all(&chunk).await.context("write chunk")?;
         received += chunk.len() as u64;
         if last_emit.elapsed() >= PROGRESS_EMIT_INTERVAL {
@@ -424,7 +435,7 @@ async fn download_engine_asset(
     .await;
 
     let failure = match result {
-      Err(e) if engine_error_string(&e) == ERR_USER_CANCELLED => {
+      Err(e) if engine_error_string(&e) == ERR_USER_CANCELLED || e.is::<crate::providers::Gitlab::rate_limit::RateLimitExceeded>() => {
         let _ = tokio::fs::remove_file(dest).await;
         return Err(e);
       }
@@ -463,7 +474,8 @@ async fn download_engine_assets(
   let mut paths = Vec::with_capacity(assets.len());
   for (i, asset) in assets.iter().enumerate() {
     log::info!("Engine artifact '{}' ({}/{}) for '{}'", asset.name, i + 1, assets.len(), version_name);
-    let dest = scratch.join(&asset.name);
+    let dest = crate::utils::paths::safe_download_join(scratch, &asset.name).map_err(anyhow::Error::msg)?;
+    anyhow::ensure!(!dest.try_exists()?, "duplicate engine artifact: {}", asset.name);
     download_engine_asset(app, api_client, version_name, asset, &dest, i, assets.len(), cancel_tx).await?;
     paths.push(dest);
   }
@@ -502,6 +514,7 @@ pub(crate) struct EngineRequest<'a> {
   /// regardless (re-downloaded for the new build when the version changes);
   /// removal is `delete_engine_symbols`.
   pub want_symbols: bool,
+  pub force_reinstall: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -525,14 +538,18 @@ pub(crate) struct EnsureOutcome {
 /// `engine:<name>` lock — callers hold it (`lock_engine_operation`,
 /// `EngineLock`). Errors: `ENGINE_NOT_AVAILABLE_FOR_PLATFORM` (no artifacts
 /// for this platform/edition), `USER_CANCELLED`, anything else as context.
-/// The scratch dir `<install>/.engine/<edition>` is removed in every case.
+/// The scratch dir `<install>/.engine/<session>` is removed in every case.
 pub(crate) async fn ensure_engine_version(
   app: &tauri::AppHandle,
   service: &Arc<Mutex<Service>>,
   req: &EngineRequest<'_>,
   cancel_tx: &broadcast::Sender<()>,
 ) -> Result<EnsureOutcome> {
-  let scratch = req.install.join(ENGINE_SCRATCH_DIR).join(req.edition);
+  crate::utils::paths::check_install_path(req.install, Path::new(ENGINE_SCRATCH_DIR))?;
+  let parent = req.install.join(ENGINE_SCRATCH_DIR);
+  std::fs::create_dir_all(&parent)?;
+  let scratch = parent.join(uuid::Uuid::new_v4().to_string());
+  std::fs::create_dir(&scratch)?;
   let result = ensure_engine_version_inner(app, service, req, &scratch, cancel_tx).await;
   if scratch.exists() {
     if let Err(e) = std::fs::remove_dir_all(&scratch) {
@@ -555,7 +572,7 @@ async fn ensure_engine_version_inner(
   let dir = engine_dir_for(req.install, req.edition);
   let flat = target.is_flat_edition(req.edition);
   let current = read_engine_state(&dir);
-  let same_build = current.as_ref().is_some_and(|s| s.version == req.target_version);
+  let same_build = !req.force_reinstall && current.as_ref().is_some_and(|s| s.version == req.target_version);
   let had_symbols = current.as_ref().is_some_and(|s| s.has_symbols());
   let exe_ok = dir.join(game_exe()).is_file();
 
@@ -580,7 +597,11 @@ async fn ensure_engine_version_inner(
     return Ok(EnsureOutcome { changed: true, state });
   }
 
-  let (api_client, engine) = resolve_engine_artifacts(service, req.version_name, req.target_version).await?;
+  let mut lookup_cancel = cancel_tx.subscribe();
+  let (api_client, engine) = tokio::select! {
+    _ = lookup_cancel.recv() => bail!(ERR_USER_CANCELLED),
+    result = resolve_engine_artifacts(service, req.version_name, req.target_version) => result?,
+  };
   let selection = select_engine_assets(&engine.assets, &target, req.edition);
   if need_engine && selection.engine.is_empty() {
     log::error!(
@@ -628,13 +649,17 @@ async fn ensure_engine_version_inner(
 
   // Symbols only: into the existing dir (flat `bin/` or an up-to-date
   // edition dir). Symbols of an older build go first.
+  let paths = if symbols.is_empty() {
+    Vec::new()
+  } else {
+    download_engine_assets(app, &api_client, req.version_name, &symbols, scratch, cancel_tx).await?
+  };
   let mut state = match current {
     Some(s) if same_build => s,
     Some(s) => {
       delete_listed_files(&dir, &s.symbols).with_context(|| format!("delete stale symbols in {:?}", dir))?;
       let mut fresh = EngineDirState::new(req.target_version, req.edition, s.distro.clone());
       fresh.files = s.files;
-      write_engine_state(&dir, &fresh)?;
       fresh
     }
     None => EngineDirState::new(req.target_version, req.edition, selection.distro.clone()),
@@ -643,7 +668,6 @@ async fn ensure_engine_version_inner(
     state.api_version = engine.api_version.clone();
   }
   if !symbols.is_empty() {
-    let paths = download_engine_assets(app, &api_client, req.version_name, &symbols, scratch, cancel_tx).await?;
     let mut progress = extract_progress(app.clone(), req.version_name.to_string(), &paths);
     let dir_task = dir.clone();
     let added = tokio::task::spawn_blocking(move || crate::service::unpack::add_engine_symbols(&dir_task, &paths, &mut progress))
@@ -681,6 +705,7 @@ pub(crate) async fn apply_engine_pin(
     install: Path::new(&v.installed_path),
     target_version: pin_version,
     edition: edition_or_default(v.engine_edition.as_deref()),
+    force_reinstall: false,
     want_symbols: false,
   };
   ensure_engine_version(app, service, &req, cancel_tx).await
@@ -829,6 +854,7 @@ async fn set_engine_edition_inner(
     install: Path::new(&v.installed_path),
     target_version: &target_version,
     edition,
+    force_reinstall: false,
     want_symbols: false,
   };
   let outcome = ensure_engine_version(app, service, &req, cancel_tx).await?;
@@ -875,6 +901,7 @@ async fn download_engine_symbols_inner(
     install: Path::new(&v.installed_path),
     target_version: &target_version,
     edition: edition_or_default(v.engine_edition.as_deref()),
+    force_reinstall: false,
     want_symbols: true,
   };
   ensure_engine_version(app, service, &req, cancel_tx).await?;

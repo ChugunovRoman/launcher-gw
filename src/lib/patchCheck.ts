@@ -25,6 +25,16 @@ export async function checkVersionPatches(versionName: string): Promise<PatchChe
   const running = inflight.get(versionName);
   if (running) return running;
 
+  // An unregistered folder found by the directory scan has no catalog
+  // identity. Passing its folder name to get_version_patches fails at startup.
+  if (get(localVersions).get(versionName)?.origin === "scan") {
+    const result = { patches: [], missing: [] };
+    const checkedAt = Date.now();
+    patchChecks.setItem(versionName, { state: "ok", result, checkedAt });
+    patchCheckResults.setItem(versionName, { count: 0, checkedAt });
+    return result;
+  }
+
   const prev = get(patchChecks).get(versionName);
   patchChecks.setItem(versionName, { ...(prev ?? { checkedAt: 0 }), state: "checking" });
 

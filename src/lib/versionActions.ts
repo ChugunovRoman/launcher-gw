@@ -41,7 +41,7 @@ import {
   withVersionTask,
 } from "./patchInstall";
 import { getAddonsState, type InstalledView } from "./addons";
-import { COFF_FROM_COMPRESSED_SIZE, DownloadStatus } from "../consts";
+import { DownloadStatus } from "../consts";
 import { choosePath } from "../utils/path";
 import { formatSpeedBytesPerSec, parseBytes } from "../utils/dwn";
 
@@ -138,6 +138,8 @@ export function fileErrorText(tr: T, code?: string): string {
       return tr("app.download.errors.sizeMismatch");
     case "UNPACK_FAILED":
       return tr("app.download.errors.unpackFailed");
+    case "WRITE_FAILED":
+      return tr("app.download.errors.writeFailed");
     case "COPY_FAILED":
       return tr("app.download.errors.copyFailed");
     case "VERIFY_FAILED":
@@ -306,17 +308,18 @@ export async function verifyIntegrity(name: string) {
 export async function repairFiles(name: string) {
   await withVersionTask(name, "repair", async () => {
     const report = get(verifyReports).get(name);
-    if (!report || get(repairing)) return;
-    // Labels may look like "name (target)" — the manifest name is the first part.
-    // Engine entries (report.engine_files) are repaired by repair_engine only.
-    const files = [...report.missing, ...report.size_mismatch, ...report.hash_mismatch].map((f) => f.split(" (")[0]);
-    if (files.length === 0) return;
+    if (get(repairing)) return;
+    const resume = get(appConfig).progress_download?.[name]?.repair;
+    const files = report ? [...report.missing, ...report.size_mismatch, ...report.hash_mismatch] : [];
+    if (!resume && files.length === 0) return;
 
     repairing.set(name);
     repairProgress.set(0);
     verifyErrors.delItem(name);
     try {
-      await invoke<void>("start_repair_version", { versionName: name, files });
+      if (resume) await invoke<void>("continue_download_version", { versionName: name });
+      else await invoke<void>("start_repair_version", { versionName: name, files });
+      if (!report) return;
       // Keep the engine part of the report until the engine is repaired.
       if (report.engine_files.length > 0 || report.engine_needs_update) {
         verifyReports.setItem(name, { ...report, missing: [], size_mismatch: [], hash_mismatch: [] });
@@ -326,6 +329,7 @@ export async function repairFiles(name: string) {
     } catch (e: any) {
       verifyErrors.setItem(name, translateBackendError(e, get(_) as any));
     } finally {
+      await invoke<AppConfig>("get_config").then((cfg) => appConfig.set(cfg)).catch(console.error);
       repairing.set(null);
       repairProgress.set(null);
     }
@@ -445,6 +449,8 @@ function applyDownloadError(name: string, error: unknown) {
   if (hasErrorCode(error, "DOWNLOAD_FAILED")) {
     // Some files failed permanently — errored with Retry, NOT a pause.
     updateVersionProgress(name, () => ({ inProgress: false, isStoped: false, status: DownloadStatus.Error }));
+  } else if (hasErrorCode(error, "DOWNLOAD_RESUME_REQUIRED")) {
+    updateVersionProgress(name, () => ({ inProgress: false, isStoped: true, status: DownloadStatus.Pause }));
   } else if (hasErrorCode(error, "DOWNLOAD_ALREADY_RUNNING")) {
     // A download is already running (a Retry raced with it): keep the progress.
   } else if (hasErrorCode(error, "USER_CANCELLED") && !updated?.wasCanceled) {
@@ -475,33 +481,23 @@ export async function startDownload(releaseName: string, engineEdition: string, 
       const m = manifest;
       updateVersionProgress(releaseName, () => ({ manifest: m }));
     } catch (e) {
-      console.error("get_release_manifest failed:", e);
+      setDownloadError(releaseName, translateBackendError(e, get(_) as any));
       return null;
     }
   }
 
-  // Any install/download path is allowed (non-ASCII handled via a subst drive).
-  if (version.download_path === version.installed_path) {
-    check.input1Needed = manifest.compressed_size + manifest.total_size * COFF_FROM_COMPRESSED_SIZE;
-    check.input2Needed = check.input1Needed;
-    const ok = await invoke<boolean>("check_available_disk_space", { path: version.download_path, needed: check.input1Needed });
-    if (!ok) {
-      check.input1Checks = "space";
-      check.input2Checks = "space";
-    }
-  } else {
-    const [ok1, ok2] = await Promise.all([
-      invoke<boolean>("check_available_disk_space", { path: version.installed_path, needed: manifest.total_size }),
-      invoke<boolean>("check_available_disk_space", { path: version.download_path, needed: manifest.compressed_size }),
-    ]);
-    if (!ok1) {
-      check.input1Checks = "space";
-      check.input1Needed = manifest.total_size;
-    }
-    if (!ok2) {
-      check.input2Checks = "space";
-      check.input2Needed = manifest.compressed_size * COFF_FROM_COMPRESSED_SIZE;
-    }
+  try {
+    const [installFree, downloadFree, sameVolume] = await invoke<[number, number, boolean]>("download_space", {
+      install: version.installed_path, downloads: version.download_path,
+    });
+    // The download can outrun extraction, leaving the full queue on disk.
+    check.input1Needed = manifest.total_size + (sameVolume ? manifest.compressed_size : 0);
+    check.input2Needed = sameVolume ? check.input1Needed : manifest.compressed_size;
+    if (installFree < check.input1Needed) check.input1Checks = "space";
+    if (downloadFree < check.input2Needed) check.input2Checks = "space";
+  } catch (e) {
+    setDownloadError(releaseName, translateBackendError(e, get(_) as any));
+    return null;
   }
   if (check.input1Checks || check.input2Checks) return check;
 
@@ -530,6 +526,7 @@ export async function startDownload(releaseName: string, engineEdition: string, 
     });
   } catch (error: any) {
     applyDownloadError(releaseName, error);
+    await refreshSavedDownload(releaseName);
   }
   return null;
 }
@@ -546,6 +543,23 @@ export async function continueDownload(version: Version) {
     await invoke<void>("continue_download_version", { versionName: version.name });
   } catch (error: any) {
     applyDownloadError(version.name, error);
+    await refreshSavedDownload(version.name);
+  }
+}
+
+async function refreshSavedDownload(name: string) {
+  try {
+    const cfg = await invoke<AppConfig>("get_config");
+    appConfig.set(cfg);
+    const v = get(versions).find((v) => v.name === name);
+    if (!v || v.inProgress || v.wasCanceled) return;
+    if (cfg.progress_download?.[name]) {
+      updateVersionProgress(name, () => ({ isStoped: true }));
+    } else {
+      updateVersionProgress(name, () => ({ isStoped: false, status: DownloadStatus.Init }));
+    }
+  } catch (e) {
+    console.error("get_config failed", e);
   }
 }
 
@@ -556,11 +570,20 @@ async function cancelDownloadCmd(releaseName: string) {
 export async function pauseDownload(releaseName: string) {
   await cancelDownloadCmd(releaseName);
   updateVersionProgress(releaseName, () => ({ inProgress: false, isStoped: true }));
+  await refreshSavedDownload(releaseName);
 }
 
 /** Stop and drop the download (deletes the downloaded data). */
 export async function cancelDownload(releaseName: string) {
   await cancelDownloadCmd(releaseName);
+  try {
+    await invoke<void>("remove_install_dir", { versionName: releaseName });
+    await invoke<void>("remove_download_version", { versionName: releaseName });
+  } catch (e) {
+    setDownloadError(releaseName, translateBackendError(e, get(_) as any));
+    return;
+  }
+  setDownloadError(releaseName, null);
   // Fresh state so no stale progress lingers after cancel.
   updateVersionProgress(releaseName, () => ({
     inProgress: false,
@@ -577,15 +600,6 @@ export async function cancelDownload(releaseName: string) {
     filesProgress: new Map(),
     status: DownloadStatus.Init,
   }));
-  // remove_install_dir reads progress_download: it must run BEFORE
-  // remove_download_version / clear_progress_version (which delete that entry).
-  try {
-    await invoke<void>("remove_install_dir", { versionName: releaseName });
-  } catch (e) {
-    console.error("remove_install_dir failed:", e);
-  }
-  await invoke<void>("remove_download_version", { versionName: releaseName });
-  await invoke<void>("clear_progress_version", { versionName: releaseName });
   // Keep the frontend appConfig copy in sync (prepareVersionItem reads progress_download).
   try {
     const cfg = await invoke<AppConfig>("get_config");
@@ -597,15 +611,15 @@ export async function cancelDownload(releaseName: string) {
 
 /** "Add the version name to the path" checkbox. */
 export async function applyAddNamePath(version: Version, addVersionName: boolean) {
-  let ipath = version.installed_path;
-  let dpath = version.download_path;
-  if (addVersionName) {
-    if (!ipath.includes(version.path)) ipath = await join(ipath, version.path);
-    if (!dpath.includes(`${version.path}_data`)) dpath = await join(dpath, `${version.path}_data`);
-  } else {
-    ipath = ipath.replace(version.path, "");
-    dpath = dpath.replace(`${version.path}_data`, "");
-  }
+  const toggle = async (path: string, segment: string) => {
+    const clean = path.replace(/[\\/]+$/, "");
+    const last = Math.max(clean.lastIndexOf("/"), clean.lastIndexOf("\\"));
+    const present = clean.slice(last + 1) === segment;
+    if (addVersionName) return present ? path : join(path, segment);
+    return present ? clean.slice(0, last + 1) : path;
+  };
+  const ipath = await toggle(version.installed_path, version.path);
+  const dpath = await toggle(version.download_path, version.path + "_data");
   updateVersionProgress(version.name, () => ({ installed_path: ipath, download_path: dpath }));
 }
 
@@ -613,7 +627,7 @@ export async function chooseInstallPath(version: Version, addVersionName: boolea
   await choosePath(async (selected) => {
     let path = selected;
     if (addVersionName) path = await join(path, version.path);
-    updateVersionProgress(version.name, () => ({ installed_path: path, download_path: `${path}_data` }));
+    updateVersionProgress(version.name, () => ({ installed_path: path, download_path: addVersionName ? path + "_data" : selected }));
     await warnIfTempPath(path);
   });
 }

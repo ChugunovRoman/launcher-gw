@@ -77,6 +77,9 @@ async fn commit_index_json_inner(api: &(dyn ApiProvider + Send + Sync), json: &s
   // fall back to the raw API and hit the anonymous rate limit), so validate
   // before the commit rather than after the damage.
   let parsed: ReleaseIndex = serde_json::from_str(json).context("index: refusing to commit malformed index JSON")?;
+  for release in &parsed.releases {
+    check_chain(&release.patches)?;
+  }
   if parsed.schema > INDEX_SCHEMA_VERSION {
     bail!(
       "index: refusing to commit, schema {} is newer than this launcher supports ({})",
@@ -301,9 +304,21 @@ async fn collect_release_index(api: &(dyn ApiProvider + Send + Sync)) -> Result<
     let manifest_url = manifest_url_for(api, main);
 
     // Extract size fields + exe_path from the release manifest (CDN, not rate-limited).
-    let manifest_info = extract_manifest_info(&manifest_url).await;
+    let mut manifest_info = extract_manifest_info(&manifest_url).await;
+    if let Some(m) = &mut manifest_info {
+      let checked = api.get_release_assets_sha256(&project_id, &latest.version).await
+        .and_then(|remote| verify_assets(&mut m.files, &remote));
+      if let Err(e) = checked {
+        log::warn!("index: inconsistent package '{}': {:#}", release.name, e);
+        manifest_info = None;
+      }
+    }
     if manifest_info.is_none() {
-      log::warn!("index: cannot fetch manifest for '{}', sizes will be 0", &release.name);
+      log::warn!("index: cannot verify manifest for '{}', keeping previous entry", &release.name);
+      if let Some(old) = old_entries_by_name.get(&normalize_release_name(&release.name)) {
+        release_entries.push(old.clone());
+      }
+      continue;
     }
 
     // Manifest entries by file name — propagate sha256/kind/target into the
@@ -313,8 +328,17 @@ async fn collect_release_index(api: &(dyn ApiProvider + Send + Sync)) -> Result<
       .map(|m| m.files.iter().map(|f| (f.name.as_str(), f)).collect())
       .unwrap_or_default();
 
-    let assets: Vec<IndexAsset> = latest
-      .assets
+    let payloads = match super::get_release::validated_assets(&latest.assets, manifest_info.as_ref()) {
+      Ok(files) => files,
+      Err(e) => {
+        log::warn!("index: incomplete release '{}': {}", release.name, e);
+        if let Some(old) = old_entries_by_name.get(&normalize_release_name(&release.name)) {
+          release_entries.push(old.clone());
+        }
+        continue;
+      }
+    };
+    let assets: Vec<IndexAsset> = payloads
       .iter()
       .map(|a| {
         let mf = manifest_files.get(a.name.as_str()).copied();
@@ -373,7 +397,7 @@ async fn collect_release_index(api: &(dyn ApiProvider + Send + Sync)) -> Result<
               name: a.name.clone(),
               size: a.size.unwrap_or(0),
               url: a.download_link.clone(),
-              sha256: None,
+              sha256: a.sha256.clone(),
               kind: Default::default(),
               target: None,
             }
@@ -382,39 +406,27 @@ async fn collect_release_index(api: &(dyn ApiProvider + Send + Sync)) -> Result<
 
         // Fetch the full patch manifest (CDN, not rate-limited): base_patch
         // for the chain order + per-file sha256/kind/target for the assets.
-        let patch_manifest = extract_patch_manifest(manifest_asset_url.as_deref()).await;
-        let base_patch = patch_manifest.as_ref().and_then(|m| m.base_patch.clone());
-        // Same reason as base_patch: a republish rebuilds every entry from
-        // scratch, so anything not read back from the manifest is lost.
-        let updated_fields = patch_manifest.as_ref().map(|m| m.updated_fields.clone()).unwrap_or_default();
-        // Never downgrade the save-breaking flag on an unreadable manifest: a single
-        // failed CDN fetch would drop the warning for good (this path does NOT set
-        // patches_incomplete, so the carry-over below cannot save it either). Fall
-        // back to whatever was published for this very tag last time.
-        let breaks_saves = match patch_manifest.as_ref() {
-          Some(m) => m.breaks_saves,
-          None => {
-            let previous = old_entries_by_name
-              .get(&normalize_release_name(&release.name))
-              .and_then(|old| old.patches.iter().find(|p| p.tag == rr.tag_name))
-              .map(|p| p.breaks_saves)
-              .unwrap_or(false);
-            log::warn!(
-              "index: manifest of patch '{}' is unreadable, keeping published breaks_saves={}",
-              &rr.tag_name,
-              previous
-            );
-            previous
+        let (patch_manifest, manifest_asset) = match checked_patch(api, &updates_project_id, &rr.tag_name, &rr.assets).await {
+          Ok(m) => m,
+          Err(e) => {
+            log::warn!("index: cannot verify patch '{}': {:#}", rr.tag_name, e);
+            patches_incomplete = true;
+            continue;
           }
         };
-        if let Some(m) = &patch_manifest {
-          let by_name: HashMap<&str, &ReleaseManifestFile> = m.files.iter().map(|f| (f.name.as_str(), f)).collect();
-          for asset in patch_assets.iter_mut() {
-            if let Some(mf) = by_name.get(asset.name.as_str()).copied() {
-              asset.sha256 = mf.sha256.clone();
-              asset.kind = mf.kind;
-              asset.target = mf.target.clone();
-            }
+        let base_patch = patch_manifest.base_patch.clone();
+        let updated_fields = patch_manifest.updated_fields.clone();
+        let breaks_saves = patch_manifest.breaks_saves;
+        patch_assets.retain(|a| a.name == MANIFEST_NAME || patch_manifest.files.iter().any(|f| f.name == a.name));
+        for asset in &mut patch_assets {
+          if asset.name == MANIFEST_NAME {
+            asset.size = manifest_asset.size.unwrap_or_default();
+            asset.sha256 = manifest_asset.sha256.clone();
+          } else if let Some(mf) = patch_manifest.files.iter().find(|f| f.name == asset.name) {
+            asset.size = mf.size;
+            asset.sha256 = mf.sha256.clone();
+            asset.kind = mf.kind;
+            asset.target = mf.target.clone();
           }
         }
 
@@ -428,16 +440,9 @@ async fn collect_release_index(api: &(dyn ApiProvider + Send + Sync)) -> Result<
         let old_patch = old_entries_by_name
           .get(&normalize_release_name(&release.name))
           .and_then(|old| old.patches.iter().find(|p| p.tag == rr.tag_name));
-        let first_party_addons = match patch_manifest.as_ref() {
-          Some(m) => m.first_party_addons.clone(),
-          None => old_patch.map(|p| p.first_party_addons.clone()).unwrap_or_default(),
-        };
-        // Hashes of the official plugin libraries (11 §8.6): same carry-over
-        let first_party_plugins = match patch_manifest.as_ref() {
-          Some(m) => m.first_party_plugins.clone(),
-          None => old_patch.and_then(|p| p.first_party_plugins.clone()),
-        };
-        let engine = match patch_manifest.as_ref().and_then(|m| m.engine.as_ref()) {
+        let first_party_addons = patch_manifest.first_party_addons.clone();
+        let first_party_plugins = patch_manifest.first_party_plugins.clone();
+        let engine = match patch_manifest.engine.as_ref() {
           Some(pin) if !pin.version.is_empty() => match engine_by_version.get(&pin.version) {
             Some(cached) => cached.clone(),
             None => match resolve_engine_index(api, &updates_key, &pin.version).await {
@@ -453,8 +458,6 @@ async fn collect_release_index(api: &(dyn ApiProvider + Send + Sync)) -> Result<
               }
             },
           },
-          // Unreadable manifest: keep the published pin (same as breaks_saves).
-          _ if patch_manifest.is_none() => carry_over_engine(old_patch_engine, None),
           _ => None,
         };
         let engine = with_api_version(engine, old_patch_engine, &mut api_by_engine).await;
@@ -515,6 +518,8 @@ async fn collect_release_index(api: &(dyn ApiProvider + Send + Sync)) -> Result<
     } else {
       patches
     };
+
+    check_chain(&patches).with_context(|| format!("invalid patch chain for {}", release.name))?;
 
     // ---- Engine artifacts (the release's engine_1 repo, plan §4.3) ----
     // Filled only when the main manifest pins an engine version. Legacy
@@ -589,7 +594,7 @@ async fn collect_release_index(api: &(dyn ApiProvider + Send + Sync)) -> Result<
       engine,
       total_files_count: manifest_info.as_ref().map(|m| m.total_files_count).unwrap_or(0),
       total_size: manifest_info.as_ref().map(|m| m.total_size).unwrap_or(0),
-      compressed_size: manifest_info.as_ref().map(|m| m.compressed_size).unwrap_or(0),
+      compressed_size: manifest_info.as_ref().map(|m| super::get_release::compressed_bytes(&m.files, m.compressed_size)).unwrap_or(0),
       first_party_addons,
       first_party_plugins,
       published_at,
@@ -635,12 +640,29 @@ fn apply_dev_managed_fields(mut index: ReleaseIndex, existing: Option<ReleaseInd
 /// releases).  When `force` is true, the check is skipped — required after
 /// deleting a release, otherwise the old entry would block publishing forever.
 pub async fn publish_index(api: &(dyn ApiProvider + Send + Sync), force: bool) -> Result<()> {
+  publish_checked(api, force, None).await
+}
+
+pub(crate) async fn publish_checked(
+  api: &(dyn ApiProvider + Send + Sync), force: bool, expected: Option<(&str, &str, &ReleaseManifest)>,
+) -> Result<()> {
   let _guard = PUBLISH_LOCK.lock().await;
   log::info!("Publishing release index (provider: {}, force={})...", api.id(), force);
   if !force {
     ensure_previous_index_readable(api).await?;
   }
   let index = collect_release_index(api).await?;
+  if let Some((name, tag, manifest)) = expected {
+    let entry = index.releases.iter().find(|r| r.name == name && r.tag == tag)
+      .context("uploaded release not found in the rebuilt index")?;
+    anyhow::ensure!(
+      entry.total_files_count == manifest.total_files_count && entry.total_size == manifest.total_size
+        && entry.compressed_size == manifest.compressed_size && entry.exe_path == manifest.exe_path
+        && entry.assets.len() == manifest.files.len() && manifest.files.iter().all(|f|
+      entry.assets.iter().any(|a| a.name == f.name && a.size == f.size && a.kind == f.kind && a.target == f.target &&
+        f.sha256.as_ref().is_none_or(|hash| a.sha256.as_ref().is_some_and(|s| s.eq_ignore_ascii_case(hash))))),
+      "index: uploaded package does not match the live release");
+  }
 
   // Safety check: refuse to publish if any release of the previously published
   // index would disappear (unless force=true, e.g. after a deliberate
@@ -688,14 +710,65 @@ fn manifest_url_for(api: &(dyn ApiProvider + Send + Sync), main: &Project) -> St
   format!("{}/{}/{}/raw/master/{}", GITHUB_HOST, GITHUB_ORG, main.name, MANIFEST_NAME,)
 }
 
-/// Download a patch manifest (CDN URL) and return it parsed.
-/// Returns `None` on any error (non-fatal — the writer should not abort).
-async fn extract_patch_manifest(manifest_url: Option<&str>) -> Option<ReleaseManifest> {
-  let url = manifest_url?;
-  // Always revalidate (ETag, usually a 304): a manifest re-uploaded within
-  // the raw-file TTL would otherwise be published with its stale content.
-  let cached = crate::utils::http_cache::fetch_force(&crate::utils::http_cache::SHARED_CLIENT, url).await.ok()?;
-  serde_json::from_slice(&cached.bytes).ok()
+// Release links alone do not prove the upload exists. In particular GitLab
+// creates every link before the very first generic-package PUT.
+fn verify_assets(files: &mut [ReleaseManifestFile], remote: &[AssetSha256]) -> Result<()> {
+  for f in files.iter_mut().filter(|f| f.name != MANIFEST_NAME) {
+    let a = remote.iter().find(|a| a.name == f.name).with_context(|| format!("missing asset {}", f.name))?;
+    if let Some(size) = a.size {
+      anyhow::ensure!(size > 0 && (f.size == 0 || f.size == size), "size mismatch: {}", f.name);
+      f.size = size;
+    }
+    if let Some(sha) = &a.sha256 {
+      anyhow::ensure!(sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()), "invalid SHA-256: {}", f.name);
+      anyhow::ensure!(f.sha256.as_ref().is_none_or(|s| s.eq_ignore_ascii_case(sha)), "SHA-256 mismatch: {}", f.name);
+      f.sha256 = Some(sha.clone());
+    }
+    anyhow::ensure!(f.size > 0, "missing size: {}", f.name);
+  }
+  Ok(())
+}
+
+pub(crate) async fn checked_patch(
+  api: &(dyn ApiProvider + Send + Sync), project: &str, tag: &str, assets: &[RepoReleaseAsset],
+) -> Result<(ReleaseManifest, AssetSha256)> {
+  let manifest = assets.iter().find(|a| a.name == MANIFEST_NAME).context("missing manifest.json")?;
+  let remote = if api.is_suppot_subgroups() {
+    api.get_release_assets_sha256(project, tag).await?
+  } else {
+    assets.iter().map(|a| AssetSha256 { name: a.name.clone(), size: a.size, sha256: a.sha256.clone() }).collect()
+  };
+  let reference = remote.iter().find(|a| a.name == MANIFEST_NAME).context("missing uploaded manifest")?;
+  let body = crate::utils::http_cache::fetch_force(&crate::utils::http_cache::SHARED_CLIENT, &manifest.download_link).await?;
+  anyhow::ensure!(!matches!(body.source, crate::utils::http_cache::CacheSource::StaleFallback), "stale patch manifest");
+  let size = body.bytes.len() as u64;
+  let digest = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(&body.bytes));
+  anyhow::ensure!(reference.size.is_none_or(|n| n == size), "patch manifest size mismatch");
+  if let Some(hash) = &reference.sha256 {
+    anyhow::ensure!(digest.eq_ignore_ascii_case(hash), "patch manifest SHA-256 mismatch");
+  }
+  let mut m: ReleaseManifest = serde_json::from_slice(&body.bytes)?;
+  anyhow::ensure!(m.patch_name.as_deref().is_none_or(|s| s.is_empty() || s == tag), "wrong patch tag");
+  crate::handlers::patch_install::reconcile_patch_metadata(&mut m, assets, reference.sha256.is_some())?;
+  verify_assets(&mut m.files, &remote)?;
+  let listed: Vec<_> = assets.iter().filter(|a| a.name != MANIFEST_NAME && (a.name.starts_with("data")
+    || m.files.iter().any(|f| f.name == a.name))).map(|a| crate::providers::dto::ReleaseAssetGit {
+    name: a.name.clone(), size: a.size.unwrap_or_default(), download_link: a.download_link.clone(),
+    platform: crate::providers::dto::ReleasePlatform::Windows,
+  }).collect();
+  super::get_release::validated_assets(&listed, Some(&m)).map_err(anyhow::Error::msg)?;
+  Ok((m, AssetSha256 { name: MANIFEST_NAME.into(), size: Some(size), sha256: Some(digest) }))
+}
+
+fn check_chain(patches: &[IndexPatch]) -> Result<()> {
+  let mut previous = "";
+  let mut seen = std::collections::HashSet::new();
+  for p in patches {
+    anyhow::ensure!(!p.tag.is_empty() && seen.insert(&p.tag) && p.base_patch.as_deref().unwrap_or("") == previous,
+      "index: missing, duplicate or out-of-order patch before '{}'", p.tag);
+    previous = &p.tag;
+  }
+  Ok(())
 }
 
 /// Choose the correct `project_id` argument for provider API calls.
@@ -879,11 +952,12 @@ fn carry_over_engine(old: Option<&EngineIndex>, expected_version: Option<&str>) 
 }
 
 /// Download a release manifest (raw URL) and extract size fields + exe_path.
-/// Returns `None` on any error (non-fatal — the index will just have 0 sizes).
+/// On error the publisher keeps the previous verified release entry.
 async fn extract_manifest_info(manifest_url: &str) -> Option<ReleaseManifest> {
   // Always revalidate (ETag, usually a 304): the main manifest carries the
   // engine pin, and a pin changed minutes ago must reach the index.
   let cached = crate::utils::http_cache::fetch_force(&crate::utils::http_cache::SHARED_CLIENT, manifest_url).await.ok()?;
+  if matches!(cached.source, crate::utils::http_cache::CacheSource::StaleFallback) { return None; }
   serde_json::from_slice(&cached.bytes).ok()
 }
 
@@ -898,7 +972,7 @@ async fn fetch_bg_etag(bg_url: &str) -> Option<String> {
 }
 
 fn is_main_repo(name: &str) -> bool {
-  name.starts_with("main_1") || name.ends_with("main_1")
+  super::get_release::is_main_repo(name)
 }
 
 /// Order patches from base to newest following the `base_patch` chain.
@@ -975,6 +1049,39 @@ pub(crate) fn order_patches_by_chain(patches: Vec<IndexPatch>) -> Vec<IndexPatch
   }
 
   ordered
+}
+
+#[cfg(test)]
+mod publication_tests {
+  use super::*;
+
+  #[test]
+  fn index_rejects_missing_or_replaced_archives() {
+    let mut file = ReleaseManifestFile {
+      name: "data1.zip".into(), size: 12, sha256: Some("a".repeat(64)),
+      kind: crate::handlers::dto::ManifestFileKind::Zip, target: None,
+    };
+    let files = std::slice::from_mut(&mut file);
+    let mut remote = AssetSha256 { name: "data1.zip".into(), size: Some(12), sha256: Some("A".repeat(64)) };
+    verify_assets(files, std::slice::from_ref(&remote)).unwrap();
+    assert!(verify_assets(files, &[]).is_err());
+    remote.size = Some(13);
+    assert!(verify_assets(files, std::slice::from_ref(&remote)).is_err());
+    remote.size = Some(12);
+    remote.sha256 = Some("b".repeat(64));
+    assert!(verify_assets(files, &[remote]).is_err());
+  }
+
+  #[test]
+  fn check_the_complete_chain_before_committing_the_index() {
+    let patch = |tag: &str, base: Option<&str>| -> IndexPatch {
+      serde_json::from_value(serde_json::json!({"tag":tag, "base_patch":base})).unwrap()
+    };
+    check_chain(&[patch("p1", None), patch("p2", Some("p1"))]).unwrap();
+    assert!(check_chain(&[patch("p2", Some("p1"))]).is_err());
+    assert!(check_chain(&[patch("p1", None), patch("p1", Some("p1"))]).is_err());
+    assert!(check_chain(&[patch("p1", None), patch("p2", None)]).is_err());
+  }
 }
 
 #[cfg(test)]
@@ -1064,6 +1171,7 @@ mod engine_section_tests {
     RepoReleaseAsset {
       name: name.to_string(),
       size: Some(10),
+      sha256: None,
       download_link: format!("https://x/{}", name),
     }
   }

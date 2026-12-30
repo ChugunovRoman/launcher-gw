@@ -202,71 +202,38 @@ fn cancel_requested(rx: &mut broadcast::Receiver<()>) -> bool {
   !matches!(rx.try_recv(), Err(broadcast::error::TryRecvError::Empty))
 }
 
-/// Turn the staged faction-editor fragment into the one this patch ships:
-/// keep only the props the developer left ticked, and write it under the
-/// patch tag so several patches can sit side by side in the player's
-/// `appdata/patches`. Returns the props that survived.
-///
-/// `allowed_fields` is `None` when this session has no selection to apply —
-/// the folder was collected in an earlier run of the launcher and picked by
-/// hand — and then everything staged travels. `Some(&[])` is the developer
-/// explicitly unticking everything, and ships nothing. Conflating the two is
-/// what made a re-upload of an already collected folder quietly drop the
-/// settings.
-///
-/// The staged file is left in place: an upload that fails after packing (tag
-/// already exists, network) is retried with the same folder, and deleting the
-/// staging copy here would make that retry silently ship no settings. It is
-/// kept out of the archive by `patch_pack_excludes` instead.
-///
-/// No staged fragment (the patch changes no settings) — `Ok(vec![])`.
-fn finalize_fe_fragment(patch_dir: &Path, tag_name: &str, allowed_fields: Option<&[String]>) -> anyhow::Result<Vec<String>> {
-  use crate::consts::{FE_PATCH_FRAGMENT_STAGING, FE_PATCH_FRAGMENT_SUFFIX};
+// Read either the collector's pending settings or a hand-prepared fragment.
+// Never rewrite the source folder. The selected bytes are injected into the
+// ZIP by the packer, even though appdata/*.ltx normally excludes these paths.
+fn selected_fragment(patch_dir: &Path, tag: &str, allowed: Option<&[String]>) -> anyhow::Result<crate::service::faction_patch::FePatchFragment> {
   use crate::service::faction_patch;
-
+  crate::utils::patch_markers::assert_safe_patch_name(tag)?;
   let dir = crate::utils::patch_markers::patches_dir(patch_dir);
-  let staged = dir.join(FE_PATCH_FRAGMENT_STAGING);
-  if !staged.is_file() {
-    return Ok(Vec::new());
+  let pending = dir.join(crate::consts::FE_PATCH_FRAGMENT_STAGING);
+  crate::utils::paths::check_install_path(patch_dir, pending.strip_prefix(patch_dir)?)?;
+  let file = if pending.try_exists()? { pending } else { dir.join(faction_patch::fragment_file_name(tag)) };
+  crate::utils::paths::check_install_path(patch_dir, file.strip_prefix(patch_dir)?)?;
+  if file.try_exists()? {
+    anyhow::ensure!(fs::metadata(&file)?.is_file(), "Invalid patch settings path: {}", file.display());
   }
-
-  // Re-read through the same validator the player's launcher will use, so an
-  // unusable fragment is caught here rather than on a thousand machines.
-  let fragment = faction_patch::read_fragment(&staged)?.unwrap_or_default();
-  let fragment = match allowed_fields {
+  let fragment = faction_patch::read_fragment(&file)?.unwrap_or_default();
+  Ok(match allowed {
     Some(fields) => fragment.retain_fields(fields),
     None => fragment,
-  };
-  if fragment.is_empty() {
-    return Ok(Vec::new());
-  }
-
-  crate::utils::patch_markers::assert_safe_patch_name(tag_name)?;
-  let final_path = dir.join(faction_patch::fragment_file_name(tag_name));
-
-  // Only now that a replacement is certain: sweeping earlier would also wipe
-  // a correct fragment left by a previous upload of this folder whenever this
-  // run ends up writing nothing. Reached only when the staging file proves the
-  // folder came out of the collector, so pointing the uploader at a real game
-  // install cannot sweep the fragments of the patches installed there.
-  if let Ok(entries) = fs::read_dir(&dir) {
-    for entry in entries.flatten() {
-      let name = entry.file_name().to_string_lossy().into_owned();
-      if name != FE_PATCH_FRAGMENT_STAGING && name.ends_with(FE_PATCH_FRAGMENT_SUFFIX) {
-        fs::remove_file(entry.path()).ok();
-      }
-    }
-  }
-
-  fs::write(&final_path, faction_patch::render_fragment(&fragment))?;
-
-  Ok(fragment.fields)
+  })
 }
 
-/// What must never end up inside the patch archive: the staging fragment
-/// (`finalize_fe_fragment` writes the real one under the patch tag) and the
-/// output folder itself, which sits in the very folder being packed — without
-/// this, re-packing a patch would bundle the previous archive into the new one.
+pub(super) fn pack_fragment(dir: &Path, tag: &str, fields: &[String]) -> anyhow::Result<Option<(std::path::PathBuf, Vec<u8>, Vec<String>)>> {
+  use crate::service::faction_patch;
+  let fragment = selected_fragment(dir, tag, Some(fields))?;
+  if fragment.is_empty() { return Ok(None); }
+  anyhow::ensure!(fragment.fields == fields, "Patch settings changed during packaging");
+  let name = crate::utils::patch_markers::patches_dir(Path::new("")).join(faction_patch::fragment_file_name(tag));
+  Ok(Some((name, faction_patch::render_fragment(&fragment), fragment.fields)))
+}
+
+/// Exclude both the staging fragment and the packer's own output directory.
+/// Only the selected, named fragment is injected into the archive.
 fn patch_pack_excludes() -> Vec<String> {
   use crate::consts::{APPDATA_DIR, FE_PATCH_FRAGMENT_STAGING, PATCHES_DIR_NAME, PATCH_ARCHIVE_DIR};
   vec![
@@ -280,13 +247,10 @@ fn patch_pack_excludes() -> Vec<String> {
 /// `sha256sum -c` and `certutil -hashfile` output can be checked against.
 /// The per-part hashes are already in the manifest; this is for the developer
 /// verifying a hand-made re-upload, so it covers `manifest.json` too.
-fn write_pack_checksums(pack_dir: &Path, assets: &[ReleaseManifestFile]) -> anyhow::Result<()> {
+pub(super) fn write_pack_checksums(pack_dir: &Path, assets: &[ReleaseManifestFile]) -> anyhow::Result<()> {
   let mut out = String::new();
   for asset in assets {
     let path = pack_dir.join(&asset.name);
-    if !path.is_file() {
-      continue;
-    }
     // Reuse the hash the packer already computed; only the manifest needs one.
     let sha = match &asset.sha256 {
       Some(sha) => sha.clone(),
@@ -294,6 +258,8 @@ fn write_pack_checksums(pack_dir: &Path, assets: &[ReleaseManifestFile]) -> anyh
     };
     out.push_str(&format!("{} *{}\n", sha, asset.name));
   }
+  let sha = crate::utils::hash::sha256_file(&pack_dir.join(MANIFEST_NAME), None, None)?;
+  out.push_str(&format!("{} *{}\n", sha, MANIFEST_NAME));
   std::fs::write(pack_dir.join(crate::consts::PATCH_ARCHIVE_SHA_FILE), out)?;
   Ok(())
 }
@@ -575,6 +541,122 @@ pub async fn upload_patch(
   reply
 }
 
+const PUBLISHED: &str = ".gw-patch-published.json";
+
+#[derive(Serialize, serde::Deserialize)]
+struct PublishedPatch {
+  tag: String,
+  manifest_sha256: String,
+  // Recorded only after create_release succeeded. A retry may fill missing
+  // assets in this release, never adopt a pre-existing remote release.
+  #[serde(default)]
+  pending: Option<(String, String)>,
+}
+
+fn previous_patch(dir: &Path, tag: &str) -> anyhow::Result<Option<crate::handlers::dto::ReleaseManifest>> {
+  let rel = Path::new(crate::consts::PATCH_ARCHIVE_DIR).join(MANIFEST_NAME);
+  crate::utils::paths::check_install_path(dir, &rel)?;
+  let path = dir.join(rel);
+  if !path.try_exists()? { return Ok(None); }
+  let m: crate::handlers::dto::ReleaseManifest = serde_json::from_slice(&fs::read(path)?)?;
+  Ok((m.patch_name.as_deref() == Some(tag)).then_some(m))
+}
+
+// A directory already published under this tag must produce the exact same
+// manifest and archives on the second mirror. Keep its known-good pack on
+// disk when a changed checkout or another selection would change the bytes.
+pub(super) fn check_published(dir: &Path, tag: &str, json: &str) -> Result<(), String> {
+  let path = dir.join(PUBLISHED);
+  if !path.try_exists().map_err(|e| e.to_string())? { return Ok(()); }
+  crate::utils::paths::check_install_path(dir, Path::new(PUBLISHED)).map_err(|e| e.to_string())?;
+  let prior: PublishedPatch = serde_json::from_slice(&fs::read(path).map_err(|e| e.to_string())?)
+    .map_err(|e| e.to_string())?;
+  if prior.tag == tag && prior.manifest_sha256 != crate::service::pack_snapshot::job_id(json) {
+    return Err("UPLOAD_MANIFEST_CHANGED".into());
+  }
+  Ok(())
+}
+
+fn remember_published(dir: &Path, tag: &str, json: &[u8]) -> anyhow::Result<()> {
+  save_receipt(dir, tag, json, None)
+}
+
+fn save_receipt(dir: &Path, tag: &str, json: &[u8], pending: Option<(String, String)>) -> anyhow::Result<()> {
+  let receipt = PublishedPatch {
+    tag: tag.to_owned(),
+    manifest_sha256: crate::service::pack_snapshot::job_id(std::str::from_utf8(json)?),
+    pending,
+  };
+  crate::utils::paths::check_install_path(dir, Path::new(PUBLISHED))?;
+  let path = dir.join(format!(".gw-patch-{}.tmp", uuid::Uuid::new_v4()));
+  fs::write(&path, serde_json::to_vec_pretty(&receipt)?)?;
+  crate::service::unpack::replace_file(&path, &dir.join(PUBLISHED))?;
+  Ok(())
+}
+
+fn can_resume(dir: &Path, tag: &str, provider: &str, project: &str) -> anyhow::Result<bool> {
+  let path = dir.join(PUBLISHED);
+  if !path.try_exists()? { return Ok(false); }
+  crate::utils::paths::check_install_path(dir, Path::new(PUBLISHED))?;
+  let receipt: PublishedPatch = serde_json::from_slice(&fs::read(path)?)?;
+  Ok(receipt.tag == tag && receipt.pending.is_some_and(|(p, id)| p == provider && id == project))
+}
+
+// Publication dates change when a release is re-created. Follow base_patch
+// links instead. Do not extend an incomplete or branching release chain.
+fn chain_tip(links: Vec<(String, Option<String>)>) -> anyhow::Result<Option<String>> {
+  let mut children = std::collections::HashMap::new();
+  let mut tags = std::collections::HashSet::new();
+  for (tag, base) in links {
+    anyhow::ensure!(!tag.is_empty() && tags.insert(tag.clone()), "Duplicate patch tag: {}", tag);
+    anyhow::ensure!(children.insert(base.unwrap_or_default(), tag).is_none(), "Ambiguous patch chain");
+  }
+  let mut tip = String::new();
+  while let Some(next) = children.remove(&tip) { tip = next; }
+  anyhow::ensure!(children.is_empty(), "Missing or circular patch dependency");
+  Ok((!tip.is_empty()).then_some(tip))
+}
+
+fn matching_uploads(
+  expected: &[ReleaseManifestFile], remote: &[crate::providers::dto::AssetSha256],
+) -> anyhow::Result<std::collections::HashSet<String>> {
+  let mut matched = std::collections::HashSet::new();
+  for asset in remote {
+    let same = expected.iter().any(|f| f.name == asset.name && asset.size.is_none_or(|n| n == f.size)
+      && f.sha256.as_ref().zip(asset.sha256.as_ref()).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b)));
+    anyhow::ensure!(same && matched.insert(asset.name.clone()), "Unexpected remote patch asset: {}", asset.name);
+  }
+  Ok(matched)
+}
+
+fn restore_inputs(
+  saved: &patch_collect::PatchSource,
+  previous: Option<&crate::handlers::dto::ReleaseManifest>,
+  base_patch: Option<&str>,
+  deleted: &mut Vec<String>,
+  base_tag: &mut Option<String>,
+  fields: &mut Option<Vec<String>>,
+) -> anyhow::Result<()> {
+  if let Some(old) = previous {
+    anyhow::ensure!(old.base_patch.as_deref() == base_patch, "Patch chain mismatch: expected {:?}, found {:?}", old.base_patch, base_patch);
+    if fields.is_none() { *fields = Some(old.updated_fields.clone()); }
+    if deleted.is_empty() { *deleted = old.deleted_files.clone(); }
+    if base_tag.is_none() { *base_tag = old.base_release_tag.clone(); }
+  }
+  if !saved.deleted_files.is_empty() {
+    if !deleted.is_empty() {
+      deleted.sort();
+      anyhow::ensure!(*deleted == saved.deleted_files, "Conflicting patch deletions");
+    }
+    *deleted = saved.deleted_files.clone();
+  }
+  if let Some(tag) = &saved.base_tag {
+    anyhow::ensure!(base_tag.as_ref().is_none_or(|v| v == tag), "Conflicting patch source tag");
+    *base_tag = Some(tag.clone());
+  }
+  Ok(())
+}
+
 /// Body of [`upload_patch`], split into stages. Every failure is reported by
 /// `reporter.fail` (stage event + log) before it is returned.
 #[allow(clippy::too_many_arguments)]
@@ -587,9 +669,9 @@ async fn run_upload_patch(
   patch_dir: &str,
   game_source_dir: Option<String>,
   snapshot_source_dir: Option<String>,
-  deleted_files: Vec<String>,
-  base_release_tag: Option<String>,
-  updated_fields: Option<Vec<String>>,
+  mut deleted_files: Vec<String>,
+  mut base_release_tag: Option<String>,
+  mut updated_fields: Option<Vec<String>>,
   engine_version: Option<String>,
 ) -> Result<PatchUploadResult, StageFailure<PatchUploadStage>> {
   use PatchUploadStage as Stage;
@@ -631,13 +713,25 @@ async fn run_upload_patch(
   if !Path::new(patch_dir).is_dir() {
     return Err(reporter.fail(Stage::Prepare, format!("Patch dir does not exist: {}", patch_dir), None));
   }
+  crate::utils::patch_markers::assert_safe_patch_name(&tag_name)
+    .map_err(|e| reporter.fail(Stage::Prepare, e.to_string(), None))?;
+  if tag_name.starts_with('.') || !git2::Reference::is_valid_name(&format!("refs/tags/{}", tag_name)) {
+    return Err(reporter.fail(Stage::Prepare, "Invalid patch tag", None));
+  }
+  let _source_guard = super::compress::PackGuard::acquire(Path::new(patch_dir))
+    .map_err(|e| reporter.fail(Stage::Prepare, e, None))?;
+  let saved = patch_collect::PatchSource::load(Path::new(patch_dir))
+    .map_err(|e| reporter.fail(Stage::Prepare, e.to_string(), None))?.unwrap_or_default();
+  let prior = previous_patch(Path::new(patch_dir), &tag_name)
+    .map_err(|e| reporter.fail(Stage::Prepare, e.to_string(), None))?;
   if let Some(base) = &snapshot_source_dir {
     crate::service::pack_snapshot::Plan::new(tag_name.clone(), Path::new(base))
       .map_err(|e| reporter.fail(Stage::Prepare, e, None))?;
   }
   // A hand-typed pin becomes a tag lookup and a cache dir name on the
   // player's side: reject anything that cannot be one.
-  let manual_engine_pin = engine_detect::normalize_manual_pin(engine_version.as_deref()).map_err(|code| {
+  let prior_pin = prior.as_ref().and_then(|m| m.engine.as_ref()).map(|e| e.version.as_str());
+  let manual_engine_pin = engine_detect::normalize_manual_pin(engine_version.as_deref().filter(|v| !v.trim().is_empty()).or(prior_pin)).map_err(|code| {
     reporter.fail(
       Stage::Prepare,
       format!("Invalid engine version '{}'", engine_version.as_deref().unwrap_or("")),
@@ -684,29 +778,25 @@ async fn run_upload_patch(
     reporter.fail(Stage::Prepare, e.to_string(), None)
   })?;
   let already_exists = repo_releases.iter().any(|r| r.tag_name == tag_name);
-  // A patch is never its own base: its own release (a leftover of an
-  // interrupted upload) is not a candidate. Newest by publication date —
-  // GitHub's created_at is the tagged commit's date, equal for all patches.
-  let base_patch = repo_releases
-    .iter()
-    .filter(|r| r.tag_name != tag_name)
-    .max_by(|a, b| a.release_date().cmp(b.release_date()))
-    .map(|r| r.tag_name.clone());
+  let pack_dir = Path::new(patch_dir).join(crate::consts::PATCH_ARCHIVE_DIR);
+  if already_exists && !can_resume(&pack_dir, &tag_name, api.id(), &project_id)
+    .map_err(|e| reporter.fail(Stage::Prepare, e.to_string(), None))?
+  {
+    return Err(reporter.fail(Stage::Prepare, format!("Release '{}' already exists", tag_name), Some(crate::consts::ERR_RELEASE_EXISTS)));
+  }
+  let mut links = Vec::new();
+  for release in repo_releases.iter().filter(|r| r.tag_name != tag_name) {
+    let (m, _) = crate::service::index_publisher::checked_patch(api, &project_id, &release.tag_name, &release.assets)
+      .await.map_err(|e| reporter.fail(Stage::Prepare, format!("{}: {:#}", release.tag_name, e), None))?;
+    links.push((release.tag_name.clone(), m.base_patch));
+  }
+  let base_patch = chain_tip(links).map_err(|e| reporter.fail(Stage::Prepare, e.to_string(), None))?;
+  restore_inputs(&saved, prior.as_ref(), base_patch.as_deref(), &mut deleted_files, &mut base_release_tag, &mut updated_fields)
+    .map_err(|e| reporter.fail(Stage::Prepare, e.to_string(), None))?;
   if let Some(bp) = &base_patch {
     reporter.log(format!("Base patch: {}", bp));
   } else {
     reporter.log("First patch after full release".to_string());
-  }
-
-  // Ensure the updates repo has at least one commit so that
-  // create_tag (GitLab, which needs ref=master) and create_release
-  // (GitHub, which needs target_commitish) work on freshly created
-  // empty repos.
-  if base_patch.is_none() {
-    reporter.log("Initializing empty updates repo ...".to_string());
-    let _ = api
-      .add_file_to_repo(&project_id, ".gitkeep", "", "Initialize updates repo", DEFAULT_BRANCH)
-      .await;
   }
 
   // Engine pin (fixes plan §1.2): a patch that changes engine binaries
@@ -746,9 +836,9 @@ async fn run_upload_patch(
   // ------------------------------------------------------------------
   // Name the faction-editor fragment after the patch and drop the props the
   // developer unticked. The collector could not do this: the patch tag only
-  // exists here. Failure is not fatal — the patch itself still ships.
+  // exists here. Invalid settings must not be silently dropped.
   reporter.start(Stage::FeFragment);
-  let fe_updated_fields = match finalize_fe_fragment(Path::new(patch_dir), &tag_name, updated_fields.as_deref()) {
+  let fe_updated_fields = match selected_fragment(Path::new(patch_dir), &tag_name, updated_fields.as_deref()).map(|fragment| fragment.fields) {
     Ok(fields) => {
       if !fields.is_empty() {
         reporter.log(format!("Faction editor settings in this patch: {}", fields.join(", ")));
@@ -767,9 +857,7 @@ async fn run_upload_patch(
       fields
     }
     Err(e) => {
-      reporter.warn(Stage::FeFragment, format!("Faction editor settings were skipped: {}", e), None);
-      reporter.done(Stage::FeFragment);
-      Vec::new()
+      return Err(reporter.fail(Stage::FeFragment, e.to_string(), None));
     }
   };
 
@@ -804,7 +892,6 @@ async fn run_upload_patch(
   reporter.start(Stage::Packing);
   // Next to the patch, not in %TEMP%: a failed or partial upload then leaves
   // a ready archive the developer can re-upload by hand.
-  let pack_dir = Path::new(patch_dir).join(crate::consts::PATCH_ARCHIVE_DIR);
   let pack_dir_str = pack_dir.to_string_lossy().into_owned();
 
   let patch_meta = PatchMeta {
@@ -871,22 +958,23 @@ async fn run_upload_patch(
     None
   };
 
-  // The patch manifest itself is uploaded as a release asset (NOT committed
-  // into the repo: full releases already own the single manifest.json path).
-  // kind = Manifest so installers skip it as data; sha256 stays None.
-  let manifest_size = fs::metadata(pack_dir.join(MANIFEST_NAME)).map(|m| m.len()).unwrap_or(0);
+  // Check the exact bytes that are about to be published, including the manifest.
+  let _pack_lock = super::compress::PackGuard::acquire(&pack_dir)
+    .map_err(|e| reporter.fail(Stage::Packing, e, None))?;
+  let json = fs::read(pack_dir.join(MANIFEST_NAME)).map_err(|e| reporter.fail(Stage::Packing, e.to_string(), None))?;
+  if serde_json::to_vec_pretty(&manifest).map_err(|e| reporter.fail(Stage::Packing, e.to_string(), None))? != json {
+    return Err(reporter.fail(Stage::Packing, "UPLOAD_MANIFEST_CHANGED", None));
+  }
+  super::upload_v2::preflight(&pack_dir, &manifest, true).await
+    .map_err(|e| reporter.fail(Stage::Packing, e, None))?;
   manifest.files.push(ReleaseManifestFile {
     name: MANIFEST_NAME.to_string(),
-    size: manifest_size,
-    sha256: None,
+    size: json.len() as u64,
+    sha256: Some(format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(&json))),
     kind: crate::handlers::dto::ManifestFileKind::Manifest,
     target: None,
   });
 
-  if let Err(e) = write_pack_checksums(&pack_dir, &manifest.files) {
-    // Only a convenience for a manual re-upload; never worth failing on.
-    log::warn!("cannot write patch checksums: {}", e);
-  }
   reporter.log(format!("Patch archive: {}", pack_dir_str));
 
   let _ = app.emit(
@@ -910,15 +998,9 @@ async fn run_upload_patch(
   // 5. Create tag + release.
   // ------------------------------------------------------------------
   reporter.start(Stage::CreateRelease);
-  if already_exists {
-    reporter.log(format!("Tag '{}' already exists (retry after interrupted upload), skipping tag creation", &tag_name));
-  } else {
-    reporter.log(format!("Creating tag '{}' in updates repo ...", &tag_name));
-    if let Err(e) = api.create_tag(&project_id, &tag_name, DEFAULT_BRANCH).await {
-      reporter.warn(Stage::CreateRelease, format!("create_tag '{}' failed (may already exist): {}", &tag_name, e), None);
-    }
+  if cancel_requested(&mut cancel_rx) {
+    return Err(reporter.fail(Stage::CreateRelease, "Upload cancelled", Some(crate::consts::ERR_USER_CANCELLED)));
   }
-
   let first_assets: Vec<CreateReleaseAsset> = manifest
     .files
     .iter()
@@ -931,26 +1013,31 @@ async fn run_upload_patch(
     })
     .collect();
 
-  reporter.log(format!("Creating release '{}' ...", &tag_name));
-  let created_release = match api.create_release(&project_id, &tag_name, first_assets).await {
-    Ok(r) => r,
-    Err(e) => {
-      if already_exists {
-        return Err(reporter.fail(
-          Stage::CreateRelease,
-          format!(
-            "Release '{}' already exists from a previous interrupted upload. \
-             Delete the release and tag '{}' manually in the updates repo, then retry. \
-             Original error: {}",
-            &tag_name, &tag_name, e
-          ),
-          Some(crate::consts::ERR_RELEASE_EXISTS),
-        ));
-      }
-      return Err(reporter.fail(Stage::CreateRelease, format!("create_release '{}' failed: {}", &tag_name, e), None));
+  let mut uploaded = std::collections::HashSet::new();
+  let upload_template = if already_exists {
+    let remote = api.get_release_assets_sha256(&project_id, &tag_name).await
+      .map_err(|e| reporter.fail(Stage::CreateRelease, e.to_string(), None))?;
+    uploaded = matching_uploads(&manifest.files, &remote)
+      .map_err(|e| reporter.fail(Stage::CreateRelease, e.to_string(), None))?;
+    api.ensure_release_asset_links(&project_id, &tag_name, &first_assets).await
+      .map_err(|e| reporter.fail(Stage::CreateRelease, e.to_string(), None))?;
+    api.get_release_upload_url(&project_id, &tag_name).await
+      .map_err(|e| reporter.fail(Stage::CreateRelease, e.to_string(), None))?
+  } else {
+    if base_patch.is_none() {
+      let _ = api.add_file_to_repo(&project_id, ".gitkeep", "", "Initialize updates repo", DEFAULT_BRANCH).await;
     }
+    reporter.log(format!("Creating tag '{}' in updates repo ...", &tag_name));
+    if let Err(e) = api.create_tag(&project_id, &tag_name, DEFAULT_BRANCH).await {
+      reporter.warn(Stage::CreateRelease, format!("create_tag '{}' failed (may already exist): {}", &tag_name, e), None);
+    }
+    reporter.log(format!("Creating release '{}' ...", &tag_name));
+    let created = api.create_release(&project_id, &tag_name, first_assets).await
+      .map_err(|e| reporter.fail(Stage::CreateRelease, format!("create_release '{}' failed: {}", &tag_name, e), None))?;
+    save_receipt(&pack_dir, &tag_name, &json, Some((api.id().to_owned(), project_id.clone())))
+      .map_err(|e| reporter.fail(Stage::CreateRelease, e.to_string(), None))?;
+    created.upload_url
   };
-  let upload_template = created_release.upload_url;
   reporter.done(Stage::CreateRelease);
 
   // ------------------------------------------------------------------
@@ -972,7 +1059,10 @@ async fn run_upload_patch(
     // Upload + server-side hash verification loop: on a mismatch the remote
     // asset is deleted and re-uploaded, up to MAX_UPLOAD_VERIFY_RETRIES times.
     let mut verify_attempts: u32 = 0;
-    loop {
+    if uploaded.contains(&asset_name) {
+      reporter.log(format!("File {} already verified on server", &asset_name));
+    }
+    while !uploaded.contains(&asset_name) {
       // Cancel check before each attempt.
       if cancel_requested(&mut cancel_rx) {
         return Err(reporter.fail(
@@ -1020,12 +1110,12 @@ async fn run_upload_patch(
       };
 
       emit_file_status(&reporter.target, &asset_name, UploadFileStatus::Verifying);
-      match api.get_uploaded_asset_sha256(&project_id, &tag_name, &asset_name).await {
-        Ok(Some(remote)) if remote.eq_ignore_ascii_case(expected) => {
+      match super::upload_v2::uploaded_hash(api, &project_id, &tag_name, &asset_name).await {
+        Ok(remote) if remote.eq_ignore_ascii_case(expected) => {
           reporter.log(format!("File {}: sha256 verified on server", &asset_name));
           break;
         }
-        Ok(Some(remote)) => {
+        Ok(remote) => {
           verify_attempts += 1;
           if verify_attempts > crate::consts::MAX_UPLOAD_VERIFY_RETRIES {
             return Err(reporter.fail(
@@ -1047,14 +1137,7 @@ async fn run_upload_patch(
           }
           emit_file_status(&reporter.target, &asset_name, UploadFileStatus::Retrying);
         }
-        Ok(None) => {
-          reporter.log(format!("File {}: server returned no sha256, verification skipped", &asset_name));
-          break;
-        }
-        Err(e) => {
-          log::warn!("Cannot fetch server sha256 of '{}': {} — verification skipped", &asset_name, e);
-          break;
-        }
+        Err(e) => return Err(reporter.fail(Stage::Upload, e.to_string(), None)),
       }
     }
 
@@ -1065,6 +1148,8 @@ async fn run_upload_patch(
     reporter.log(format!("File {} uploaded successful !", &asset_name));
   }
 
+  remember_published(&pack_dir, &tag_name, &json)
+    .map_err(|e| reporter.fail(Stage::Upload, e.to_string(), None))?;
   reporter.log(format!("Patch '{}' uploaded successful !", &tag_name));
   if let Err(e) = crate::service::pack_snapshot::uploaded(app, snapshot_id) {
     reporter.warn(Stage::Upload, format!("Snapshot queue: {e}"), None);
@@ -1109,7 +1194,7 @@ async fn run_upload_patch(
             },
           );
         };
-        patch_collect::tag_game_repos(Path::new(&source), &tag, &on_repo)
+        patch_collect::tag_game_repos(Path::new(&source), &tag, &saved.commits, &on_repo)
       })
       .await
       .map_err(|e| reporter.fail(Stage::TagRepos, e.to_string(), None))?;
@@ -1159,6 +1244,69 @@ async fn run_upload_patch(
 mod tests {
   use super::*;
 
+  #[test]
+  fn choose_base_by_dependencies_even_if_a_release_was_recreated() {
+    let link = |a: &str, b: &str| (a.to_string(), Some(b.to_string()));
+    let first = ("a".to_string(), None);
+    assert_eq!(chain_tip(vec![link("b", "a"), first.clone()]).unwrap().as_deref(), Some("b"));
+    assert!(chain_tip(vec![first, link("b", "a"), link("c", "a")]).is_err());
+    assert!(chain_tip(vec![link("b", "a")]).is_err());
+    assert!(chain_tip(vec![link("b", "a"), link("a", "b")]).is_err());
+  }
+
+  #[test]
+  fn resume_only_our_own_verified_partial_patch() {
+    let dir = staged_dir("resume");
+    scopeguard::defer! { let _ = fs::remove_dir_all(&dir); };
+    save_receipt(&dir, "v2", b"{}", Some(("gh".into(), "project".into()))).unwrap();
+    assert!(can_resume(&dir, "v2", "gh", "project").unwrap());
+    assert!(!can_resume(&dir, "v2", "gl", "project").unwrap());
+    assert!(!can_resume(&dir, "v2", "gh", "other").unwrap());
+    let file = ReleaseManifestFile {
+      name: "data1.zip".into(), size: 12, sha256: Some("a".repeat(64)),
+      kind: crate::handlers::dto::ManifestFileKind::Zip, target: None,
+    };
+    let assets = [file];
+    let mut remote = crate::providers::dto::AssetSha256 {
+      name: "data1.zip".into(), size: Some(12), sha256: Some("A".repeat(64)),
+    };
+    assert!(matching_uploads(&assets, std::slice::from_ref(&remote)).unwrap().contains("data1.zip"));
+    remote.sha256 = Some("b".repeat(64));
+    assert!(matching_uploads(&assets, &[remote]).is_err());
+    remember_published(&dir, "v2", b"{}").unwrap();
+    assert!(!can_resume(&dir, "v2", "gh", "project").unwrap());
+  }
+
+  #[test]
+  fn reopened_patch_keeps_deletions_tag_and_selected_fields() {
+    let dir = staged_dir("published");
+    scopeguard::defer! { let _ = fs::remove_dir_all(&dir); };
+    let archive = dir.join(crate::consts::PATCH_ARCHIVE_DIR);
+    fs::create_dir_all(&archive).unwrap();
+    let saved = patch_collect::PatchSource {
+      base_tag: Some("v1".to_owned()), deleted_files: vec!["a".into(), "b".into()], ..Default::default()
+    };
+    let old = crate::handlers::dto::ReleaseManifest {
+      patch_name: Some("v3".into()), base_patch: Some("v2".into()), updated_fields: vec!["prop".into()],
+      ..Default::default()
+    };
+    let json = serde_json::to_string_pretty(&old).unwrap();
+    fs::write(archive.join(MANIFEST_NAME), &json).unwrap();
+    remember_published(&archive, "v3", json.as_bytes()).unwrap();
+    check_published(&archive, "v3", &json).unwrap();
+    assert!(check_published(&archive, "v3", "{}").is_err());
+    let prior = previous_patch(&dir, "v3").unwrap().unwrap();
+    let (mut deleted, mut tag, mut fields) = (Vec::new(), None, None);
+    restore_inputs(&saved, Some(&prior), Some("v2"), &mut deleted, &mut tag, &mut fields).unwrap();
+    assert_eq!(deleted, ["a", "b"]);
+    assert_eq!(tag.as_deref(), Some("v1"));
+    assert_eq!(fields.as_deref(), Some(prior.updated_fields.as_slice()));
+    assert!(restore_inputs(&saved, Some(&prior), None, &mut deleted, &mut tag, &mut fields).is_err());
+    deleted.pop();
+    assert!(restore_inputs(&saved, Some(&prior), Some("v2"), &mut deleted, &mut tag, &mut fields).is_err());
+  }
+
+
   /// Empty `tag_game_repos` must skip with its own code — reusing
   /// `NO_GAME_SOURCE_DIR` would show a contradictory "folder is not set" hint
   /// when the folder *was* provided but has no git root (folder-mode source).
@@ -1199,63 +1347,32 @@ mod tests {
     root
   }
 
-  fn final_fragment(root: &std::path::Path, tag: &str) -> Option<String> {
-    let p = crate::utils::patch_markers::patches_dir(root).join(crate::service::faction_patch::fragment_file_name(tag));
-    fs::read_to_string(p).ok()
-  }
-
-  /// The owner hit this live: a folder collected in an earlier launcher run and
-  /// then uploaded again arrives with no field list. Treating that as "nothing
-  /// ticked" shipped a patch without its settings — and, because the sweep ran
-  /// first, also deleted the correct fragment the previous upload had written.
   #[test]
   fn absent_selection_ships_everything_staged() {
     let root = staged_dir("none");
-    let fields = finalize_fe_fragment(&root, "0.5.6-patch1", None).unwrap();
-
+    let fields = selected_fragment(&root, "0.5.6-patch1", None).unwrap().fields;
     assert_eq!(fields, vec!["fire_wound_immunity", "power", "spot_color_r"]);
-    let written = final_fragment(&root, "0.5.6-patch1").expect("fragment must be written");
+    let (path, bytes, _) = pack_fragment(&root, "0.5.6-patch1", &fields).unwrap().unwrap();
+    assert_eq!(path, Path::new("appdata/patches/0.5.6-patch1.faction_editor_patch.ltx"));
+    let written = String::from_utf8(bytes).unwrap();
     assert!(written.contains("power                            = 15"));
     assert!(written.contains("fire_wound_immunity              = 0.36"));
-    // Staging survives so a retry after a failed upload still has the data.
     assert!(fe_fragment_staged(&root));
-
-    fs::remove_dir_all(&root).ok();
+    assert!(!root.join(path).exists());
+    fs::remove_dir_all(&root).unwrap();
   }
 
   #[test]
   fn explicit_selection_filters_and_empty_selection_ships_nothing() {
     let root = staged_dir("some");
-    let fields = finalize_fe_fragment(&root, "0.5.6-patch1", Some(&["power".to_string()])).unwrap();
+    let (_, bytes, fields) = pack_fragment(&root, "0.5.6-patch1", &["power".to_string()]).unwrap().unwrap();
     assert_eq!(fields, vec!["power"]);
-    let written = final_fragment(&root, "0.5.6-patch1").unwrap();
+    let written = String::from_utf8(bytes).unwrap();
     assert!(written.contains("power"));
     assert!(!written.contains("fire_wound_immunity"));
-
-    let root2 = staged_dir("empty");
-    assert!(finalize_fe_fragment(&root2, "0.5.6-patch1", Some(&[])).unwrap().is_empty());
-    assert!(final_fragment(&root2, "0.5.6-patch1").is_none(), "nothing ticked ships no fragment");
-
-    fs::remove_dir_all(&root).ok();
-    fs::remove_dir_all(&root2).ok();
-  }
-
-  /// Re-uploading the same folder must end with exactly one fragment, and a run
-  /// that writes nothing must not destroy the previous one.
-  #[test]
-  fn resupload_replaces_one_fragment_and_never_orphans_the_previous() {
-    let root = staged_dir("resupload");
-    finalize_fe_fragment(&root, "0.5.6-patch1", None).unwrap();
-    // A second upload under a different tag: one fragment, the new one.
-    finalize_fe_fragment(&root, "0.5.6-patch2", None).unwrap();
-    assert!(final_fragment(&root, "0.5.6-patch1").is_none(), "the stale tag must be swept");
-    assert!(final_fragment(&root, "0.5.6-patch2").is_some());
-
-    // A run that ships nothing leaves the existing fragment alone.
-    finalize_fe_fragment(&root, "0.5.6-patch3", Some(&[])).unwrap();
-    assert!(final_fragment(&root, "0.5.6-patch2").is_some(), "a no-op upload must not delete the good fragment");
-
-    fs::remove_dir_all(&root).ok();
+    assert!(pack_fragment(&root, "0.5.6-patch2", &[]).unwrap().is_none());
+    assert!(fe_fragment_staged(&root));
+    fs::remove_dir_all(&root).unwrap();
   }
 
   /// The excludes are spelled with `/`, while `pack_split_archives` matches

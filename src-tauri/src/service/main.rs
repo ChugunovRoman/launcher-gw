@@ -40,6 +40,17 @@ impl Service {
     }
   }
 
+  // Pin the chosen provider while fetching install metadata, without
+  // holding the global service lock across requests or Retry-After waits.
+  pub(crate) fn for_install(&self) -> Self {
+    Self {
+      api_client: self.api_client.clone(),
+      config: self.config.clone(),
+      logger: self.logger.clone(),
+      releases_cache: HashMap::new(),
+    }
+  }
+
   /// Invalidate the in-memory releases cache for the current provider.
   /// Call after creating/uploading a release or publishing the index so the
   /// next UI request fetches the fresh list.
@@ -61,17 +72,19 @@ impl Service {
   /// Synchronous: only does HashMap inserts, so it is safe to call from the
   /// sync part of `tauri_setup` (before the config is wrapped in an Arc).
   pub fn register_providers_local(&mut self, selected_provider_id: Option<&str>) {
-    let _ = self.register_github();
-    let _ = self.register_gitlab();
+    if let Err(e) = self.register_github() {
+      log::error!("Cannot register GitHub: {:#}", e);
+    }
+    if let Err(e) = self.register_gitlab() {
+      log::error!("Cannot register GitLab: {:#}", e);
+    }
 
     let provider_id = match selected_provider_id {
       Some(id) if self.api_client.get_provider(id).is_ok() => id.to_string(),
       _ => {
-        log::warn!(
-          "register_providers_local: saved provider {:?} not registered, defaulting to 'github'",
-          selected_provider_id
-        );
-        "github".to_string()
+        let fallback = if self.api_client.get_provider("github").is_ok() { "github" } else { "gitlab" };
+        log::warn!("register_providers_local: saved provider {:?} unavailable, trying {}", selected_provider_id, fallback);
+        fallback.to_string()
       }
     };
 
@@ -83,8 +96,8 @@ impl Service {
   /// Legacy blocking init: register + ping + select.  Kept for reference but
   /// no longer called from `tauri_setup`.
   pub async fn register_all_providers(&mut self) -> Result<()> {
-    self.register_github();
-    self.register_gitlab();
+    self.register_github()?;
+    self.register_gitlab()?;
 
     let stats = self.api_client.ping_all().await;
 

@@ -1,3 +1,4 @@
+pub(crate) mod archive_index;
 pub mod client;
 pub mod addon_author;
 pub mod addon_author_pack;
@@ -41,3 +42,5 @@ pub mod workshop_github;
 pub mod workshop_template;
 #[cfg(test)]
 mod testvectors_tests;
+
+pub(crate) mod install;

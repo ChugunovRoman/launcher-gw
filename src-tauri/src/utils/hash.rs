@@ -29,12 +29,14 @@ pub fn sha256_file(
   on_progress: Option<&dyn Fn(u64, u64)>,
   cancel: Option<&AtomicBool>,
 ) -> Result<String> {
-  let file = std::fs::File::open(path).with_context(|| format!("sha256: cannot open {}", path.display()))?;
+  let mut file = std::fs::File::open(path).with_context(|| format!("sha256: cannot open {}", path.display()))?;
   let total = file.metadata().map(|m| m.len()).unwrap_or(0);
-  let mut reader = std::io::BufReader::with_capacity(READ_BUF, file);
-
+  // Integrity verification opens tens of thousands of small ZIP members.
+  // Read directly into one bounded buffer, sized for the actual file.
+  // A nonzero minimum also handles empty files and unknown metadata.
+  let capacity = total.clamp(8192, READ_BUF as u64) as usize;
   let mut hasher = Sha256::new();
-  let mut buffer = vec![0u8; READ_BUF];
+  let mut buffer = vec![0u8; capacity];
   let mut done: u64 = 0;
 
   loop {
@@ -44,7 +46,7 @@ pub fn sha256_file(
       }
     }
 
-    let read = std::io::Read::read(&mut reader, &mut buffer)?;
+    let read = std::io::Read::read(&mut file, &mut buffer)?;
     if read == 0 {
       break;
     }

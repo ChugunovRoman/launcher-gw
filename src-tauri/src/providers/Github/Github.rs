@@ -48,19 +48,7 @@ impl Github {
     let mut headers = HeaderMap::new();
     headers.insert("User-Agent", HeaderValue::from_str(&user_agent)?);
 
-    let client = Client::builder()
-      .default_headers(headers)
-      // Without timeouts a silently dropping network (captive portal,
-      // firewall) leaves the request pending forever, and the startup
-      // task holds the Service lock while it waits.
-      .connect_timeout(std::time::Duration::from_secs(crate::consts::HTTP_CONNECT_TIMEOUT_SECS))
-      .timeout(std::time::Duration::from_secs(crate::consts::HTTP_REQUEST_TIMEOUT_SECS))
-      // `timeout` above is a TOTAL deadline that includes the response body,
-      // which is wrong for a multi-GB download; the per-request override in
-      // `__get_blob_by_url_stream` lifts it. This one bounds a dead connection
-      // instead: it caps the gap BETWEEN reads and resets on every chunk.
-      .read_timeout(std::time::Duration::from_secs(crate::consts::HTTP_READ_TIMEOUT_SECS))
-      .build()?;
+    let client = crate::providers::provider_client(headers)?;
 
     Ok(Self {
       host: h.to_string(),
@@ -125,14 +113,7 @@ impl ApiProvider for Github {
     }
     headers.insert("User-Agent", HeaderValue::from_str(&user_agent)?);
 
-    *crate::utils::locks::lock(&self.client) = Client::builder()
-      .default_headers(headers)
-      // Without timeouts a silently dropping network (captive portal,
-      // firewall) leaves the request pending forever, and the startup
-      // task holds the Service lock while it waits.
-      .connect_timeout(std::time::Duration::from_secs(15))
-      .timeout(std::time::Duration::from_secs(120))
-      .build()?;
+    *crate::utils::locks::lock(&self.client) = crate::providers::provider_client(headers)?;
 
     Ok(())
   }
@@ -144,18 +125,14 @@ impl ApiProvider for Github {
     GITHUB_PID
   }
   async fn ping(&self) -> ProviderStatus {
-    // HEAD to a raw file (does not count against the API rate limit).
-    let url = format!(
-      "{}/{}/{}/raw/master/src%2Fstatic%2Fbg.jpg",
-      crate::consts::GITHUB_HOST,
-      crate::consts::MAIN_DEVELOPER_NAME,
-      crate::consts::GITHUB_LAUNCHER_REPO_NAME,
-    );
-    log::info!("Start PING provider: {}, url: {}", self.id(), &url);
+    // Check the release index itself. The launcher artwork is served by
+    // a different repository and can time out even when releases are fine.
+    let url = crate::consts::GITHUB_INDEX_RAW_URL;
+    log::info!("Start PING provider: {}, url: {}", self.id(), url);
 
     let start = Instant::now();
     let res = self
-      .head(&url)
+      .head(url)
       .timeout(Duration::from_secs(10))
       .send()
       .await;

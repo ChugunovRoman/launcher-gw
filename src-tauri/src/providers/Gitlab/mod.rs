@@ -4,5 +4,6 @@ pub mod group;
 pub mod issues;
 pub mod launcher;
 pub mod models;
+pub(crate) mod rate_limit;
 pub mod release;
 pub mod repo;

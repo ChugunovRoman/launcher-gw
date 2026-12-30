@@ -4,12 +4,20 @@
   export let onclick = () => {};
 </script>
 
-<span class:btn={isButton} role="button" tabindex="0" {onclick}>
-  <slot />
-</span>
+{#if isButton}
+  <button type="button" class="btn" style:width={size + "px"} style:height={size + "px"} {onclick}>
+    <slot />
+  </button>
+{:else}
+  <span><slot /></span>
+{/if}
 
 <style>
   .btn {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
     display: flex;
     align-items: center;
     justify-content: center;

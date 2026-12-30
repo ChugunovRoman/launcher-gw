@@ -2,7 +2,7 @@
   import Wrap from "./wrap.svelte";
 
   export let isButton = true;
-  export let color = "#FFF";
+  export let color = "#10B981";
   export let size = 16;
   export let onclick = () => {};
 </script>
@@ -27,7 +27,7 @@
     L16,26
     Z
   "
-      fill="#10B981"
+      fill={color}
       fill-rule="evenodd" />
   </svg>
 </Wrap>

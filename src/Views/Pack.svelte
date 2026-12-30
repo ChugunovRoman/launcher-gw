@@ -48,6 +48,8 @@
   let snapshotTag = $derived(gameTag(snapshotVersion.trim() || packReleaseName));
   let snapshotInvalid = $derived(snapshotEnabled && !snapshotTag);
   let engineDetecting = $state(false);
+  let detectionRequest = 0;
+  let automaticPin = "";
   let engineDetection = $state<EngineDetection | null>(null);
   let engineDetectError = $state("");
   // Addon folders the launcher installed (marker source index/zip/local) are not packed unless asked (decision 59/3).
@@ -58,6 +60,11 @@
 
   async function chooseSrcPath() {
     await choosePath((selected) => {
+      if (packPath !== selected) {
+        exePath = "";
+        if (engineVersion === automaticPin) engineVersion = "";
+        automaticPin = "";
+      }
       packPath = selected;
       engineDetection = null;
       engineDetectError = "";
@@ -68,7 +75,8 @@
   /// Engine build of `<packPath>/bin/xrCore.dll` (fixes plan §1.2): prefills
   /// an empty pin; the pack detects it again and warns on a mismatch.
   async function detectEngine() {
-    if (!packPath.trim() || engineDetecting) return;
+    if (!packPath.trim()) return;
+    const request = ++detectionRequest;
     engineDetecting = true;
     engineDetection = null;
     engineDetectError = "";
@@ -77,12 +85,16 @@
         sourcePath: packPath,
         releaseName: packReleaseName.trim(),
       });
+      if (request !== detectionRequest) return;
       engineDetection = detection;
-      if (detection.version && !engineVersion.trim()) engineVersion = detection.version;
+      if (!engineVersion.trim() || engineVersion === automaticPin) {
+        automaticPin = detection.version || "";
+        engineVersion = automaticPin;
+      }
     } catch (e) {
-      engineDetectError = errorText(e);
+      if (request === detectionRequest) engineDetectError = errorText(e);
     } finally {
-      engineDetecting = false;
+      if (request === detectionRequest) engineDetecting = false;
     }
   }
   async function chooseTargetPath() {
@@ -137,7 +149,7 @@
         targetPath: targetPath,
         chunkSize,
         exePath: exePath && exePath.length ? exePath : null,
-        engineVersion: engineVersion.trim() || null,
+        engineVersion: engineVersion === automaticPin ? null : engineVersion.trim() || null,
         releaseName: packReleaseName.trim() || null,
         excludePatterns: DEFAULT_EXCLUDE_PATTERNS,
         includeCatalogAddons,

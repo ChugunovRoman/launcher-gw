@@ -374,7 +374,7 @@
         baseReleaseTag: fromCollect && patchResult ? patchResult.base_tag : null,
         // Faction editor props kept by the developer; the backend rebuilds the
         // fragment from them (empty list = no fragment travels with the patch).
-        updatedFields: fromCollect && patchResult ? patchResult.fe_updated_fields.filter((f) => feSelectedFields.has(f)) : null,
+        updatedFields: fromCollect && patchResult && patchResult.fe_updated_fields.length > 0 ? patchResult.fe_updated_fields.filter((f) => feSelectedFields.has(f)) : null,
         engineVersion: state.engineVersion.trim() || null,
       });
       applyUploadFallback(releaseNameStr, { result });
@@ -523,7 +523,7 @@
   async function handleCreateRelease(event: Event) {
     event.stopPropagation();
 
-    if (!$releaseName.trim() || !$releasePath.trim()) return;
+    if ($showUploading || !$releaseName.trim() || !$releasePath.trim()) return;
 
     showUploading.set(true);
     inProcess.set(true);
@@ -630,6 +630,24 @@
     }
   }
 
+  let confirmDiscard = $state(false);
+  async function discardUpload() {
+    if (!confirmDiscard) {
+      confirmDiscard = true;
+      return;
+    }
+    confirmDiscard = false;
+    try {
+      await invoke("discard_upload_progress", { name: $releaseName });
+      showUploading.set(false);
+      releaseName.set("");
+      releasePath.set("");
+      expandedName = null;
+    } catch (e) {
+      createError = errText(e);
+    }
+  }
+
   async function handleCancelUploading() {
     try {
       await invoke<void>("cancel_upload", { name: $releaseName });
@@ -692,7 +710,7 @@
 
   /// Opens an item in the detail pane: a release name or "__add__" / "__republish__" / "__uploading__".
   function selectRelease(name: string) {
-    expandedName = name;
+    expandedName = name === "__add__" && $showUploading ? "__uploading__" : name;
     if (name.startsWith("__")) return;
     const s = getPatchUpload(name);
     step = (s && s.status !== "idle") || patchResult ? 2 : 1;
@@ -769,7 +787,7 @@
       <UiButton icon={RefreshCw} onclick={handleRefresh} loading={refreshing}>
         {refreshing ? $_("app.releases.refreshing") : $_("ui.dev.rel.refresh")}
       </UiButton>
-      <UiButton icon={Plus} onclick={() => selectRelease("__add__")}>{$_("ui.dev.rel.newRelease")}</UiButton>
+      <UiButton disabled={$showUploading} icon={Plus} onclick={() => selectRelease("__add__")}>{$_("ui.dev.rel.newRelease")}</UiButton>
     {/snippet}
   </DevHead>
   <SnapshotQueue />
@@ -874,12 +892,15 @@
             <h2 class="ptitle">{$inProcess ? $_("app.releases.uploading") : $_("app.releases.stoped")}</h2>
             <p class="pdesc"><b>{$releaseName}</b> · {$_("app.releases.uploaded")}{$uploadedFiles} / {$totalFiles}</p>
             <ProgressBar value={$totalFiles > 0 ? ($uploadedFiles / $totalFiles) * 100 : $inProcess ? null : 0} height={5} />
-            {#if !$inProcess}
-              <div class="row">
-                <UiButton variant="primary" onclick={handleContinueUploading}>{$_("app.releases.continue")}</UiButton>
+            <div class="row">
+              {#if $inProcess}
                 <UiButton onclick={handleCancelUploading}>{$_("ui.dev.rel.stop")}</UiButton>
-              </div>
-            {/if}
+              {:else}
+                <UiButton variant="primary" onclick={handleContinueUploading}>{$_("app.releases.continue")}</UiButton>
+                <UiButton variant="outline-danger" onclick={discardUpload}>{$_(confirmDiscard ? "app.releases.confirmDiscard" : "app.releases.discard")}</UiButton>
+                {#if confirmDiscard}<UiButton onclick={() => (confirmDiscard = false)}>{$_("app.dlg.no")}</UiButton>{/if}
+              {/if}
+            </div>
             {#if $uploadFilesMap.size > 0}
               <div class="files">
                 {#each $uploadFilesMap as [name, progress]}

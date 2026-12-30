@@ -32,6 +32,28 @@ use crate::{
   service::{client::ServiceClient, dto::UserData, main::Service},
 };
 
+// Only registered providers are passed as saved. A failed startup probe is
+// insufficient reason to switch an unfinished install to another mirror:
+// archives with the same names can contain different files there.
+fn startup_provider<'a>(saved: Option<(&'a str, bool)>, best: Option<&'a str>, resuming: bool) -> &'a str {
+  match saved {
+    Some((id, available)) if available || resuming || best.is_none() => id,
+    _ => best.unwrap_or("github"),
+  }
+}
+
+#[test]
+fn startup_keeps_the_download_provider_through_a_failed_probe() {
+  let failed = Some(("github", false));
+  assert_eq!(startup_provider(failed, Some("gitlab"), true), "github");
+  assert_eq!(startup_provider(failed, Some("gitlab"), false), "gitlab");
+  assert_eq!(startup_provider(Some(("gitlab", false)), Some("github"), true), "gitlab");
+  assert_eq!(startup_provider(Some(("gitlab", false)), None, false), "gitlab");
+  assert_eq!(startup_provider(Some(("github", true)), Some("gitlab"), false), "github");
+  assert_eq!(startup_provider(None, Some("gitlab"), true), "gitlab");
+  assert_eq!(startup_provider(None, None, false), "github");
+}
+
 pub fn setup_panic_logger(logger: Arc<std::sync::Mutex<Logger>>) {
   panic::set_hook(Box::new(move |info| {
     // Получаем сообщение паники
@@ -92,6 +114,12 @@ pub fn tauri_setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     });
   }
 
+  for version in config.installed_versions.values() {
+    if let Err(e) = crate::service::install::recover_patches(Path::new(&version.installed_path)) {
+      log::error!("Recover patch of '{}': {:#}", version.name, e);
+    }
+  }
+
   // Capture the saved provider selection and uuid before the config is moved into the Arc.
   let saved_provider_id = config.selected_provider_id.clone();
   let client_uuid = config.client_uuid.clone();
@@ -118,6 +146,18 @@ pub fn tauri_setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
   let tmp_ltx_config = TmpLtx(GameConfig::new(""));
 
   let handle = Arc::new(app.handle().clone());
+  let rate_handle = handle.clone();
+  let mut waiting = crate::providers::Gitlab::rate_limit::subscribe();
+  tauri::async_runtime::spawn(async move {
+    let mut visible = false;
+    while waiting.changed().await.is_ok() {
+      let active = *waiting.borrow_and_update() > 0;
+      if visible != active {
+        visible = active;
+        let _ = rate_handle.emit("gitlab-rate-limit", active);
+      }
+    }
+  });
   let handle2 = handle.clone();
   let handle3 = handle.clone();
   let handle4 = handle.clone();
@@ -176,6 +216,16 @@ pub fn tauri_setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
   let provider_stats: ProviderStats = Arc::new(Mutex::new(placeholder_stats));
 
   let wake_callback = move || {
+    // A long scheduler pause also triggers the wake detector. Restarting here
+    // would cancel a live download or an in-progress patch transaction.
+    let downloading = app_handle.try_state::<CancelMap>()
+      .is_some_and(|map| !crate::utils::locks::lock(&map).is_empty());
+    let uploading = app_handle.try_state::<UploadCancelMap>()
+      .is_some_and(|map| !crate::utils::locks::lock(&map).is_empty());
+    if downloading || uploading {
+      log::info!("Wake detected during a transfer, keeping the current session");
+      return;
+    }
     restart_app(&app_handle);
   };
 
@@ -302,21 +352,19 @@ pub fn tauri_setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
       // Re-select the current provider based on ping results.
       {
         let mut svc = service_clone.lock().await;
-        let saved_id = svc.config.lock().await.selected_provider_id.clone();
-        let provider_id = match saved_id {
-          Some(ref id) => {
-            let saved_ok = api_client.get_status(id).map(|s| s.available).unwrap_or(false);
-            if saved_ok {
-              id.clone()
-            } else if let Some(ref fallback) = best {
-              log::warn!("Saved provider '{}' unavailable, falling back to '{}'", id, fallback);
-              fallback.clone()
-            } else {
-              id.clone()
-            }
-          }
-          None => best.clone().unwrap_or_else(|| "github".to_string()),
+        let (saved_id, resuming) = {
+          let cfg = svc.config.lock().await;
+          (cfg.selected_provider_id.clone(), !cfg.progress_download.is_empty())
         };
+        let saved = saved_id.as_deref().and_then(|id| api_client.get_status(id).ok().map(|s| (id, s.available)));
+        let provider_id = startup_provider(saved, best.as_deref(), resuming).to_owned();
+        if let Some((id, false)) = saved {
+          if resuming {
+            log::warn!("Probe failed for '{}', keeping it for the unfinished download", id);
+          } else if provider_id != id {
+            log::warn!("Saved provider '{}' unavailable, falling back to '{}'", id, provider_id);
+          }
+        }
         let _ = svc.api_client.set_current_provider(&provider_id);
 
         // Persist the actually active provider so the UI and next restart

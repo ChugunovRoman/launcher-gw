@@ -82,10 +82,12 @@
         </button>
         {#if $inProcess}
           <ProgressBar value={$totalFiles > 0 ? ($uploadedFiles / $totalFiles) * 100 : null} height={3} />
+          <div class="pin-act">
+            <UiButton size="sm" variant="ghost" onclick={oncancel}>{$_("ui.dev.rel.stop")}</UiButton>
+          </div>
         {:else}
           <div class="pin-act">
             <UiButton size="sm" onclick={oncontinue}>{$_("ui.dev.rel.continue")}</UiButton>
-            <UiButton size="sm" variant="ghost" onclick={oncancel}>{$_("ui.dev.rel.stop")}</UiButton>
           </div>
         {/if}
       </div>
@@ -100,7 +102,7 @@
 
     {#if $versions.length === 0}
       <EmptyState title={$_("ui.dev.rel.emptyTitle")} text={$_("ui.dev.rel.emptyText")}>
-        <UiButton size="sm" onclick={onnew}>{$_("ui.dev.rel.newRelease")}</UiButton>
+        <UiButton size="sm" disabled={$showUploading} onclick={onnew}>{$_("ui.dev.rel.newRelease")}</UiButton>
       </EmptyState>
     {:else if list.length === 0}
       <div class="none">{$_("ui.dev.rel.nothingFound")}</div>

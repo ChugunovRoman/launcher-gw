@@ -47,6 +47,7 @@
   import WorkshopAddonView from "./Views/WorkshopAddon.svelte";
   import DevView from "./Views/Dev.svelte";
   import NewsView from "./Views/News.svelte";
+  import { gitlabWaiting } from "./lib/download";
   import { initStartup } from "./lib/startup";
   import { initMedia } from "./lib/media";
   import { initLauncherUpdate } from "./lib/launcherUpdate";
@@ -142,6 +143,7 @@
     }
   }
 
+  let ActiveView = $derived(views[$currentView] ?? MainView);
   let viewKey = $derived(`${$currentView}:${JSON.stringify($routeParams)}`);
   let isHome = $derived($currentView === "home");
   let dy = $derived($navDirection === "back" ? -12 : 12);
@@ -184,13 +186,16 @@
       {$_("app.dlg.configLoadError")}{$configLoadError}
     </div>
   {/if}
+  {#if $gitlabWaiting}
+    <div class="rate-limit-banner" role="status">{$_("app.h.gitlabWaiting")}</div>
+  {/if}
   <div class="body">
     <Sidebar bind:collapsed={$sidebarCollapsed} />
     <div class="column">
       <main class="content">
         {#key viewKey}
           <div class="view" in:fly={{ y: dy, duration: 180, easing: cubicOut }} out:fade={{ duration: 60 }}>
-            <svelte:component this={views[$currentView] ?? MainView} />
+            <ActiveView />
           </div>
         {/key}
       </main>
@@ -235,8 +240,9 @@
     overflow-y: auto;
     overflow-x: hidden;
   }
-  .config-error-banner {
-    background-color: rgba(200, 60, 60, 0.85);
+  .config-error-banner { background-color: rgba(200, 60, 60, 0.85); }
+  .rate-limit-banner { background-color: #514124; }
+  .rate-limit-banner, .config-error-banner {
     color: #fff;
     padding: 8px 16px;
     font-size: var(--fs-sm);

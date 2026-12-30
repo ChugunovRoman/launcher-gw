@@ -4,7 +4,7 @@
   import { _ } from "svelte-i18n";
   import { ShieldCheck, Wrench, FolderOpen, FileText, Bug, MoveRight, Trash2, CheckCircle2 } from "lucide-svelte";
   import { Panel, UiButton, ProgressBar, Alert } from "../../ui";
-  import { moveProgress, removeVersion, removeVersionInProcess, gameStatus } from "../../store/main";
+  import { appConfig, moveProgress, removeVersion, removeVersionInProcess, gameStatus } from "../../store/main";
   import { isVersionBusy, engineOps } from "../../store/engine";
   import {
     fmtBytes,
@@ -18,6 +18,7 @@
     versionActionErrors,
     verifyIntegrity,
     repairFiles,
+    cancelDownload,
     repairEngine,
     openGameDir,
     openLogDir,
@@ -38,6 +39,7 @@
   let busy = $derived($isVersionBusy(name));
   let isVerifying = $derived($verifying === name);
   let vp = $derived($verifyProgress);
+  let repairPending = $derived(!!$appConfig.progress_download?.[name]?.repair);
   let isRepairing = $derived($repairing === name);
   let rp = $derived($repairProgress);
   let report = $derived($verifyReports.get(name));
@@ -49,7 +51,10 @@
   let gameRunning = $derived($gameStatus.running && $gameStatus.version_name === name);
   let badCount = $derived(report ? report.missing.length + report.size_mismatch.length + report.hash_mismatch.length : 0);
   // Stage 9 A4: outcome of the last check, kept by the backend across restarts.
-  let lastVerify = $derived(statsFor($versionStats, version)?.last_verify ?? null);
+  let lastVerify = $derived.by(() => {
+    const saved = statsFor($versionStats, version)?.last_verify;
+    return saved?.ok && saved.total === 0 ? null : saved;
+  });
   onMount(initVersionStats);
 
   let expanded = $state<Record<string, boolean>>({});
@@ -93,6 +98,15 @@
       </div>
     {/if}
 
+    {#if repairPending && !isRepairing}
+      <UiButton icon={Wrench} disabled={busy} onclick={() => repairFiles(name)}>
+        {$_("app.verify.resumeRepair")}
+      </UiButton>
+      <UiButton variant="ghost" disabled={busy} onclick={() => cancelDownload(name)}>
+        {$_("app.verify.discardRepair")}
+      </UiButton>
+    {/if}
+
     {#if isRepairing}
       <div class="progress">
         <div class="small">{$_("app.verify.repairing")}</div>
@@ -106,9 +120,14 @@
 
     {#if report}
       {#if report.checked === 0}
-        <div class="small ui-muted">{$_("app.verify.nothingToCheck")}</div>
+        {#if !lastVerify && !report.engine_needs_update && report.engine_files.length === 0}
+          <div class="small ui-muted">{$_("app.verify.nothingToCheck")}</div>
+        {/if}
       {:else if badCount === 0}
         <div class="small ui-ok ok"><CheckCircle2 size={14} /> {$_("app.verify.ok")}: {report.ok}/{report.checked}</div>
+        {#if report.skipped_no_hash > 0}
+          <div class="small ui-dim">{$_("app.verify.skippedNoHash")}: {report.skipped_no_hash}</div>
+        {/if}
       {:else}
         <div class="small">
           {$_("app.verify.ok")}: {report.ok}/{report.checked}
@@ -130,9 +149,9 @@
             {/if}
           </div>
         {/each}
-        <div><UiButton size="sm" icon={Wrench} disabled={busy} loading={isRepairing} onclick={() => repairFiles(name)}>
+        {#if !repairPending}<div><UiButton size="sm" icon={Wrench} disabled={busy} loading={isRepairing} onclick={() => repairFiles(name)}>
           {isRepairing ? $_("app.verify.repairing") : $_("app.verify.repair")}
-        </UiButton></div>
+        </UiButton></div>{/if}
       {/if}
       <!-- Engine part of the check: repaired by repair_engine (the engine section shows its progress). -->
       {#if report.engine_files.length > 0 || report.engine_needs_update}

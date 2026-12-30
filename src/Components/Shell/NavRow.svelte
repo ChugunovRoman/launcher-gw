@@ -6,9 +6,8 @@
 
   let { item, collapsed = false }: { item: NavItem; collapsed?: boolean } = $props();
 
-  // The registry entry never changes for a mounted row.
-  const vis = fromStore(item.visible ?? readable(true));
-  const badge = fromStore(item.badge ?? readable(0));
+  const vis = $derived(fromStore(item.visible ?? readable(true)));
+  const badge = $derived(fromStore(item.badge ?? readable(0)));
 
   let active = $derived(item.id === $currentView || (item.also ?? []).includes($currentView));
   let Icon = $derived(item.icon);

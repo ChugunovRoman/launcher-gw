@@ -247,9 +247,16 @@ async fn run_game_claimed(
     let map = crate::utils::locks::lock(&map);
     if [&version.name, &version.path]
       .iter()
-      .any(|n| !n.is_empty() && map.contains_key(&crate::handlers::engine::engine_lock_key(n)))
+      .any(|n| !n.is_empty() && (map.contains_key(&crate::handlers::engine::engine_lock_key(n)) || map.contains_key(&format!("patch-install:{}", n))))
     {
       return Err(log_launch_error(LaunchError::EngineBusy(format!("Engine operation of '{}' is running", version.name))));
+    }
+  }
+
+  if let Some(map) = app.try_state::<crate::handlers::start_download_version::CancelMap>() {
+    let map = crate::utils::locks::lock(&map);
+    if [&version.name, &version.path].iter().any(|name| !name.is_empty() && map.contains_key(*name)) {
+      return Err(log_launch_error(LaunchError::EngineBusy(format!("Repair of '{}' is running", version.name))));
     }
   }
 
@@ -263,12 +270,10 @@ async fn run_game_claimed(
   let target_path = version.installed_path.clone();
 
   let installed_path = PathBuf::from(&target_path);
+  crate::service::install::recover_patches(&installed_path)
+    .map_err(|e| log_launch_error(LaunchError::ConfigLocked(e.to_string())))?;
   let (exe, cwd) = resolve_launch_target(&version, &installed_path);
-  let user_ltx_path = match &version.userltx_path {
-    Some(value) => Path::new(value).to_path_buf(),
-    None => Path::new(&target_path).join(APPDATA_DIR).join(USER_LTX),
-  };
-  let tmp_ltx_path = Path::new(&target_path).join(APPDATA_DIR).join(TMP_LTX);
+  let (user_ltx_path, tmp_ltx_path) = crate::handlers::user_ltx::version_ltx_paths(&version, &cwd);
   let alife_ltx_path = crate::handlers::user_ltx::alife_ltx_path_in(&cwd);
 
   crate::handlers::user_ltx::prepare_ltx_for_launch(

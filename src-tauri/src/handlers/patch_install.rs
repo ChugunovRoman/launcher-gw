@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,7 +17,7 @@ use crate::handlers::engine::BusyKind;
 use crate::handlers::upload_v2::UploadCancelMap;
 use crate::providers::ApiClient::ApiClient::ApiClient;
 use crate::providers::ApiProvider::ApiProvider;
-use crate::providers::dto::Project;
+use crate::providers::dto::{Project, RepoReleaseAsset, RepoReleaseInfo};
 use crate::service::files::{DownloadOutcome, ServiceFiles};
 use crate::service::main::Service;
 use crate::service::unpack::ServiceUnpacker;
@@ -116,6 +116,13 @@ fn install_progress_with_error(
   );
 }
 
+fn check_cancelled(rx: &mut broadcast::Receiver<()>) -> Result<()> {
+  if !matches!(rx.try_recv(), Err(broadcast::error::TryRecvError::Empty)) {
+    bail!("USER_CANCELLED");
+  }
+  Ok(())
+}
+
 /// Download one asset with retries and manifest verification
 /// (size + sha256 when present). Returns the actual file size.
 /// Resumes (stage 9 A12): a paused or interrupted install leaves its files in `.patches/<patch>`, so a complete file is
@@ -131,19 +138,15 @@ pub(crate) async fn download_patch_asset_verified(
   expected_sha256: Option<&str>,
   file_path: &Path,
   cancel_tx: &broadcast::Sender<()>,
+  cancel_rx: &mut broadcast::Receiver<()>,
 ) -> Result<()> {
   let mut net_retries: u32 = 0;
   let mut verify_retries: u32 = 0;
+  let mut furthest_offset = 0;
+  let part_path = format!("{}.part", file_path.display());
 
-  loop {
-    if cancel_tx.receiver_count() > 0 {
-      let mut probe = cancel_tx.subscribe();
-      if probe.try_recv().is_ok() {
-        install_log(app, "Patch install cancelled.".to_string());
-        bail!("USER_CANCELLED");
-      }
-    }
-
+  for _ in 0..crate::consts::MAX_DOWNLOAD_ATTEMPTS_PER_FILE {
+    check_cancelled(cancel_rx)?;
     let seek = match resume_point(file_path, total_size, expected_sha256, asset_link).await {
       ResumePoint::Done => {
         install_log(app, format!("'{}' is already downloaded — verified, skipping", asset_name));
@@ -156,33 +159,27 @@ pub(crate) async fn download_patch_asset_verified(
       ResumePoint::Fresh => None,
     };
 
+    furthest_offset = furthest_offset.max(seek.unwrap_or(0));
+    let attempt_rx = cancel_tx.subscribe();
+    check_cancelled(cancel_rx)?;
     match service_files
-      .download_blob_to_file(api_client, version_name, asset_link, &total_size, file_path, &seek, cancel_tx.subscribe())
+      .download_blob_to_file(api_client, version_name, asset_link, &total_size, file_path, &seek, attempt_rx)
       .await
     {
-      Err(e) => {
-        net_retries += 1;
+      Err(e) if e.is::<std::io::Error>() || e.is::<crate::providers::Gitlab::rate_limit::RateLimitExceeded>() => return Err(e),
+      failure @ (Err(_) | Ok(DownloadOutcome::RestartRequired | DownloadOutcome::ShortRead)) => {
+        let detail = failure.err().map(|e| e.to_string()).unwrap_or_else(|| "incomplete response".into());
+        let after = crate::service::download_worker::read_part_offset(&part_path).await;
+        net_retries = crate::service::download_worker::next_net_retries(net_retries, furthest_offset, after);
+        furthest_offset = furthest_offset.max(after);
         if net_retries > crate::consts::MAX_DOWNLOAD_RETRIES {
-          bail!("Download of '{}' failed after {} attempts: {}", asset_name, crate::consts::MAX_DOWNLOAD_RETRIES, e);
+          bail!("Patch download '{}' stalled after {} attempts: {}", asset_name, net_retries, detail);
         }
-        log::warn!("Patch download of '{}' failed (attempt {}/{}): {}", asset_name, net_retries, crate::consts::MAX_DOWNLOAD_RETRIES, e);
-        tokio::time::sleep(Duration::from_millis(500)).await;
-      }
-      Ok(DownloadOutcome::RestartRequired) => {
-        // Inconsistent resume state; the partial file was dropped. Retry
-        // without spending a network attempt — the next one starts from zero.
-        log::warn!("Re-downloading patch asset '{}' from byte 0: resume state was inconsistent", asset_name);
-      }
-      Ok(DownloadOutcome::ShortRead) => {
-        // The stream ended early WITHOUT a cancel signal — a real network
-        // error, not a pause. Retry like a network error instead of bailing
-        // out as USER_CANCELLED (same fix as the main download worker).
-        net_retries += 1;
-        if net_retries > crate::consts::MAX_DOWNLOAD_RETRIES {
-          bail!("Download of '{}' failed after {} attempts: short read (server closed the connection early)", asset_name, crate::consts::MAX_DOWNLOAD_RETRIES);
+        log::warn!("Patch download '{}' interrupted at {}/{}: {}", asset_name, after, total_size, detail);
+        tokio::select! {
+          _ = cancel_rx.recv() => bail!("USER_CANCELLED"),
+          _ = tokio::time::sleep(Duration::from_millis(500)) => {}
         }
-        log::warn!("Patch download of '{}' had a short read (attempt {}/{}). Retrying...", asset_name, net_retries, crate::consts::MAX_DOWNLOAD_RETRIES);
-        tokio::time::sleep(Duration::from_millis(500)).await;
       }
       Ok(DownloadOutcome::Interrupted) => {
         install_log(app, "Download interrupted.".to_string());
@@ -201,28 +198,36 @@ pub(crate) async fn download_patch_asset_verified(
               }
               _ => unreachable!(),
             };
+            crate::service::download_worker::discard_corrupt(file_path, Path::new(&part_path)).await?;
+            furthest_offset = 0;
+            net_retries = 0;
             verify_retries += 1;
-            if verify_retries > crate::consts::MAX_VERIFY_RETRIES {
-              bail!("Verify of '{}' failed after {} attempts: {}", asset_name, crate::consts::MAX_VERIFY_RETRIES, detail);
+            if verify_retries >= crate::consts::MAX_VERIFY_ATTEMPTS {
+              bail!("Verify of '{}' failed after {} attempts: {}", asset_name, crate::consts::MAX_VERIFY_ATTEMPTS, detail);
             }
             install_log(app, format!("Verify failed for '{}': {} — re-downloading", asset_name, detail));
-            let _ = std::fs::remove_file(file_path);
             let backoff = Duration::from_secs((2u64).saturating_pow(verify_retries.min(4)).min(15));
-            tokio::time::sleep(backoff).await;
+            tokio::select! {
+              _ = cancel_rx.recv() => bail!("USER_CANCELLED"),
+              _ = tokio::time::sleep(backoff) => {}
+            }
           }
           Err(e) => {
             verify_retries += 1;
-            if verify_retries > crate::consts::MAX_VERIFY_RETRIES {
+            if verify_retries >= crate::consts::MAX_VERIFY_ATTEMPTS {
               bail!("Verify of '{}' errored after retries: {}", asset_name, e);
             }
             log::warn!("Verify of '{}' errored: {}", asset_name, e);
-            let _ = std::fs::remove_file(file_path);
-            tokio::time::sleep(Duration::from_secs(2)).await;
+            tokio::select! {
+              _ = cancel_rx.recv() => bail!("USER_CANCELLED"),
+              _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+            }
           }
         }
       }
     }
   }
+  bail!("Download attempt limit reached for '{}'", asset_name)
 }
 
 #[derive(Debug, PartialEq)]
@@ -363,6 +368,7 @@ pub async fn discard_patch_download(
     return Ok(());
   };
   let root = Path::new(&installed).join(".patches");
+  crate::utils::paths::check_install_path(Path::new(&installed), &Path::new(".patches").join(&patchName)).map_err(|e| e.to_string())?;
   let dir = root.join(&patchName);
   if dir.parent() != Some(root.as_path()) {
     return Err(format!("invalid patch name '{}'", patchName));
@@ -525,7 +531,46 @@ pub async fn get_version_patches(
   result.map_err(|e| e.to_string())
 }
 
-/// Internal implementation shared by the Tauri command and the auto-check.
+// A partial sum makes multi-part patches look smaller than they are.
+fn payload_size(mut sizes: impl Iterator<Item = u64>) -> Option<u64> {
+  let total = sizes.try_fold(0u64, |sum, n| if n == 0 { None } else { sum.checked_add(n) })?;
+  (total > 0).then_some(total)
+}
+
+fn manifest_size(m: &ReleaseManifest) -> Option<u64> {
+  let payload = m.files.iter().filter(|f| f.name != MANIFEST_NAME && f.kind != crate::handlers::dto::ManifestFileKind::Manifest);
+  payload_size(payload.map(|f| f.size)).or_else(|| (m.compressed_size > 0).then_some(m.compressed_size))
+}
+
+const PATCH_MANIFEST_LIMIT: u64 = 16 * 1024 * 1024;
+
+// Older GitLab indexes list every payload with size 0. Only the detailed
+// patch list needs these sizes. Keep the startup badge free of extra requests
+// and bound the whole lookup so an unavailable CDN cannot block installation.
+async fn fill_patch_sizes(patches: &mut [PatchInfo], pending: Vec<(usize, String)>) {
+  use crate::utils::http_cache::{SHARED_CLIENT, fetch_capped};
+  let mut requests = futures_util::stream::iter(pending)
+    .map(|(i, url)| async move {
+      let ttl = Duration::from_secs(crate::consts::CACHE_TTL_RAW_FILE_SECS);
+      let body = fetch_capped(&SHARED_CLIENT, &url, Some(ttl), PATCH_MANIFEST_LIMIT).await.ok()?;
+      let manifest: ReleaseManifest = serde_json::from_slice(&body.bytes).ok()?;
+      Some((i, manifest))
+    })
+    .buffer_unordered(3);
+  let _ = tokio::time::timeout(Duration::from_secs(5), async {
+    while let Some(response) = requests.next().await {
+      let Some((i, manifest)) = response else { continue };
+      let p = &mut patches[i];
+      if manifest.patch_name.as_deref().is_some_and(|tag| !tag.is_empty() && tag != p.name) {
+        continue;
+      }
+      p.size = manifest_size(&manifest);
+      p.breaks_saves |= manifest.breaks_saves;
+    }
+  }).await;
+}
+
+/// Detailed patch list for an installed version.
 pub(crate) async fn get_version_patches_impl(
   app: &tauri::AppHandle,
   service: &tauri::State<'_, Arc<Mutex<Service>>>,
@@ -558,6 +603,7 @@ pub(crate) async fn get_version_patches_impl(
       log::info!("get_version_patches '{}': loaded {} patches from index", version_name, entry.patches.len());
       let mut found_next = false;
       let mut patches: Vec<PatchInfo> = Vec::new();
+      let mut pending = Vec::new();
 
       for patch in &entry.patches {
         let is_installed = installed_set.contains(&patch.tag);
@@ -565,11 +611,16 @@ pub(crate) async fn get_version_patches_impl(
         if is_next {
           found_next = true;
         }
-        let size: u64 = patch.assets.iter().filter(|a| a.name != MANIFEST_NAME).map(|a| a.size).sum();
+        let size = payload_size(patch.assets.iter().filter(|a| a.name != MANIFEST_NAME).map(|a| a.size));
+        if !is_installed && size.is_none() {
+          if let Some(url) = &patch.manifest {
+            pending.push((patches.len(), url.clone()));
+          }
+        }
         patches.push(PatchInfo {
           name: patch.tag.clone(),
           notes: patch.notes.clone(),
-          size: if size > 0 { Some(size) } else { None },
+          size,
           is_next,
           updated_fields: patch.updated_fields.clone(),
           breaks_saves: patch.breaks_saves,
@@ -577,6 +628,7 @@ pub(crate) async fn get_version_patches_impl(
         });
       }
 
+      fill_patch_sizes(&mut patches, pending).await;
       let missing: Vec<String> = patches.iter().filter(|p| !installed_set.contains(&p.name)).map(|p| p.name.clone()).collect();
       return Ok(PatchCheckResult { patches, missing });
     }
@@ -608,6 +660,7 @@ pub(crate) async fn get_version_patches_impl(
   let mut found_next = false;
   let mut patches: Vec<PatchInfo> = Vec::new();
 
+  let mut pending = Vec::new();
   for release in &sorted_releases {
     let name = release.tag_name.clone();
     let is_installed = installed_set.contains(&name);
@@ -616,15 +669,13 @@ pub(crate) async fn get_version_patches_impl(
       found_next = true;
     }
 
-    let size: Option<u64> = {
-      let total: u64 = release
-        .assets
-        .iter()
-        .filter(|a| a.name != MANIFEST_NAME)
-        .filter_map(|a| a.size)
-        .sum();
-      if total > 0 { Some(total) } else { None }
-    };
+    let mut size = payload_size(release.assets.iter().filter(|a| a.name != MANIFEST_NAME).map(|a| a.size.unwrap_or(0)));
+    let manifest_asset = release.assets.iter().find(|a| a.name == MANIFEST_NAME);
+    if !is_installed && !is_next && size.is_none() {
+      if let Some(a) = manifest_asset {
+        pending.push((patches.len(), a.download_link.clone()));
+      }
+    }
 
     // Unlike `updated_fields`, the save-breaking flag must not silently
     // default to false here: a missed warning on a save-breaking patch is
@@ -633,10 +684,12 @@ pub(crate) async fn get_version_patches_impl(
     // rest of the chain is not installable until its turn, and installed
     // patches no longer matter.
     let breaks_saves = if is_next {
-      let manifest_asset = release.assets.iter().find(|a| a.name == MANIFEST_NAME);
       match manifest_asset {
         Some(a) => match download_manifest(&api_client, &a.download_link).await {
-          Ok(m) => m.breaks_saves,
+          Ok(m) => {
+            size = size.or_else(|| manifest_size(&m));
+            m.breaks_saves
+          }
           Err(e) => {
             log::warn!(
               "get_version_patches: cannot fetch manifest of next patch '{}': {} — assuming it does not break saves",
@@ -663,6 +716,7 @@ pub(crate) async fn get_version_patches_impl(
     });
   }
 
+  fill_patch_sizes(&mut patches, pending).await;
   let missing: Vec<String> = patches.iter().filter(|p| !installed_set.contains(&p.name)).map(|p| p.name.clone()).collect();
 
   Ok(PatchCheckResult { patches, missing })
@@ -670,18 +724,178 @@ pub(crate) async fn get_version_patches_impl(
 
 /// Downloads and parses a manifest.json from a release asset URL.
 pub(crate) async fn download_manifest(api_client: &ApiClient, url: &str) -> Result<ReleaseManifest> {
+  download_checked_manifest(api_client, url, None).await
+}
+
+async fn download_checked_manifest(api_client: &ApiClient, url: &str, digest: Option<&str>) -> Result<ReleaseManifest> {
   let api = api_client.current_provider()?;
-  let (stream, _stream_start) = api.get_blob_by_url_stream(url, &None).await?;
-  let bytes = stream
-    .fold(Vec::new(), |mut acc, chunk| async {
-      if let Ok(data) = chunk {
-        acc.extend_from_slice(&data);
+  let (mut stream, start) = api.get_blob_by_url_stream(url, &None).await?;
+  if start != 0 {
+    bail!("Unexpected offset {} for patch manifest", start);
+  }
+  // The client limits connect and read stalls per request. A GitLab
+  // Retry-After pause before the headers must not consume the body timeout.
+  let bytes = tokio::time::timeout(Duration::from_secs(30), async {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = stream.next().await {
+      let chunk = chunk.context("Failed to read patch manifest")?;
+      if bytes.len() as u64 + chunk.len() as u64 > PATCH_MANIFEST_LIMIT {
+        bail!("Patch manifest exceeds {} bytes", PATCH_MANIFEST_LIMIT);
       }
-      acc
-    })
-    .await;
-  let manifest: ReleaseManifest = serde_json::from_slice(&bytes)?;
-  Ok(manifest)
+      bytes.extend_from_slice(&chunk);
+    }
+    Ok::<_, anyhow::Error>(bytes)
+  }).await??;
+  if let Some(expected) = digest {
+    use sha2::{Digest, Sha256};
+    let actual = format!("{:x}", Sha256::digest(&bytes));
+    if !actual.eq_ignore_ascii_case(expected) {
+      bail!("Patch manifest SHA-256 disagrees with the release metadata");
+    }
+  }
+  Ok(serde_json::from_slice(&bytes)?)
+}
+
+// GitHub can transiently return 400 on a signed CDN redirect. Retry the
+// original release URL so the new request can obtain a fresh redirect.
+// Never retry validation failures, including a manifest digest mismatch.
+async fn fetch_install_manifest<F, Fut>(mut fetch: F, cancel: &mut broadcast::Receiver<()>) -> Result<ReleaseManifest>
+where
+  F: FnMut() -> Fut,
+  Fut: std::future::Future<Output = Result<ReleaseManifest>>,
+{
+  const ATTEMPTS: u32 = 3;
+  for attempt in 1..=ATTEMPTS {
+    let result = tokio::select! {
+      biased;
+      _ = cancel.recv() => bail!("USER_CANCELLED"),
+      result = crate::providers::Gitlab::rate_limit::during_install(fetch()) => result,
+    };
+    let err = match result {
+      Ok(manifest) => return Ok(manifest),
+      Err(err) => {
+        let retry = err.is::<tokio::time::error::Elapsed>() || err.downcast_ref::<reqwest::Error>().is_some_and(|e| match e.status() {
+          Some(status) => status.is_server_error() || matches!(status.as_u16(), 400 | 408 | 429),
+          None => !e.is_builder() && !e.is_redirect(),
+        });
+        if !retry { return Err(err); }
+        err
+      }
+    };
+    if attempt == ATTEMPTS { return Err(err); }
+    log::warn!("Patch manifest request {}/{} failed, retrying: {:#}", attempt, ATTEMPTS, err);
+    tokio::select! {
+      _ = cancel.recv() => bail!("USER_CANCELLED"),
+      _ = tokio::time::sleep(Duration::from_millis(500 * attempt as u64)) => {}
+    }
+  }
+  unreachable!()
+}
+
+#[tokio::test]
+async fn patch_manifest_retries_transient_http_errors_only_and_stops() {
+  fn http_error(code: u16) -> anyhow::Error {
+    let response = tauri::http::Response::builder().status(code).body(Vec::<u8>::new()).unwrap();
+    reqwest::Response::from(response).error_for_status().unwrap_err().without_url().into()
+  }
+  let (_tx, mut rx) = broadcast::channel(1);
+  let mut attempts = 0;
+  let result = fetch_install_manifest(|| {
+    attempts += 1;
+    std::future::ready(if attempts == 1 { Err(http_error(400)) } else { serde_json::from_str(r#"{"files":[]}"#).map_err(Into::into) })
+  }, &mut rx).await;
+  assert!(result.is_ok(), "{:?}", result.err());
+  assert_eq!(attempts, 2);
+  for (code, expected) in [(503, 3), (404, 1), (0, 1)] {
+    let mut attempts = 0;
+    let result = fetch_install_manifest(|| {
+      attempts += 1;
+      std::future::ready(Err(if code == 0 { anyhow::anyhow!("SHA-256 mismatch") } else { http_error(code) }))
+    }, &mut rx).await;
+    assert!(result.is_err());
+    assert_eq!(attempts, expected);
+  }
+}
+
+#[tokio::test]
+async fn patch_manifest_fetch_is_cancellable() {
+  let (tx, mut rx) = broadcast::channel(1);
+  tx.send(()).unwrap();
+  let result = fetch_install_manifest(std::future::pending, &mut rx).await;
+  assert_eq!(result.err().unwrap().to_string(), "USER_CANCELLED");
+}
+
+// A legacy package can have been finalized after its hashless manifest was
+// written. Only correct ZIP sizes when the provider identifies both the
+// manifest we just verified and the exact archive by SHA-256. A digest in
+// the manifest is always authoritative. The full file set is checked below
+// by validated_assets, even for repaired legacy metadata.
+pub(crate) fn reconcile_patch_metadata(manifest: &mut ReleaseManifest, assets: &[RepoReleaseAsset], manifest_verified: bool) -> Result<()> {
+  let legacy = manifest.schema == 0 && manifest_verified;
+  let previous_sum = payload_size(manifest.files.iter().filter(|f| f.name != MANIFEST_NAME).map(|f| f.size));
+  let mut changed = false;
+  for file in &mut manifest.files {
+    let Some(asset) = assets.iter().find(|a| a.name == file.name) else { continue };
+    let Some(hash) = asset.sha256.as_deref() else { continue };
+    if let Some(expected) = &file.sha256 {
+      if !expected.eq_ignore_ascii_case(hash) {
+        bail!("Patch SHA-256 disagrees with the release metadata for '{}'", file.name);
+      }
+      continue;
+    }
+    if legacy && file.kind == crate::handlers::dto::ManifestFileKind::Zip {
+      if let Some(size) = asset.size.filter(|n| *n > 0 && *n != file.size) {
+        log::info!("Using verified release size for legacy patch '{}': {} -> {}", file.name, file.size, size);
+        file.size = size;
+        changed = true;
+      }
+    }
+    file.sha256 = Some(hash.to_owned());
+  }
+  if changed && (manifest.compressed_size == 0 || previous_sum == Some(manifest.compressed_size)) {
+    manifest.compressed_size = manifest_size(manifest).context("Invalid legacy patch size")?;
+  }
+  Ok(())
+}
+
+#[test]
+fn legacy_patch_size_recovery_requires_both_digests_and_preserves_existing_hashes() {
+  let old: ReleaseManifest = serde_json::from_str(r#"{
+    "compressed_size": 14113376, "files": [{"name": "data1.zip", "size": 14113376}]
+  }"#).unwrap();
+  let mut a = RepoReleaseAsset {
+    name: "data1.zip".into(), size: Some(14114169), download_link: "https://github.com/x".into(), sha256: None,
+  };
+  let mut m = old.clone();
+  reconcile_patch_metadata(&mut m, &[a.clone()], true).unwrap();
+  assert_eq!(m.files[0].size, 14113376);
+  a.sha256 = Some("a".repeat(64));
+  reconcile_patch_metadata(&mut m, &[a.clone()], false).unwrap();
+  assert_eq!(m.files[0].size, 14113376);
+  let mut m = old.clone();
+  m.schema = 2;
+  reconcile_patch_metadata(&mut m, &[a.clone()], true).unwrap();
+  assert_eq!(m.files[0].size, 14113376);
+  let mut m = old;
+  reconcile_patch_metadata(&mut m, &[a.clone()], true).unwrap();
+  assert_eq!(m.files[0].size, 14114169);
+  assert_eq!(m.compressed_size, 14114169);
+  assert_eq!(m.files[0].sha256, a.sha256);
+  a.sha256 = Some("b".repeat(64));
+  assert!(reconcile_patch_metadata(&mut m, &[a], true).is_err());
+  assert_eq!(m.files[0].sha256, Some("a".repeat(64)));
+}
+
+#[test]
+fn patch_size_uses_all_payloads_and_excludes_manifest() {
+  assert_eq!(payload_size([14, 0].into_iter()), None);
+  assert_eq!(payload_size([u64::MAX, 1].into_iter()), None);
+  let m: ReleaseManifest = serde_json::from_str(r#"{
+    "files": [{"name": "manifest.json", "size": 20}, {"name": "data1.zip", "size": 14}, {"name": "data2.zip", "size": 8}]
+  }"#).unwrap();
+  assert_eq!(manifest_size(&m), Some(22));
+  let old: ReleaseManifest = serde_json::from_str(r#"{"compressed_size": 14114217}"#).unwrap();
+  assert_eq!(manifest_size(&old), Some(14114217));
 }
 
 // ---------------------------------------------------------------------------
@@ -698,26 +912,33 @@ pub async fn start_install_patch(
   service_unpack: tauri::State<'_, Arc<ServiceUnpacker>>,
   versionName: String,
   patchName: String,
+  saves_confirmed: Option<bool>,
 ) -> Result<PatchInstallResult, String> {
   // Guard: only one install per version at a time.
   let cancel_key = format!("patch-install:{}", &versionName);
-  if crate::utils::locks::lock(&cancel_map).contains_key(&cancel_key) {
-    return Err("PATCH_INSTALL_ALREADY_RUNNING".to_string());
+  let (cancel_tx, mut cancel_rx) = broadcast::channel::<()>(1);
+  {
+    let mut map = crate::utils::locks::lock(&cancel_map);
+    if map.contains_key(&cancel_key) {
+      return Err("PATCH_INSTALL_ALREADY_RUNNING".to_string());
+    }
+    map.insert(cancel_key.clone(), cancel_tx.clone());
   }
-  let (cancel_tx, _) = broadcast::channel::<()>(1);
-  crate::utils::locks::lock(&cancel_map).insert(cancel_key.clone(), cancel_tx.clone());
   scopeguard::defer! { crate::utils::locks::lock(&cancel_map).remove(&cancel_key); };
 
   // Not while the engine of this version is being changed, downloaded or
   // verified (fixes plan §1.6). Checked after our own key is registered, so
   // an engine operation started from now on sees the install and refuses.
-  // A running game is not a reason: it may be another version.
-  let skip = [BusyKind::PatchInstall, BusyKind::Game];
+  let skip = [BusyKind::PatchInstall, BusyKind::OtherGames];
   if let Some(reason) = crate::handlers::engine::version_busy_reason(&app, &versionName, &skip).await {
     log::warn!("start_install_patch '{}': refused, {}", &versionName, reason);
     return Err(reason.to_string());
   }
 
+  // A paused repair still contains URLs and hashes of the previous patch.
+  if app_config.lock().await.progress_download.get(&versionName).is_some_and(|v| v.repair) {
+    return Err("REPAIR_PENDING".into());
+  }
   let result = start_install_patch_inner(
     &app,
     &cancel_tx,
@@ -727,14 +948,63 @@ pub async fn start_install_patch(
     &service_unpack,
     &versionName,
     &patchName,
+    saves_confirmed.unwrap_or(false),
+    &mut cancel_rx,
   )
   .await;
 
-  if let Err(ref e) = result {
-    log_full_error(e);
+  if let Err(e) = &result {
+    if e.to_string() != "PATCH_SAVE_CONFIRMATION_REQUIRED" {
+      log_full_error(e);
+    }
   }
 
   result.map_err(|e| e.to_string())
+}
+
+// A complete index already identifies the exact patch and all its assets.
+// Avoid a group/repository enumeration (separate API quota) on every patch.
+// Older indexes without a manifest digest still use the provider API.
+fn indexed_patch(entry: &crate::service::index::IndexPatch) -> Option<RepoReleaseInfo> {
+  let manifest = entry.assets.iter().find(|a| a.name == MANIFEST_NAME)?;
+  let hash = manifest.sha256.as_deref()?;
+  if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+    return None;
+  }
+  let mut names = HashSet::new();
+  let mut assets = Vec::new();
+  for a in &entry.assets {
+    if !names.insert(&a.name) || crate::utils::paths::assert_download_url_allowed(&a.url).is_err() {
+      return None;
+    }
+    assets.push(RepoReleaseAsset {
+      name: a.name.clone(),
+      size: (a.size > 0).then_some(a.size),
+      download_link: a.url.clone(),
+      sha256: a.sha256.clone(),
+    });
+  }
+  Some(RepoReleaseInfo {
+    tag_name: entry.tag.clone(), name: entry.tag.clone(), body: entry.notes.clone(),
+    created_at: None, published_at: entry.published_at.clone(), assets,
+  })
+}
+
+#[test]
+fn patch_index_needs_a_trusted_manifest_and_unique_assets() {
+  let mut patch: crate::service::index::IndexPatch = serde_json::from_value(serde_json::json!({
+    "tag":"v-patch1","assets":[{"name":"manifest.json","size":12,"url":"https://gitlab.com/example/manifest.json"}]
+  })).unwrap();
+  assert!(indexed_patch(&patch).is_none());
+  patch.assets[0].sha256 = Some("a".repeat(64));
+  let release = indexed_patch(&patch).unwrap();
+  assert_eq!(release.tag_name, "v-patch1");
+  assert_eq!(release.assets[0].sha256, patch.assets[0].sha256);
+  patch.assets.push(patch.assets[0].clone());
+  assert!(indexed_patch(&patch).is_none());
+  patch.assets.pop();
+  patch.assets[0].url = "http://example.org/manifest.json".into();
+  assert!(indexed_patch(&patch).is_none());
 }
 
 async fn start_install_patch_inner(
@@ -746,6 +1016,8 @@ async fn start_install_patch_inner(
   service_unpack: &tauri::State<'_, Arc<ServiceUnpacker>>,
   version_name: &str,
   patch_name: &str,
+  saves_confirmed: bool,
+  cancel_rx: &mut broadcast::Receiver<()>,
 ) -> Result<PatchInstallResult> {
   // The tag comes from the updates repo and is used below as a path component
   // (`.patches/<tag>/`, `<tag>.manifest.json`, the marker, the settings
@@ -753,6 +1025,7 @@ async fn start_install_patch_inner(
   // unpacked — the later guards would only fire once the archives were
   // already extracted into the game folder.
   crate::utils::patch_markers::assert_safe_patch_name(patch_name)?;
+  if patch_name.starts_with('.') { bail!("invalid patch tag"); }
 
   let api_client = {
     let svc = service.lock().await;
@@ -772,20 +1045,32 @@ async fn start_install_patch_inner(
       .installed_path
       .clone()
   };
+  crate::service::install::recover_patches(Path::new(&installed_path))?;
   let last_installed_patch = read_installed_patches(Path::new(&installed_path))
     .last()
     .map(|p| p.name.clone());
 
-  // Resolve updates repo and find the target release.
-  let updates_project = resolve_updates_project(&api_client, version_name).await?;
-  let pid = project_id_for(&api_client, &updates_project)?;
-
-  let releases = api.get_repo_releases(&pid).await?;
-  let release = releases
-    .iter()
-    .find(|r| r.tag_name == patch_name)
-    .ok_or_else(|| anyhow::anyhow!("Patch '{}' not found in updates repo", patch_name))?
-    .clone();
+  let release = tokio::select! {
+    biased;
+    _ = cancel_rx.recv() => bail!("USER_CANCELLED"),
+    result = async {
+      if let Ok(index) = crate::service::index::load_index(api.id()).await {
+        if let Some(release) = index.releases.iter()
+          .find(|r| r.name == version_name || r.path == version_name)
+          .and_then(|r| r.patches.iter().find(|p| p.tag == patch_name))
+          .and_then(indexed_patch)
+        {
+          log::info!("Patch '{}' resolved from the {} index", patch_name, api.id());
+          return Ok(release);
+        }
+      }
+      let updates_project = resolve_updates_project(&api_client, version_name).await?;
+      let pid = project_id_for(&api_client, &updates_project)?;
+      api.get_repo_releases(&pid).await?.into_iter()
+        .find(|r| r.tag_name == patch_name)
+        .ok_or_else(|| anyhow::anyhow!("Patch '{}' not found in updates repo", patch_name))
+    } => result?,
+  };
 
   // Download and validate manifest.
   let manifest_asset = release
@@ -795,7 +1080,20 @@ async fn start_install_patch_inner(
     .ok_or_else(|| anyhow::anyhow!("Patch '{}' has no manifest.json", patch_name))?
     .clone();
 
-  let manifest = download_manifest(&api_client, &manifest_asset.download_link).await?;
+  let digest = manifest_asset.sha256.as_deref();
+  let mut manifest = fetch_install_manifest(
+    || download_checked_manifest(&api_client, &manifest_asset.download_link, digest),
+    cancel_rx,
+  ).await?;
+  reconcile_patch_metadata(&mut manifest, &release.assets, digest.is_some())?;
+
+  if manifest.breaks_saves && !saves_confirmed {
+    bail!("PATCH_SAVE_CONFIRMATION_REQUIRED");
+  }
+  if manifest.patch_name.as_deref().is_some_and(|s| !s.is_empty() && s != patch_name) {
+    bail!("Patch manifest tag does not match '{}'", patch_name);
+  }
+  check_cancelled(cancel_rx)?;
 
   // Validate chain: base_patch must match the last installed patch.
   let expected_base = manifest.base_patch.as_deref().unwrap_or("");
@@ -812,7 +1110,9 @@ async fn start_install_patch_inner(
   install_log(app, format!("Installing patch '{}' for version '{}' ...", patch_name, version_name));
 
   // Prepare download directory.
-  let patches_dir = Path::new(&installed_path).join(".patches").join(patch_name);
+  let game = Path::new(&installed_path);
+  crate::utils::paths::check_install_path(game, &Path::new(".patches").join(patch_name))?;
+  let patches_dir = game.join(".patches").join(patch_name);
   std::fs::create_dir_all(&patches_dir).context("create patch download dir")?;
 
   let version_name_owned = version_name.to_string();
@@ -833,7 +1133,12 @@ async fn start_install_patch_inner(
     })
     .collect();
 
-  let grand_total: u64 = data_assets.iter().filter_map(|a| a.size).sum();
+  let listed: Vec<_> = data_assets.iter().map(|a| crate::providers::dto::ReleaseAssetGit {
+    name: a.name.clone(), size: a.size.unwrap_or(0), download_link: a.download_link.clone(),
+    platform: crate::providers::dto::ReleasePlatform::Windows,
+  }).collect();
+  let data_assets = crate::service::get_release::validated_assets(&listed, Some(&manifest)).map_err(anyhow::Error::msg)?;
+  let grand_total: u64 = data_assets.iter().map(|a| a.size).sum();
   let mut downloaded_total: u64 = 0;
 
   // Announce the download stage immediately (0%) so the frontend can render
@@ -844,7 +1149,11 @@ async fn start_install_patch_inner(
 
   for (i, asset) in data_assets.iter().enumerate() {
     let file_path = patches_dir.join(&asset.name);
-    let total_size = asset.size.unwrap_or(0);
+    check_cancelled(cancel_rx)?;
+    for suffix in ["", ".part", ".asset"] {
+      crate::utils::paths::check_install_path(&patches_dir, Path::new(&format!("{}{}", asset.name, suffix)))?;
+    }
+    let total_size = asset.size;
 
     // For GitLab: fetch size via HEAD if not available.
     let actual_size = if total_size == 0 {
@@ -865,6 +1174,7 @@ async fn start_install_patch_inner(
       .find(|f| f.name == asset.name)
       .and_then(|f| f.sha256.clone());
 
+    if actual_size == 0 { bail!("Missing size of patch file '{}'", asset.name); }
     // Size/hash-verified download with retries; on terminal failure the
     // install aborts (a partially applied patch is not acceptable).
     if let Err(e) = download_patch_asset_verified(
@@ -878,6 +1188,7 @@ async fn start_install_patch_inner(
       expected_sha.as_deref(),
       &file_path,
       cancel_tx,
+      cancel_rx,
     )
     .await
     {
@@ -905,6 +1216,12 @@ async fn start_install_patch_inner(
     );
   }
 
+  check_cancelled(cancel_rx)?;
+  // Keep the staging area in the managed patch folder. Its normal cleanup
+  // then removes partial staging trees from an interrupted previous attempt.
+  let stage = patches_dir.join(format!(".gw-patch-{}", uuid::Uuid::new_v4()));
+  std::fs::create_dir(&stage)?;
+  let _stage_guard = scopeguard::guard(&stage, |path| { let _ = std::fs::remove_dir_all(path); });
   // Apply the archives: zip → unpack, raw → copy to install/<target>.
   install_log(app, "Unpacking archives ...".to_string());
   let mut unpack_progress = 0u32;
@@ -912,6 +1229,7 @@ async fn start_install_patch_inner(
   let svc = service_unpack.inner().clone();
 
   for asset in &data_assets {
+    check_cancelled(cancel_rx)?;
     let archive_path = patches_dir.join(&asset.name);
     let entry = manifest.files.iter().find(|f| f.name == asset.name);
     let kind = entry.map(|f| f.kind).unwrap_or(crate::handlers::dto::ManifestFileKind::Zip);
@@ -929,9 +1247,9 @@ async fn start_install_patch_inner(
           install_progress(app, "error", &vn, &asset.name, 0.0, 0.0);
           return Err(anyhow::anyhow!("{}", msg));
         }
-        PathBuf::from(&installed_path).join(&rel)
+        stage.join(&rel)
       }
-      _ => PathBuf::from(&installed_path),
+      _ => stage.clone(),
     };
 
     let extract_result = match kind {
@@ -941,14 +1259,8 @@ async fn start_install_patch_inner(
           if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent)?;
           }
-          match std::fs::rename(&archive_path, &dest) {
-            Ok(()) => Ok(()),
-            Err(_) => {
-              std::fs::copy(&archive_path, &dest)?;
-              std::fs::remove_file(&archive_path)?;
-              Ok(())
-            }
-          }
+          std::fs::copy(&archive_path, &dest)?;
+          Ok(())
         })
         .await
         .map_err(|e| anyhow::anyhow!("Raw file move task failed: {}", e))?
@@ -958,7 +1270,10 @@ async fn start_install_patch_inner(
         let dest = extract_to.clone();
         let archive = archive_path.clone();
         // Patch archives are mod content — no engine denylist.
-        tokio::task::spawn_blocking(move || svc.extract_zip(&vn, &unpack_name, &archive, &dest, false))
+        let job = crate::service::archive_index::Extraction::new(
+          crate::service::archive_index::directory(app), entry.and_then(|e| e.sha256.as_deref()), None,
+        );
+        tokio::task::spawn_blocking(move || svc.extract_download(&vn, &unpack_name, &archive, &dest, None, job))
           .await
           .map_err(|e| anyhow::anyhow!("Unpack task failed: {}", e))?
           .map_err(|e| anyhow::anyhow!("Extract failed: {}", e))
@@ -986,45 +1301,14 @@ async fn start_install_patch_inner(
     );
   }
 
-  // Delete files listed in deleted_files (after successful unpack — atomicity).
-  install_log(app, "Deleting removed files ...".to_string());
-  for (idx, rel_path) in manifest.deleted_files.iter().enumerate() {
-    // Guard against path traversal.
-    let normalized = rel_path.replace('\\', "/");
-    if normalized.contains("..") {
-      log::warn!("Skipping deleted_file with '..': {}", rel_path);
-      continue;
-    }
-
-    let abs_path = Path::new(&installed_path).join(rel_path);
-    if abs_path.exists() {
-      if let Err(e) = std::fs::remove_file(&abs_path) {
-        install_log(app, format!("Warning: cannot delete '{}': {}", rel_path, e));
-      }
-    } else {
-      install_log(app, format!("Note: '{}' already absent", rel_path));
-    }
-
-    let _ = app.emit(
-      EVT_INSTALL_PROGRESS,
-      PatchInstallProgress {
-        stage: "delete".to_string(),
-        version: version_name_owned.clone(),
-        file: rel_path.clone(),
-        file_progress: 100.0,
-        total_progress: 90.0 + (idx as f64 / manifest.deleted_files.len().max(1) as f64) * 10.0,
-        error: None,
-      },
-    );
-  }
-
+  check_cancelled(cancel_rx)?;
   // Faction-editor settings the patch carries, if any. The fragment was just
   // unpacked into `appdata/patches` like any other patch file; validate it now
   // so a corrupted one never reaches the "apply settings" dialog. A bad
   // fragment is dropped with a warning — it must not fail the patch install.
   let (fe_fields, fe_fragment) = {
     let fragment_name = crate::service::faction_patch::fragment_file_name(patch_name);
-    let fragment_path = crate::utils::patch_markers::patches_dir(Path::new(&installed_path)).join(&fragment_name);
+    let fragment_path = crate::utils::patch_markers::patches_dir(&stage).join(&fragment_name);
     match crate::service::faction_patch::read_fragment(&fragment_path) {
       Ok(Some(fragment)) => {
         install_log(app, format!("Patch carries {} faction editor setting(s)", fragment.fields.len()));
@@ -1062,7 +1346,7 @@ async fn start_install_patch_inner(
   };
 
   // Record the patch as installed via marker file.
-  write_patch_marker(Path::new(&installed_path), &InstalledPatch {
+  write_patch_marker(&stage, &InstalledPatch {
     name: patch_name.to_string(),
     provider_id,
     installed_at: Some(chrono::Local::now().to_rfc3339()),
@@ -1072,22 +1356,20 @@ async fn start_install_patch_inner(
     fe_applied_at: None,
   })?;
 
-  // Keep the patch manifest next to the markers: "Verify integrity" uses it
-  // as the hash reference for files replaced by later patches (stage 4.1).
-  // Only the inner dir with the downloaded archives is removed.
-  {
-    let manifest_dir = Path::new(&installed_path).join(".patches");
-    let _ = std::fs::create_dir_all(&manifest_dir);
-    let manifest_file = manifest_dir.join(format!("{}.manifest.json", patch_name));
-    match serde_json::to_string_pretty(&manifest) {
-      Ok(json) => {
-        if let Err(e) = std::fs::write(&manifest_file, json) {
-          log::warn!("Cannot save patch manifest {:?}: {}", manifest_file, e);
-        }
-      }
-      Err(e) => log::warn!("Cannot serialize patch manifest: {}", e),
-    }
-  }
+  let marker = crate::utils::patch_markers::marker_path(Path::new(""), patch_name)?;
+  let saved_manifest = Path::new(".patches").join(format!("{}.manifest.json", patch_name));
+  std::fs::create_dir_all(stage.join(".patches"))?;
+  let base = app_config.lock().await.installed_version(version_name).and_then(|v| v.manifest.clone());
+  let saved = crate::handlers::verify_install::saved_patch_manifest(base.as_ref(), game, &stage, &manifest)?;
+  std::fs::write(stage.join(&saved_manifest), saved)?;
+  check_cancelled(cancel_rx)?;
+  install_progress(app, "delete", version_name, "", 0.0, 90.0);
+  let (root, staged, mut deletions) = (game.to_owned(), stage.clone(), manifest.deleted_files.clone());
+  let index = crate::service::archive_index::directory(&app);
+  tokio::task::spawn_blocking(move || {
+    crate::handlers::verify_install::preserve_player_settings(&root, &staged, base.as_ref(), index.as_deref(), &mut deletions)?;
+    crate::service::install::apply_staged(&root, &staged, &deletions, &marker, &saved_manifest, saves_confirmed)
+  }).await??;
 
   // Cleanup: remove the patch download dir on success.
   if let Err(e) = std::fs::remove_dir_all(&patches_dir) {

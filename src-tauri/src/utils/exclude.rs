@@ -103,6 +103,18 @@ pub fn with_defaults(patterns: &[String]) -> Vec<String> {
   out
 }
 
+/// Game releases and patches have additional runtime state which is not
+/// part of the shared addon package format.
+pub fn game_patterns(patterns: &[String]) -> Vec<String> {
+  let mut out = with_defaults(patterns);
+  for mask in ["appdata/imgui.ini", "appdata/profiles", "appdata/profiles/**"] {
+    if !out.iter().any(|entry| entry == mask) {
+      out.push(mask.to_owned());
+    }
+  }
+  out
+}
+
 /// A matcher of the masks over `/`-separated paths relative to the packed folder. Case-insensitive, as the packer of
 /// the game (on Windows `Logs/` and `logs/` are one folder); `*` crosses `/` (globset default), so `*.git` also matches
 /// the `.git` of a submodule deep inside the tree.

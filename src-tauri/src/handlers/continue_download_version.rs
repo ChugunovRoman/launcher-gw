@@ -3,7 +3,7 @@ use crate::{
   consts,
   handlers::{
     dto::{DownlaodFileStat, DownloadProgress, DownloadStatus, ManifestFileKind},
-    start_download_version::{enrich_file_progress, CancelMap},
+    start_download_version::{enrich_file_progress, CancelHandle, CancelMap},
   },
   service::{download_worker::VerifyResult, files::ServiceFiles, get_release::ServiceGetRelease, main::Service, unpack::ServiceUnpacker},
 };
@@ -173,6 +173,26 @@ async fn reconcile_with_release(
     return Err(consts::ERR_RELEASE_ASSETS_SHRUNK.to_string());
   }
 
+  // There is no per-archive inventory for an already extracted ZIP.
+  // Overlaying another revision could silently retain obsolete game files.
+  for old in version.files.values().filter(|f| f.is_unpacked) {
+    let Some(asset) = assets.iter().find(|a| a.name == old.name) else {
+      return Err("RELEASE_CHANGED".into());
+    };
+    let entry = manifest.and_then(|m| m.files.iter().find(|f| f.name == old.name));
+    if (asset.size > 0 && asset.size != old.total_size) || entry.is_some_and(|f| {
+      f.kind != old.kind || f.target != old.target
+        || f.sha256.as_deref().is_some_and(|sha| !old.sha256.as_deref().is_some_and(|h| h.eq_ignore_ascii_case(sha)))
+    }) {
+      return Err("RELEASE_CHANGED".into());
+    }
+  }
+  if let Some(pin) = manifest.and_then(|m| m.engine.as_ref()).filter(|p| !p.version.is_empty()) {
+    if !version.engine.as_ref().is_some_and(|engine| engine.version == pin.version) {
+      return Err("RELEASE_CHANGED".into());
+    }
+  }
+
   // D7: a transient network failure gives `None` here. Overwriting the stored
   // manifest with it loses `exe_path` and silently disables the integrity
   // check (`verify_install.rs:107`), so keep the saved one instead.
@@ -222,14 +242,21 @@ async fn reconcile_with_release(
       let size_changed = size_known && existing.total_size != asset.size;
       let sha_changed = manifest.and_then(|m| {
         m.files.iter().find(|f| f.name == asset.name).and_then(|f| f.sha256.as_deref())
-      }).is_some_and(|sha| existing.sha256.as_deref() != Some(sha));
+      }).is_some_and(|sha| !existing.sha256.as_deref().is_some_and(|h| h.eq_ignore_ascii_case(sha)));
 
       // D9: sha/kind/target always come from the current manifest, even when
       // nothing else changed — a manifest fixed ONLY in `target` must reach
       // the saved progress too.
+      let old_kind = existing.kind;
+      let old_target = existing.target.clone();
+      let saved_sha = existing.sha256.clone();
       enrich_file_progress(existing, manifest);
+      if existing.sha256.is_none() && !size_changed {
+        existing.sha256 = saved_sha;
+      }
+      let placement_changed = existing.is_unpacked && (old_kind != existing.kind || old_target != existing.target);
 
-      if size_changed || sha_changed {
+      if size_changed || sha_changed || placement_changed {
         log::info!("{}: file '{}' changed (size: {}, sha: {}), resetting progress", log_tag, &asset.name, size_changed, sha_changed);
         if size_known {
           existing.total_size = asset.size;
@@ -280,6 +307,7 @@ async fn reconcile_with_release(
         sha256: None,
         kind: ManifestFileKind::Zip,
         target: None,
+        repair_entries: None,
         net_retries: 0,
         verify_retries: 0,
         last_error: None,
@@ -323,26 +351,29 @@ async fn reconcile_with_release(
 /// `reconcile_with_release`.
 async fn reconcile_manifest(
   service: &Service,
+  cancel: &CancelHandle,
   version: &mut crate::configs::AppConfig::VersionProgress,
   files_to_download: &mut Vec<FileProgress>,
   files_to_postprocess: &mut Vec<FileProgress>,
   log_tag: &str,
 ) -> Result<(), String> {
-  let release = service
-    .get_main_release(&version.name)
-    .await
-    .map_err(|e| {
-      log::warn!("{}: failed to fetch release for manifest reconciliation: {}", log_tag, e);
-      e.to_string()
-    })?;
+  let release = match cancel.wait_for(service.get_main_release(&version.name)).await? {
+    Ok(release) => release,
+    Err(e) => {
+      log::warn!("{}: release unavailable, continuing with saved progress: {}", log_tag, e);
+      return Ok(());
+    }
+  };
 
-  let manifest = service.get_release_manifest(&version.name).await.ok();
+  let manifest = cancel.wait_for(service.get_release_manifest(&version.name)).await?.ok();
+  let assets = crate::service::get_release::validated_assets(&release.assets, manifest.as_ref().or(version.manifest.as_ref()))?;
+  if assets.is_empty() { return Err(consts::ERR_RELEASE_NO_ASSETS.into()); }
 
   reconcile_with_release(
     version,
     files_to_download,
     files_to_postprocess,
-    &release.assets,
+    &assets,
     manifest.as_ref(),
     log_tag,
   )
@@ -364,13 +395,13 @@ pub async fn continue_download_version(
   // A resume over an installed version (repair) must not race its patch
   // install, verify or engine operation.
   if let Some(reason) =
-    crate::handlers::engine::version_busy_reason(&app, &versionName, &[crate::handlers::engine::BusyKind::Game]).await
+    crate::handlers::engine::version_busy_reason(&app, &versionName, &[crate::handlers::engine::BusyKind::OtherGames]).await
   {
     return Err(reason.to_string());
   }
 
   // 1. Инициализация каналов отмены
-  let cancel = crate::handlers::start_download_version::CancelHandle::new();
+  let cancel = CancelHandle::new();
   let cancel_flag_for_guard = cancel.flag.clone();
   {
     // Check and insert under ONE guard: with two separate locks a second
@@ -392,8 +423,17 @@ pub async fn continue_download_version(
     }
   };
 
+  use crate::handlers::engine::{BusyKind, version_busy_reason};
+  if let Some(reason) = version_busy_reason(&app, &versionName, &[BusyKind::OtherGames, BusyKind::Download]).await {
+    return Err(reason.to_string());
+  }
+
+  let publishing = app_config.lock().await.progress_download.get(&versionName).is_some_and(|v| v.publishing.is_some());
+  if publishing {
+    return crate::service::download_worker::complete_install(&app, app_config.inner(), &versionName, &cancel).await;
+  }
+
   // 2. Сбор статистики и подготовка данных
-  let mut file_sizes: Vec<DownlaodFileStat> = vec![];
   // Files rejected by `safe_download_join`: reported to the UI after the
   // `download-version-files` event so the failing file is visible (D10).
   let mut bad_manifest_files: Vec<(String, String)> = vec![];
@@ -425,14 +465,18 @@ pub async fn continue_download_version(
         .progress_download
         .get(&versionName)
         .ok_or_else(|| "Version not found".to_string())?;
+      crate::service::install::work_path(version_data)?;
       let download_dir = Path::new(&version_data.download_path);
+      if let (Some(parent), Some(leaf)) = (download_dir.parent(), download_dir.file_name()) {
+        crate::utils::paths::check_install_path(parent, Path::new(leaf)).map_err(|e| e.to_string())?;
+      }
       if !download_dir.exists() {
         tokio::fs::create_dir_all(download_dir).await.map_err(|e| e.to_string())?;
       }
     }
 
     let mut to_download = Vec::new();
-    let mut to_postprocess = Vec::new();
+    let to_postprocess = Vec::new();
     let version_data = {
       let version_data = cfg_guard
         .progress_download
@@ -455,11 +499,6 @@ pub async fn continue_download_version(
             file_progress.last_error = Some(consts::FILE_ERR_BAD_MANIFEST.to_string());
             file_progress.is_downloaded = false;
             file_progress.size = 0;
-            file_sizes.push(DownlaodFileStat {
-              name: file_progress.name.clone(),
-              unpacked: file_progress.is_unpacked,
-              size: Some(0),
-            });
             bad_manifest_files.push((file_progress.name.clone(), e));
             continue;
           }
@@ -476,11 +515,6 @@ pub async fn continue_download_version(
             file_progress.last_error = Some(consts::FILE_ERR_BAD_MANIFEST.to_string());
             file_progress.is_downloaded = false;
             file_progress.size = 0;
-            file_sizes.push(DownlaodFileStat {
-              name: file_progress.name.clone(),
-              unpacked: file_progress.is_unpacked,
-              size: Some(0),
-            });
             bad_manifest_files.push((file_progress.name.clone(), e));
             continue;
           }
@@ -490,6 +524,9 @@ pub async fn continue_download_version(
         // P5: the file on disk is the source of truth, the `.part` sidecar
         // is only a hint written before the file was flushed.
         // ---------------------------------------------------------------
+        for name in [&file_progress.name, &format!("{}.part", &file_progress.name)] {
+          crate::utils::paths::check_install_path(download_dir, Path::new(name)).map_err(|e| e.to_string())?;
+        }
         let part_size: Option<u64> = tokio::fs::read_to_string(&file_part_path)
           .await
           .ok()
@@ -499,13 +536,17 @@ pub async fn continue_download_version(
           Err(_) => 0,
         };
 
-        let resume = resolve_resume(
+        // A legacy archive without a digest cannot pass an integrity check by
+        // size alone once its decompressor has already rejected it.
+        let retry_legacy = file_progress.sha256.is_none()
+          && file_progress.last_error.as_deref() == Some(consts::FILE_ERR_UNPACK_FAILED);
+        let resume = if retry_legacy { Resume::FromScratch } else { resolve_resume(
           part_size,
           file_len,
           file_progress.is_downloaded,
           file_progress.is_unpacked,
           file_progress.total_size,
-        );
+        ) };
         match resume {
           Resume::TruncateTo(part) => {
             // Extra bytes of unknown quality past the recorded point → cut the
@@ -544,88 +585,23 @@ pub async fn continue_download_version(
         // there and the partial progress keeps its sidecar.
         let size_known = file_progress.total_size > 0;
         if current_size > 0 && file_len > 0 && (!size_known || current_size < file_progress.total_size) {
-          let _ = tokio::fs::write(&file_part_path, current_size.to_string()).await;
+          if part_size != Some(current_size) {
+            ServiceFiles::save_part_file(&file_part_path.to_string_lossy(), current_size).await.map_err(|e| e.to_string())?;
+          }
         } else {
           let _ = tokio::fs::remove_file(&file_part_path).await;
         }
 
-        // ---------------------------------------------------------------
-        // Retry entries from a previous failed run: reset the counters and
-        // re-route by error kind (network/hash → download, unpack/copy →
-        // post-process; the archive is still on disk for the latter).
-        // ---------------------------------------------------------------
+        // A previous copy/unpack failure is no proof that the cached file
+        // is still complete. Route every retry through the same size/hash check.
         if let Some(err) = file_progress.last_error.take() {
           file_progress.net_retries = 0;
           file_progress.verify_retries = 0;
-          match err.as_str() {
-            consts::FILE_ERR_COPY_FAILED => {
-              // Validate the target path before retrying — an invalid target
-              // will fail every time, so mark it terminal to avoid an infinite
-              // retry loop.
-              let target_valid = file_progress.target.as_deref()
-                .map(|t| crate::utils::paths::assert_relative_target(&t.replace('\\', "/")).is_ok())
-                .unwrap_or(true);
-              if !target_valid {
-                log::error!("File '{}' has invalid target {:?}, marking as terminal error", &file_progress.name, &file_progress.target);
-                file_progress.last_error = Some(consts::FILE_ERR_BAD_MANIFEST.to_string());
-                file_sizes.push(DownlaodFileStat {
-                  name: file_progress.name.clone(),
-                  unpacked: file_progress.is_unpacked,
-                  size: Some(current_size),
-                });
-                // D10: without this the version stays in "download failed"
-                // forever while no file in the list carries an error — the
-                // player cannot tell what is broken.
-                bad_manifest_files.push((
-                  file_progress.name.clone(),
-                  format!("invalid target {:?}", &file_progress.target),
-                ));
-                continue;
-              }
-              if file_len > 0 {
-                file_progress.is_downloaded = true;
-                to_postprocess.push(file_progress.clone());
-                files_dwn_cnt += 1;
-              } else {
-                file_progress.is_downloaded = false;
-                to_download.push(file_progress.clone());
-              }
-            }
-            consts::FILE_ERR_UNPACK_FAILED => {
-              if file_len > 0 {
-                file_progress.is_downloaded = true;
-                to_postprocess.push(file_progress.clone());
-                files_dwn_cnt += 1;
-              } else {
-                file_progress.is_downloaded = false;
-                to_download.push(file_progress.clone());
-              }
-            }
-            consts::FILE_ERR_BAD_MANIFEST => {
-              // Terminal: the manifest entry is invalid (e.g. path traversal).
-              // Do NOT reset last_error or re-queue — the file will fail every
-              // time. Leave the version in error state with a visible reason (R8 fix).
-              log::error!("File '{}' has terminal BAD_MANIFEST error, not retrying", &file_progress.name);
-              file_progress.last_error = Some(err);
-              // D10: the file must also reach the error event, otherwise the
-              // version is stuck in "download failed" with nothing marked.
-              bad_manifest_files.push((
-                file_progress.name.clone(),
-                format!("invalid manifest entry for '{}'", &file_progress.name),
-              ));
-            }
-            _ => {
-              file_progress.is_downloaded = false;
-              to_download.push(file_progress.clone());
-            }
+          if err == consts::FILE_ERR_BAD_MANIFEST {
+            file_progress.last_error = Some(err);
+            bad_manifest_files.push((file_progress.name.clone(), format!("invalid manifest entry for '{}'", file_progress.name)));
+            continue;
           }
-
-          file_sizes.push(DownlaodFileStat {
-            name: file_progress.name.clone(),
-            unpacked: file_progress.is_unpacked,
-            size: Some(current_size),
-          });
-          continue;
         }
 
         // `Resume::Done` is checked explicitly: an already installed file whose
@@ -652,11 +628,6 @@ pub async fn continue_download_version(
           to_download.push(file_progress.clone());
         }
 
-        file_sizes.push(DownlaodFileStat {
-          name: file_progress.name.clone(),
-          unpacked: file_progress.is_unpacked,
-          size: Some(current_size),
-        });
       }
 
       version_data.downloaded_files_cnt = files_dwn_cnt;
@@ -677,17 +648,11 @@ pub async fn continue_download_version(
   // After a release is re-published, new files must be added, disappeared
   // files removed, and files whose size/sha changed must be re-downloaded.
   //
-  // Snapshot of the post-process queue taken BEFORE reconciliation: every name
-  // the reconciliation adds to it is a file freed from a terminal
-  // BAD_MANIFEST, whose archive may have been lying on disk for weeks — it is
-  // routed into the deferred hash check below instead of straight into
-  // unpacking.
-  let postprocess_before: std::collections::HashSet<String> = files_to_postprocess.iter().map(|f| f.name.clone()).collect();
-  {
-    let svc = service.lock().await;
-    if let Err(e) = reconcile_manifest(&svc, &mut version, &mut files_to_download, &mut files_to_postprocess, "continue_download").await {
-      log::warn!("Manifest reconciliation failed (continuing with saved progress): {}", e);
-    }
+  // Repair is a subset with pinned patch links. Merging the base release
+  // would undo patches and download the entire game on resume.
+  let metadata = cancel.wait_for(async { service.lock().await.for_install() }).await?;
+  if !version.repair {
+    reconcile_manifest(&metadata, &cancel, &mut version, &mut files_to_download, &mut files_to_postprocess, "continue_download").await?;
   }
   // After reconciliation, re-sync the queues with `version.files` (D3): tasks
   // built during the first pass still carry the OLD total_size / sha256 /
@@ -705,16 +670,7 @@ pub async fn continue_download_version(
   // session and nothing has looked at it since.
   {
     let download_dir = PathBuf::from(&version.download_path);
-    let mut unblocked: Vec<FileProgress> = vec![];
-    files_to_postprocess.retain(|task| {
-      if postprocess_before.contains(&task.name) {
-        true
-      } else {
-        unblocked.push(task.clone());
-        false
-      }
-    });
-    for fp in unblocked {
+    for fp in files_to_postprocess.drain(..) {
       if pending_verify.iter().any(|pv| pv.name == fp.name) {
         continue;
       }
@@ -733,7 +689,7 @@ pub async fn continue_download_version(
   {
     let mut cfg_guard = app_config.lock().await;
     cfg_guard.progress_download.insert(version.name.clone(), version.clone());
-    let _ = cfg_guard.save();
+    cfg_guard.save().map_err(|e| e.to_string())?;
   }
 
   // Phase B: resume re-verify (P5/2.3), OUTSIDE the config lock.
@@ -770,58 +726,34 @@ pub async fn continue_download_version(
         queue_once(&mut files_to_download, &fp);
       }
       Err(e) => {
-        // I/O error while hashing — re-check the file to decide whether
-        // it is still valid.  If the file is gone or the size drifted,
-        // re-download; otherwise (genuine transient read error during
-        // hashing) keep the file and let it through to post-processing.
-        match tokio::fs::metadata(&pv.file_path).await {
-          Ok(m) if m.len() == task.total_size => {
-            log::warn!("Resume verify of '{}' errored (kept, size matches): {}", &pv.name, e);
-            queue_once(&mut files_to_postprocess, &task);
-          }
-          _ => {
-            log::warn!("Resume verify of '{}' errored and file missing/wrong size: re-downloading", &pv.name);
-            let _ = tokio::fs::remove_file(&pv.file_path).await;
-            let _ = tokio::fs::remove_file(&pv.part_path).await;
-            let mut fp = task;
-            fp.is_downloaded = false;
-            fp.size = 0;
-            regressed_names.push(fp.name.clone());
-            queue_once(&mut files_to_download, &fp);
-          }
+        log::error!("Cannot verify resumed file '{}': {:#}", pv.name, e);
+        if let Some(fp) = version.files.get_mut(&pv.name) {
+          fp.last_error = Some(consts::FILE_ERR_VERIFY_FAILED.into());
+          fp.is_downloaded = false;
         }
+        let _ = app.emit("download-version-file-error", crate::handlers::dto::FileErrorPayload {
+          version_name: versionName.clone(), file: pv.name, code: consts::FILE_ERR_VERIFY_FAILED.into(), message: e.to_string(),
+        });
       }
     }
   }
 
-  if !regressed_names.is_empty() {
-    version.downloaded_files_cnt = version.downloaded_files_cnt.saturating_sub(regressed_names.len() as u32);
-    let mut cfg_guard = app_config.lock().await;
-    if let Some(ver) = cfg_guard.progress_download.get_mut(&versionName) {
-      ver.downloaded_files_cnt = version.downloaded_files_cnt;
-      for name in &regressed_names {
-        if let Some(existing) = ver.files.get_mut(name) {
-          existing.is_downloaded = false;
-          existing.size = 0;
-        }
-      }
-    }
-    let _ = cfg_guard.save();
-  }
-
-  // Reflect the reconciled state in the UI snapshot: a file whose progress was
-  // reset (changed size/sha) must not keep showing the byte count collected
-  // before reconciliation, and a file dropped from the release must not be
-  // listed at all.
-  file_sizes.retain(|stat| version.files.contains_key(&stat.name));
-  for stat in file_sizes.iter_mut() {
-    if let Some(vf) = version.files.get(&stat.name) {
-      stat.size = Some(vf.size);
-      stat.unpacked = vf.is_unpacked;
+  for name in regressed_names {
+    if let Some(fp) = version.files.get_mut(&name) {
+      fp.is_downloaded = false;
+      fp.size = 0;
     }
   }
+  version.downloaded_files_cnt = version.files.values().filter(|f| f.is_downloaded).count() as u32;
+  {
+    let mut cfg = app_config.lock().await;
+    cfg.progress_download.insert(versionName.clone(), version.clone());
+    cfg.save().map_err(|e| e.to_string())?;
+  }
+  let mut file_sizes: Vec<_> = version.files.values().map(|f| DownlaodFileStat {
+    name: f.name.clone(), unpacked: f.is_unpacked, size: Some(f.size), total_size: f.total_size,
+  }).collect();
 
-  // Сортировка для UI (по номеру чанка в расширении)
   file_sizes.sort_by_key(|file| Reverse(file.size));
   files_to_download.sort_by_key(|file| Reverse(file.size));
 
@@ -871,7 +803,7 @@ pub async fn continue_download_version(
     return Err(consts::ERR_USER_CANCELLED.to_string());
   }
 
-  let api_client = service.lock().await.api_client.clone();
+  let api_client = metadata.api_client;
 
   crate::service::download_worker::run_version_pipeline(
     &app,
@@ -916,6 +848,7 @@ mod tests {
       sha256: sha.map(|s| s.to_string()),
       kind: ManifestFileKind::Zip,
       target: None,
+      repair_entries: None,
       net_retries: 0,
       verify_retries: 0,
       last_error: None,
@@ -928,6 +861,8 @@ mod tests {
       map.insert(f.name.clone(), f);
     }
     VersionProgress {
+      publishing: None,
+      repair: false,
       id: 1,
       name: "v1".to_string(),
       path: String::new(),
@@ -958,6 +893,40 @@ mod tests {
       exe_path: Some("bin/xrEngine.exe".to_string()),
       ..Default::default()
     }
+  }
+
+  #[test]
+  fn verified_asset_sizes_can_exceed_a_stale_aggregate_but_no_part_can_go_missing() {
+    use crate::service::get_release::{compressed_bytes, validated_assets};
+    let sha = "ab".repeat(32);
+    let mut m = manifest_of(vec![("a.zip", 10, Some(&sha), None), ("b.zip", 5, Some(&sha), None)]);
+    m.compressed_size = 14;
+    let assets = [asset("a.zip", 10, "a"), asset("b.zip", 5, "b")];
+    assert_eq!(compressed_bytes(&m.files, 14), 15);
+    assert!(validated_assets(&assets, Some(&m)).is_ok());
+    assert!(validated_assets(&assets[..1], Some(&m)).is_err());
+    m.compressed_size = 16;
+    assert!(validated_assets(&assets, Some(&m)).is_err());
+    m.compressed_size = 14;
+    m.files[1].sha256 = None;
+    assert!(validated_assets(&assets, Some(&m)).is_err());
+  }
+
+  #[test]
+  fn release_needs_every_payload_once_with_the_expected_size() {
+    use crate::service::get_release::validated_assets;
+    let mut manifest = manifest_of(vec![("a.zip", 10, None, None), ("b.zip", 5, None, None)]);
+    manifest.compressed_size = 15;
+    let a = asset("a.zip", 10, "a");
+    let b = asset("b.zip", 0, "b");
+    let ok = validated_assets(&[a.clone(), b.clone()], Some(&manifest)).unwrap();
+    assert_eq!(ok[1].size, 5);
+    assert!(validated_assets(&[a.clone()], Some(&manifest)).is_err());
+    assert!(validated_assets(&[a.clone(), a.clone()], Some(&manifest)).is_err());
+    assert!(validated_assets(&[a, asset("b.zip", 3, "b")], Some(&manifest)).is_err());
+    manifest.files.remove(0);
+    assert!(validated_assets(&[b], Some(&manifest)).is_err());
+    assert!(validated_assets(&[asset("a", 1, "a"), asset("a.part", 1, "b")], None).is_err());
   }
 
   fn tmp_dir(tag: &str) -> PathBuf {
@@ -1017,6 +986,20 @@ mod tests {
     assert_eq!(err, consts::ERR_RELEASE_NO_ASSETS);
     assert_eq!(version.files.len(), 1);
     assert_eq!(version.total_file_count, 1);
+  }
+
+  #[tokio::test]
+  async fn a_republished_archive_must_not_overlay_an_old_extraction() {
+    let dir = tmp_dir("replaced");
+    let mut old = file("data.zip", 10, "old", Some("aa"));
+    old.is_unpacked = true;
+    let mut version = version(dir.to_str().unwrap(), vec![old]);
+    let release = [asset("data.zip", 10, "new")];
+    let manifest = manifest_of(vec![("data.zip", 10, Some("bb"), None)]);
+    let result = reconcile_with_release(&mut version, &mut vec![], &mut vec![], &release, Some(&manifest), "test").await;
+    assert_eq!(result.unwrap_err(), "RELEASE_CHANGED");
+    assert_eq!(version.files["data.zip"].sha256.as_deref(), Some("aa"));
+    std::fs::remove_dir_all(dir).unwrap();
   }
 
   /// D8: a drastically shrunk asset list is treated as a server glitch too.

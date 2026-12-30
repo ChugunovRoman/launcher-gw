@@ -136,14 +136,12 @@ fn zip_manifest(zip: &mut zip::ZipArchive<std::fs::File>, root: &str, path: &Pat
     .take(MAX_MANIFEST_BYTES + 1)
     .read_to_end(&mut bytes)
     .map_err(|e| package_error(path, e))?;
-  let probe_root = std::env::temp_dir().join(PROBE_DIR);
-  let probe = probe_root.join(format!("{}-{}", std::process::id(), uuid::Uuid::new_v4().simple()));
+  let probe = std::env::temp_dir().join(format!("{}-{}-{}", PROBE_DIR, std::process::id(), uuid::Uuid::new_v4().simple()));
   std::fs::create_dir_all(&probe).map_err(|e| AddonError::new(ERR_IO, format!("{}: {}", probe.display(), e)))?;
   let result = std::fs::write(probe.join(inst::MANIFEST), &bytes)
     .map_err(|e| AddonError::new(ERR_IO, e.to_string()))
     .and_then(|_| addon_slots::read_manifest_info(&probe).map_err(|e| package_error(path, e)));
   let _ = std::fs::remove_dir_all(&probe);
-  inst::remove_dir_if_empty(&probe_root);
   result
 }
 
@@ -530,20 +528,19 @@ pub fn install_local(ctx: &AddonsContext, catalog: Option<&LoadedCatalog>, req: 
   let work = staging_root.join(format!("{}-{}", id, if plan.kind == LocalKind::Zip { SOURCE_ZIP } else { SOURCE_LOCAL }));
   let _ = std::fs::remove_dir_all(&work);
   std::fs::create_dir_all(&work).map_err(|e| AddonError::new(ERR_IO, format!("{}: {}", work.display(), e)))?;
-  let result = stage_and_swap(ctx, &plan, req, &work, &event);
+  let result = stage_and_swap(ctx, &plan, req, &work, &event, &revoked);
   if work.exists() {
     let _ = std::fs::remove_dir_all(&work);
   }
   inst::remove_dir_if_empty(&staging_root);
   warnings.extend(result?);
-  inst::put_into_list(ctx, &id, true, &revoked)?;
   // A folder that replaced another install of the id is enabled too (its section kept `enabled`)
   enable(&mut warnings)?;
   log::info!("addons: {} {} installed from {} ({:?})", id, plan.version, plan.path, plan.kind);
   Ok(InstallReport { done: vec![StepResult { id, version: plan.version, action }], warnings })
 }
 
-fn stage_and_swap(ctx: &AddonsContext, plan: &LocalPlan, req: &LocalRequest, work: &Path, event: &dyn Fn(&'static str, u64, u64)) -> AResult<Vec<AddonWarning>> {
+fn stage_and_swap(ctx: &AddonsContext, plan: &LocalPlan, req: &LocalRequest, work: &Path, event: &dyn Fn(&'static str, u64, u64), revoked: &[String]) -> AResult<Vec<AddonWarning>> {
   let (addon_dir, source, assets) = match plan.kind {
     LocalKind::Zip => {
       event("extract", 0, 1);
@@ -589,7 +586,7 @@ fn stage_and_swap(ctx: &AddonsContext, plan: &LocalPlan, req: &LocalRequest, wor
   let json = serde_json::to_vec_pretty(&marker).map_err(|e| AddonError::new(ERR_IO, e.to_string()))?;
   std::fs::write(addon_dir.join(MARKER_FILE), json).map_err(|e| AddonError::new(ERR_IO, e.to_string()))?;
   event("install", 0, 1);
-  inst::swap_into_place_by(ctx, &plan.id, &addon_dir, &REPLACEABLE)
+  inst::swap_into_place_by(ctx, &plan.id, &addon_dir, &REPLACEABLE, revoked)
 }
 
 #[cfg(test)]

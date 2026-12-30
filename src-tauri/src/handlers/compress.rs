@@ -9,9 +9,9 @@ use globset::{GlobBuilder, GlobSetBuilder};
 use serde::Serialize;
 use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io::BufWriter;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::{Arc, LazyLock, Mutex as StdMutex};
 use tauri::Emitter;
 use walkdir::WalkDir;
 use zip::write::FileOptions;
@@ -19,9 +19,8 @@ use zip::{CompressionMethod, ZipWriter};
 
 /// What the Pack view gets back from a finished pack run.
 ///
-/// A pack can succeed and still be incomplete: unreadable source files are
-/// skipped (R2) and only logged. Their names are reported here so the UI can
-/// warn the maintainer instead of showing a plain "done" (item 33).
+/// The skipped-files field stays for IPC compatibility. A read failure now
+/// aborts packaging before the previous release is replaced.
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PackResult {
@@ -146,7 +145,7 @@ pub async fn create_split_archives(
   snapshot_tag: Option<String>,
 ) -> Result<PackResult, String> {
   // The masks of every packing of the launcher stay, whatever the view sent with the pack
-  let excludePatterns = crate::utils::exclude::with_defaults(&excludePatterns);
+  let excludePatterns = crate::utils::exclude::game_patterns(&excludePatterns);
 
   let manual_pin = engine_detect::normalize_manual_pin(engineVersion.as_deref()).map_err(str::to_string)?;
 
@@ -292,7 +291,7 @@ pub async fn pack_split_archives_reported(
   snapshot: Option<Request>,
 ) -> Result<(ReleaseManifest, Vec<String>, Vec<PackAddonWarning>), String> {
   // The masks of every packing of the launcher stay, whatever the view sent with the pack
-  let excludePatterns = crate::utils::exclude::with_defaults(&excludePatterns);
+  let excludePatterns = crate::utils::exclude::game_patterns(&excludePatterns);
   // Zip+zstd packing of tens of GB is pure sync CPU/IO — run it on the
   // blocking pool so it does not stall the async runtime (and every IPC
   // command with it) for minutes.
@@ -388,57 +387,98 @@ fn is_pack_archive_name(name: &str) -> bool {
   name.len() > "data.zip".len() && name.starts_with("data") && name.ends_with(".zip") && name[4..name.len() - 4].parse::<u32>().is_ok()
 }
 
-/// Remove the output of a previous pack run from `out_dir`.
-///
-/// Besides `data<N>.zip` and `manifest.json` this also deletes every raw file
-/// the previous manifest lists (`kind = Raw`): those are named after their
-/// target, survived the old cleanup and shipped to players as garbage (item 72).
-///
-/// Must be called only after the input has been validated and the source file
-/// list collected — a failed validation must not destroy a finished pack
-/// (item 80).
-fn cleanup_previous_pack(out_dir: &Path) {
-  let manifest_path = out_dir.join(MANIFEST_NAME);
-  let mut stale_raw: HashSet<String> = HashSet::new();
+// The same directory must not be repacked while an upload is reading it.
+static PACK_DIRS: LazyLock<StdMutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
 
-  match fs::read_to_string(&manifest_path) {
-    Ok(text) => match serde_json::from_str::<ReleaseManifest>(&text) {
-      Ok(prev) => {
-        for file in prev.files.iter().filter(|f| matches!(f.kind, ManifestFileKind::Raw)) {
-          // Manifest names are flat file names; go through file_name() anyway so
-          // a hand-edited manifest cannot point the cleanup outside out_dir.
-          if let Some(name) = Path::new(&file.name).file_name().and_then(|n| n.to_str()) {
-            stale_raw.insert(name.to_owned());
+pub(super) struct PackGuard(PathBuf);
+
+impl PackGuard {
+  pub(super) fn acquire(dir: &Path) -> Result<Self, String> {
+    let path = fs::canonicalize(dir).map_err(|e| e.to_string())?;
+    if !crate::utils::locks::lock(&PACK_DIRS).insert(path.clone()) {
+      return Err(format!("Package already in use: {}", dir.display()));
+    }
+    Ok(Self(path))
+  }
+}
+
+impl Drop for PackGuard {
+  fn drop(&mut self) {
+    crate::utils::locks::lock(&PACK_DIRS).remove(&self.0);
+  }
+}
+
+// Reuse the install journal for the final same-volume swap. Only package
+// artifacts are replaced. Other files in a developer's output folder stay put.
+fn publish_pack(out: &Path, stage: &Path) -> anyhow::Result<()> {
+  let manifest = Path::new(MANIFEST_NAME);
+  let mut previous = HashSet::new();
+  let old_path = out.join(manifest);
+  let replacing = old_path.try_exists()?;
+  if replacing {
+    crate::utils::paths::check_install_path(out, manifest)?;
+    if let Ok(old) = serde_json::from_slice::<ReleaseManifest>(&fs::read(old_path)?) {
+      for raw in old.files.iter().filter(|f| f.kind == ManifestFileKind::Raw) {
+        let path = crate::utils::paths::safe_download_join(out, &raw.name).map_err(anyhow::Error::msg)?;
+        if path.is_file() {
+          crate::utils::paths::check_install_path(out, Path::new(&raw.name))?;
+          if let Some(expected) = &raw.sha256 {
+            if crate::utils::hash::sha256_file(&path, None, None)?.eq_ignore_ascii_case(expected) {
+              previous.insert(raw.name.clone());
+            }
           }
         }
       }
-      Err(e) => log::warn!("Previous {} is not readable ({}), raw leftovers are not cleaned", MANIFEST_NAME, e),
-    },
-    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-    Err(e) => log::warn!("Cannot read previous {:?}: {}", &manifest_path, e),
+    }
   }
+  for e in fs::read_dir(out)? {
+    let entry = e?;
+    let name = entry.file_name().to_string_lossy().into_owned();
+    if replacing && is_pack_archive_name(&name) && entry.file_type()?.is_file() {
+      previous.insert(name);
+    }
+  }
+  for e in fs::read_dir(stage)? {
+    let name = e?.file_name().to_string_lossy().into_owned();
+    let managed = previous.remove(&name) || (replacing && (name == MANIFEST_NAME || name == consts::PATCH_ARCHIVE_SHA_FILE));
+    if !managed && out.join(&name).try_exists()? {
+      anyhow::bail!("Refusing to overwrite an unrelated file: {}", name);
+    }
+  }
+  crate::service::install::apply_staged(out, stage, &previous.into_iter().collect::<Vec<_>>(), manifest, manifest, true)
+}
 
-  let entries = match fs::read_dir(out_dir) {
-    Ok(entries) => entries,
-    Err(e) => {
-      log::warn!("Cannot list target dir {:?}: {}", out_dir, e);
-      return;
-    }
-  };
+fn pack_key(path: &Path) -> Result<String, String> {
+  let name = path.to_str().ok_or_else(|| format!("Non-UTF8 package path: {:?}", path))?;
+  if !cfg!(windows) && name.contains('\\') {
+    return Err(format!("Invalid package path: {}", name));
+  }
+  crate::utils::paths::assert_relative_target(name)?;
+  if crate::service::install::reserved(path) {
+    return Err(format!("Reserved package path: {}", name));
+  }
+  Ok(name.replace('\\', "/").to_lowercase())
+}
 
-  for entry in entries.flatten() {
-    let name = entry.file_name();
-    let name_str = name.to_string_lossy();
-    let is_stale = is_pack_archive_name(&name_str) || name_str == MANIFEST_NAME || stale_raw.contains(name_str.as_ref());
-    if !is_stale {
-      continue;
+// An individual target may also collide with a directory required by
+// another part of the same pack (including raw assets and removals).
+pub(super) fn check_target_tree(targets: &HashSet<String>) -> Result<(), String> {
+  for path in targets {
+    for (pos, _) in path.match_indices('/') {
+      if targets.contains(&path[..pos]) {
+        return Err(format!("Conflicting package targets: {} and {}", &path[..pos], path));
+      }
     }
-    if entry.path().is_dir() {
-      continue;
-    }
-    if let Err(e) = fs::remove_file(entry.path()) {
-      log::warn!("Failed to remove stale file {:?}: {}", entry.path(), e);
-    }
+  }
+  Ok(())
+}
+
+struct PluginReader<'a>(&'a mut dyn std::io::Read, &'a mut sha2::Sha256);
+impl std::io::Read for PluginReader<'_> {
+  fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+    let n = self.0.read(buf)?;
+    sha2::Digest::update(self.1, &buf[..n]);
+    Ok(n)
   }
 }
 
@@ -458,7 +498,7 @@ fn pack_split_archives_blocking(
 ) -> Result<(ReleaseManifest, Vec<String>, Vec<PackAddonWarning>), String> {
   let src_dir = Path::new(&sourceDir);
   let out_dir = Path::new(&targetPath);
-  let max_size = chunkSize * 1024 * 1024;
+  let max_size = chunkSize.checked_mul(1024 * 1024).ok_or(consts::PACK_ERR_INVALID_CHUNK_SIZE)?;
 
   // Input validation happens BEFORE the target dir is touched: pointing the
   // packer at the wrong source folder used to wipe the previous finished pack
@@ -468,6 +508,17 @@ fn pack_split_archives_blocking(
   }
   if chunkSize == 0 {
     return Err(consts::PACK_ERR_INVALID_CHUNK_SIZE.to_owned());
+  }
+
+  let source = fs::canonicalize(src_dir).map_err(|e| e.to_string())?;
+  // Only the patcher's own excluded _archive is allowed inside the source.
+  let patch_output = patch_meta.is_some() && out_dir == src_dir.join(consts::PATCH_ARCHIVE_DIR);
+  if patch_output {
+    crate::utils::paths::check_install_path(src_dir, Path::new(consts::PATCH_ARCHIVE_DIR)).map_err(|e| e.to_string())?;
+  } else if let Some(existing) = out_dir.ancestors().find(|p| p.exists()) {
+    if fs::canonicalize(existing).map_err(|e| e.to_string())?.starts_with(&source) {
+      return Err("PACK_OUTPUT_IN_SOURCE".into());
+    }
   }
 
   // 1. Сначала считаем общий размер всех файлов
@@ -482,7 +533,25 @@ fn pack_split_archives_blocking(
     },
   );
   log::debug!("Start compress. Searching files in: {}", &sourceDir);
-  let (mut all_files, mut total_size, official) = collect_pack_files(src_dir, &excludePatterns, include_catalog_addons)?;
+  let mut exclude = crate::utils::exclude::game_patterns(&excludePatterns);
+  // Never distribute installed patch markers, previous fragments or the
+  // local collector state. A patch injects only its selected fragment below.
+  exclude.push(format!("{}/{}", consts::APPDATA_DIR, consts::PATCHES_DIR_NAME));
+  if patch_meta.is_some() {
+    exclude.push(consts::PATCH_ARCHIVE_DIR.to_owned());
+  }
+  let (mut all_files, _, official) = collect_pack_files(src_dir, &exclude, include_catalog_addons)?;
+  let mut patch_meta = patch_meta;
+  if let Some(pm) = &mut patch_meta {
+    if let Some((path, bytes, fields)) = super::patches::pack_fragment(src_dir, &pm.patch_name, &pm.updated_fields)
+      .map_err(|e| e.to_string())? {
+      let size = bytes.len() as u64;
+      pm.updated_fields = fields;
+      all_files.push((PackSource::Memory(bytes), path, size));
+    } else if !pm.updated_fields.is_empty() {
+      return Err("Missing patch settings fragment".to_owned());
+    }
+  }
   let snapshot_tag = snapshot.as_ref().map(|s| s.tag.clone());
   let mut plan = match snapshot {
     None => None,
@@ -493,7 +562,7 @@ fn pack_split_archives_blocking(
           return Err("SNAPSHOT_FULL_GAME_REQUIRED".into());
         }
         // Use the full game's filters; the delta's _archive mask has no meaning here.
-        let (base_files, _, _) = collect_pack_files(&base, &crate::utils::exclude::with_defaults(&[]), false)?;
+        let (base_files, _, _) = collect_pack_files(&base, &crate::utils::exclude::game_patterns(&[]), false)?;
         for (src, rel, _) in base_files {
           if let PackSource::Disk(path) = src {
             plan.base_file(&rel, path)?;
@@ -511,17 +580,38 @@ fn pack_split_archives_blocking(
       let marker = plan.marker().into_bytes();
       let len = marker.len() as u64;
       all_files.push((PackSource::Memory(marker), PathBuf::from(pack_snapshot::MARKER), len));
-      total_size = all_files.iter().map(|(_, _, n)| n).sum();
       Some(plan)
     }
   };
+  all_files.sort_by(|a, b| a.1.cmp(&b.1));
+  let mut total_size = all_files.iter().map(|(_, _, n)| *n).sum::<u64>();
+  let mut targets = HashSet::new();
+  for (_, path, _) in &all_files {
+    if !targets.insert(pack_key(path)?) {
+      return Err(format!("Duplicate package path: {}", path.display()));
+    }
+  }
+  if let Some(pm) = &mut patch_meta {
+    if plan.is_some() {
+      pm.deleted_files.retain(|p| !is_release_marker(Path::new(p)));
+    }
+    for file in &mut pm.deleted_files {
+      *file = file.replace('\\', "/");
+      if !targets.insert(pack_key(Path::new(file))?) {
+        return Err(format!("Conflicting patch deletion: {}", file));
+      }
+    }
+    pm.deleted_files.sort();
+    let markers = crate::utils::patch_collect::build_save_breaking_set();
+    pm.breaks_saves |= targets.iter().any(|name| markers.is_match(name));
+  }
   log::debug!(
     "Search files completed ! all_files: {} total_size: {}",
     &all_files.len(),
     total_size
   );
 
-  if all_files.is_empty() {
+  if all_files.is_empty() && !patch_meta.as_ref().is_some_and(|p| !p.deleted_files.is_empty()) {
     return Err(consts::PACK_ERR_NO_SOURCE_FILES.to_owned());
   }
 
@@ -550,23 +640,39 @@ fn pack_split_archives_blocking(
       .and_then(|n| n.to_str())
       .ok_or_else(|| format!("extra_raw_files target has no file name: {}", &normalized_target))?
       .to_string();
-    if !src.is_file() {
-      return Err(format!("extra_raw_files source is not a file: {:?}", &src));
+    let meta = fs::symlink_metadata(&src).map_err(|e| format!("{}: {}", src.display(), e))?;
+    if !meta.is_file() || crate::utils::paths::linked_metadata(&meta) || meta.len() == 0 || meta.len() > max_size {
+      return Err(format!("Invalid raw asset or size: {}", src.display()));
+    }
+    if !targets.insert(pack_key(Path::new(&normalized_target))?)
+      || flat_name.eq_ignore_ascii_case(MANIFEST_NAME)
+      || flat_name.eq_ignore_ascii_case(consts::PATCH_ARCHIVE_SHA_FILE)
+      || is_pack_archive_name(&flat_name.to_lowercase())
+      || raw_plan.iter().any(|(_, _, n)| n.eq_ignore_ascii_case(&flat_name)) {
+      return Err(format!("Duplicate or reserved raw file name: {}", flat_name));
     }
     raw_plan.push((src, normalized_target, flat_name));
   }
 
+  check_target_tree(&targets)?;
   if plan.is_some() {
     // Resolve Python and verify the pinned builder before replacing a previous
     // pack or spending time compressing a full game.
     pack_snapshot::check_setup(&app.snapshot_root()?)?;
   }
 
-  // Only now the target dir may be created and cleaned.
   fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
-  // Clean up the previous (possibly failed) pack so that a new one never ships
-  // with leftover sha256 or leftover raw files from an old run.
-  cleanup_previous_pack(out_dir);
+  let output = fs::canonicalize(out_dir).map_err(|e| e.to_string())?;
+  if (output.starts_with(&source) && !(patch_output && output == source.join(consts::PATCH_ARCHIVE_DIR)))
+    || source.starts_with(&output) {
+    return Err("PACK_OUTPUT_IN_SOURCE".into());
+  }
+  let _lock = PackGuard::acquire(&output)?;
+  crate::service::install::recover_patches(&output).map_err(|e| e.to_string())?;
+  let stage = output.join(format!(".gw-stage-{}", uuid::Uuid::new_v4()));
+  fs::create_dir(&stage).map_err(|e| e.to_string())?;
+  let _stage = scopeguard::guard(stage.as_path(), |path| { let _ = fs::remove_dir_all(path); });
+  let out_dir = stage.as_path();
 
   let mut manifest = ReleaseManifest {
     snapshot_tag,
@@ -605,16 +711,14 @@ fn pack_split_archives_blocking(
   // Optional launcher exe (e.g. Stalker-CoC.exe) recorded in the manifest as a
   // path RELATIVE to sourceDir (packPath). The launcher uses it to start the
   // game directly, bypassing -fsltx / CWD workarounds.
-  manifest.exe_path = exePath.as_ref().filter(|s| !s.is_empty()).and_then(|abs| {
-    let p = Path::new(abs);
-    match p.strip_prefix(Path::new(&sourceDir)) {
-      Ok(rel) => Some(rel.to_string_lossy().replace('\\', "/")),
-      Err(_) => {
-        log::warn!("exe_path '{abs}' is not under packPath '{sourceDir}'; using basename");
-        p.file_name().map(|n| n.to_string_lossy().into_owned())
-      }
+  if let Some(abs) = exePath.as_deref().filter(|s| !s.is_empty()) {
+    let exe = fs::canonicalize(abs).map_err(|e| format!("{}: {}", abs, e))?;
+    let rel = exe.strip_prefix(&source).map_err(|_| format!("Executable outside package: {}", abs))?;
+    if !all_files.iter().any(|(_, path, _)| path == rel) {
+      return Err(format!("Executable missing from package: {}", abs));
     }
-  });
+    manifest.exe_path = Some(rel.to_string_lossy().replace('\\', "/"));
+  }
 
   // 2. Процесс упаковки
   let mut processed_size = 0;
@@ -626,7 +730,7 @@ fn pack_split_archives_blocking(
   // `manifest.total_files_count` (item 89).
   let mut packed_files_count: u32 = 0;
   // Names of files skipped as unreadable, reported to the UI (item 33).
-  let mut skipped_files: Vec<String> = Vec::new();
+  let skipped_files: Vec<String> = Vec::new();
   let mut compressed_size: u64 = 0;
 
   let shared_written = Arc::new(StdMutex::new(0u64));
@@ -651,7 +755,8 @@ fn pack_split_archives_blocking(
   // Настройки: для 50ГБ лучше всего Zstd (level 3) или Stored (без сжатия)
   let options: FileOptions<'_, ()> = FileOptions::default()
     .compression_method(CompressionMethod::Zstd)
-    .compression_level(Some(3));
+    .compression_level(Some(3))
+    .last_modified_time(zip::DateTime::default());
 
   // Throttled in-archive hashing progress (patch uploads only, see the doc of
   // `pack_split_archives_reported`). The archive name is set right before
@@ -668,6 +773,10 @@ fn pack_split_archives_blocking(
   };
   let hash_progress: Option<&dyn Fn(u64, u64)> = if hash_progress_enabled { Some(&on_hash_progress) } else { None };
 
+  // ZIP writes its central directory only at finish. Count it separately
+  // and leave room for the previous Zstd frame's buffered tail.
+  let mut directory_bytes = 128u64;
+  let mut pending = 0u64;
   let all_files_count = all_files.len();
   for (source, entry_name, size) in all_files {
     // The per-file chunk limit is already validated above, before the cleanup.
@@ -676,8 +785,10 @@ fn pack_split_archives_blocking(
 
     // Rollover to the next archive BEFORE adding the file so that no single
     // part exceeds the configured chunk size.
-    if current_archive_size + size > max_size && current_group_entries > 0 {
-      zip.finish().map_err(|e| e.to_string())?;
+    let name_bytes = entry_name.to_string_lossy().len() as u64;
+    let bound = size.saturating_add(size / 128).saturating_add(512 + name_bytes * 2);
+    if current_group_entries > 0 && current_archive_size + directory_bytes + pending + bound > max_size {
+      zip.finish().and_then(|mut writer| Ok(writer.flush()?)).map_err(|e| e.to_string())?;
 
       let archive_name = format!("data{}.zip", part_number);
       emit_hashing_progress(app, progress, &archive_name, total_size, processed_size);
@@ -690,7 +801,10 @@ fn pack_split_archives_blocking(
       // Создаем новый чанк, обнуляя тот же счетчик
       zip = create_chunk(archive_path, Arc::clone(&shared_written))?;
       current_group_entries = 0;
+      directory_bytes = 128;
     }
+    directory_bytes += 86 + name_bytes;
+    pending = (size + 256).min(256 * 1024);
 
     let str_file_name = if cfg!(windows) {
       entry_name.to_string_lossy().replace('\\', "/")
@@ -716,19 +830,29 @@ fn pack_split_archives_blocking(
     let mut reader: Box<dyn std::io::Read> = match &source {
       PackSource::Disk(full_path) => match std::fs::File::open(full_path) {
         Ok(f) => Box::new(std::io::BufReader::new(f)),
-        Err(e) => {
-          log::warn!("Cannot open '{}', skipping: {}", full_path.display(), e);
-          total_size = total_size.saturating_sub(size);
-          skipped_files.push(str_file_name.clone());
-          continue;
-        }
+        Err(e) => return Err(format!("{}: {}", full_path.display(), e)),
       },
       PackSource::Memory(bytes) => Box::new(std::io::Cursor::new(bytes.as_slice())),
     };
 
     let str_file_name = entry_name.to_string_lossy().replace('\\', "/");
+    let options = options.large_file(size >= u32::MAX as u64);
+    #[cfg(unix)]
+    let options = {
+      use std::os::unix::fs::PermissionsExt;
+      let executable = match &source {
+        PackSource::Disk(path) => path.metadata().map_err(|e| e.to_string())?.permissions().mode() & 0o111 != 0,
+        PackSource::Memory(_) => false,
+      };
+      options.unix_permissions(if executable { 0o755 } else { 0o644 })
+    };
     zip.start_file(&str_file_name, options).map_err(|e| e.to_string())?;
 
+    let mut plugin_hash = <sha2::Sha256 as sha2::Digest>::new();
+    let expected_hash = official.plugin_hashes.get(&entry_name);
+    let mut reader: Box<dyn std::io::Read + '_> = if expected_hash.is_some() {
+      Box::new(PluginReader(&mut reader, &mut plugin_hash))
+    } else { reader };
     if let Some(plan) = &mut plan {
       let disk_path = match &source {
         PackSource::Disk(path) => path.as_path(),
@@ -738,25 +862,32 @@ fn pack_split_archives_blocking(
         return Err(format!("SNAPSHOT_INCOMPLETE: {}", entry_name.display()));
       }
     } else {
-      std::io::copy(&mut reader, &mut zip).map_err(|e| e.to_string())?;
+      if std::io::copy(&mut reader, &mut zip).map_err(|e| e.to_string())? != size {
+        return Err(format!("Source file changed while packing: {}", str_file_name));
+      }
     }
 
+    drop(reader);
+    if let Some(expected) = expected_hash {
+      if *expected != format!("{:x}", sha2::Digest::finalize(plugin_hash)) {
+        return Err(format!("Plugin changed during packaging: {}", str_file_name));
+      }
+    }
     processed_size += size;
     current_group_entries += 1;
     packed_files_count += 1;
   }
 
-  zip.finish().map_err(|e| e.to_string())?;
+  zip.finish().and_then(|mut writer| Ok(writer.flush()?)).map_err(|e| e.to_string())?;
 
   let archive_name = format!("data{}.zip", part_number);
   emit_hashing_progress(app, progress, &archive_name, total_size, processed_size);
   *hashing_archive.borrow_mut() = archive_name.clone();
   last_hash_emit.set(std::time::Instant::now());
-  // An empty last part (rollover happened and every remaining file was skipped)
-  // is discarded here instead of being hashed into the manifest (item 88).
+  // A deletion-only patch has no ZIP payload.
   close_archive(out_dir, archive_name, current_group_entries, &mut manifest, &mut compressed_size, hash_progress)?;
 
-  if manifest.files.is_empty() {
+  if manifest.files.is_empty() && !patch_meta.as_ref().is_some_and(|p| !p.deleted_files.is_empty()) {
     return Err(format!(
       "{}: {} of {} source files could not be read",
       consts::PACK_ERR_NOTHING_PACKED,
@@ -765,6 +896,9 @@ fn pack_split_archives_blocking(
     ));
   }
 
+  if let Some(part) = manifest.files.iter().find(|f| f.size > max_size) {
+    return Err(format!("{} exceeds the archive size limit ({} > {})", part.name, part.size, max_size));
+  }
   manifest.total_files_count = packed_files_count;
 
   // Extra raw files (dev/test hook for future engine `.db` archives): copy
@@ -791,6 +925,9 @@ fn pack_split_archives_blocking(
     let sha = crate::utils::hash::sha256_file(&dest, None, None).map_err(|e| e.to_string())?;
     let size = dest.metadata().map_err(|e| e.to_string())?.len();
 
+    if size == 0 || size > max_size {
+      return Err(format!("Invalid raw asset size: {}", flat_name));
+    }
     log::info!("Added raw file {}: {} bytes, sha256 {}", &flat_name, size, &sha);
     compressed_size += size;
     total_size += size;
@@ -825,22 +962,22 @@ fn pack_split_archives_blocking(
       .map(|v| crate::handlers::dto::EnginePin { version: v });
   }
 
-  let manifest_path = Path::new(&targetPath).join(MANIFEST_NAME);
+  let manifest_path = out_dir.join(MANIFEST_NAME);
   let json = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
+  if let Some(pm) = &patch_meta {
+    super::patches::check_published(&output, &pm.patch_name, &json)?;
+  }
   if let Some(plan) = plan {
-    if !skipped_files.is_empty() {
-      return Err(format!("SNAPSHOT_INCOMPLETE: {}", skipped_files.join(", ")));
-    }
     progress.emit(app, CompressProgressPayload {
       status: 3, current_file: String::new(), total_size, processed_size, percentage: 100.0,
     });
     plan.build(&app.snapshot_root()?, &json)?;
   }
-  // Atomic write: dump into a temp file next to the target, then rename over it.
-  // A crash mid-write can no longer leave a truncated manifest.json.
-  let tmp_path = manifest_path.with_extension(format!("json.{}.tmp", std::process::id()));
-  fs::write(&tmp_path, &json).map_err(|e| e.to_string())?;
-  fs::rename(&tmp_path, &manifest_path).map_err(|e| e.to_string())?;
+  fs::write(&manifest_path, &json).map_err(|e| e.to_string())?;
+  if patch_meta.is_some() {
+    super::patches::write_pack_checksums(out_dir, &manifest.files).map_err(|e| e.to_string())?;
+  }
+  publish_pack(&output, out_dir).map_err(|e| format!("{:#}", e))?;
 
   progress.emit(
     app,
@@ -853,15 +990,125 @@ fn pack_split_archives_blocking(
     },
   );
 
-  if !skipped_files.is_empty() {
-    log::warn!(
-      "Pack finished with {} skipped file(s): {}",
-      skipped_files.len(),
-      skipped_files.join(", ")
-    );
-  }
-
   Ok((manifest, skipped_files, official.warnings))
+}
+
+/// Resolve the entire pack before writing anything. A missing middle part is
+/// an error even in the old format without manifest.json.
+fn local_pack_files(dir: &Path) -> Result<Vec<ReleaseManifestFile>, String> {
+  let manifest = dir.join(MANIFEST_NAME);
+  if manifest.try_exists().map_err(|e| e.to_string())? {
+    let m: ReleaseManifest = serde_json::from_slice(&fs::read(manifest).map_err(|e| e.to_string())?)
+      .map_err(|e| format!("{}: {}", MANIFEST_NAME, e))?;
+    crate::service::get_release::validate_package(dir, &m)?;
+    return Ok(m.files);
+  }
+  let mut parts = Vec::new();
+  let mut single = None;
+  for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
+    let name = entry.map_err(|e| e.to_string())?.file_name().to_string_lossy().into_owned();
+    let lower = name.to_ascii_lowercase();
+    if is_pack_archive_name(&lower) {
+      let number = lower[4..lower.len() - 4].parse::<u32>().map_err(|e| e.to_string())?;
+      parts.push((number, name));
+    } else if lower == "game.zip" {
+      single = Some(name);
+    }
+  }
+  if parts.is_empty() {
+    parts.push((1, single.ok_or(consts::ERR_RELEASE_NO_ASSETS)?));
+  }
+  parts.sort();
+  let mut files = Vec::new();
+  for (i, (number, name)) in parts.into_iter().enumerate() {
+    if number as usize != i + 1 {
+      return Err(format!("UNPACK_MISSING_PART: data{}.zip", i + 1));
+    }
+    let meta = fs::symlink_metadata(dir.join(&name)).map_err(|e| e.to_string())?;
+    if !meta.is_file() || meta.len() == 0 { return Err(format!("UNPACK_MISSING_PART: {}", name)); }
+    files.push(ReleaseManifestFile { name, size: meta.len(), sha256: None, kind: ManifestFileKind::Zip, target: None });
+  }
+  Ok(files)
+}
+
+fn unpack_package_sync(dir: &Path, out: &Path, progress: Arc<dyn Fn(f64) + Send + Sync>) -> Result<(), String> {
+  crate::utils::paths::assert_creatable_directory(out)?;
+  let source = fs::canonicalize(dir).map_err(|e| e.to_string())?;
+  let target = crate::utils::paths::canonicalize_target(out)?;
+  if source.starts_with(&target) { return Err("UNPACK_OVERLAP".into()); }
+  let files = local_pack_files(dir)?;
+  let count = files.len() as f64;
+  let hashes = files.iter().filter(|f| f.sha256.is_some()).count();
+  let check_weight = if hashes == 0 { 0.0 } else { 25.0 };
+  for (i, (file, sha)) in files.iter().filter_map(|f| f.sha256.as_ref().map(|sha| (f, sha))).enumerate() {
+    let hash = crate::utils::hash::sha256_file(&dir.join(&file.name), None, None).map_err(|e| e.to_string())?;
+    if !hash.eq_ignore_ascii_case(sha) { return Err(format!("UNPACK_HASH_MISMATCH: {}", file.name)); }
+    progress(check_weight * (i + 1) as f64 / hashes as f64);
+  }
+  let step = (100.0 - check_weight) / count;
+  for (i, file) in files.iter().enumerate() {
+    let src = dir.join(&file.name);
+    let base = check_weight + step * i as f64;
+    if file.kind == ManifestFileKind::Raw {
+      let rel = file.target.as_deref().filter(|s| !s.is_empty()).unwrap_or(&file.name).replace('\\', "/");
+      crate::utils::paths::check_install_path(out, Path::new(&rel)).map_err(|e| e.to_string())?;
+      let dest = out.join(rel);
+      fs::create_dir_all(dest.parent().unwrap()).map_err(|e| e.to_string())?;
+      let temp = dest.with_file_name(format!(".gw-{}.tmp", uuid::Uuid::new_v4()));
+      let _cleanup = scopeguard::guard(&temp, |p| { let _ = fs::remove_file(p); });
+      if fs::copy(&src, &temp).map_err(|e| e.to_string())? != file.size {
+        return Err(format!("UNPACK_HASH_MISMATCH: {}", file.name));
+      }
+      crate::service::unpack::replace_file(&temp, &dest).map_err(|e| e.to_string())?;
+    } else {
+      let emit = progress.clone();
+      let svc = crate::service::unpack::ServiceUnpacker::new(move |_, _, done, total| {
+        if total > 0 { emit(base + step * done as f64 / total as f64); }
+      });
+      svc.extract_zip("", &file.name, &src, out, false).map_err(|e| e.to_string())?;
+    }
+    progress(base + step);
+  }
+  Ok(())
+}
+
+#[tauri::command]
+pub async fn unpack_package(app: tauri::AppHandle, source: String, target: String) -> Result<(), String> {
+  tokio::task::spawn_blocking(move || {
+    let progress = Arc::new(move |pct: f64| { let _ = app.emit("unpack_archive_progress", ("", pct)); });
+    unpack_package_sync(Path::new(&source), Path::new(&target), progress)
+  }).await.map_err(|e| e.to_string())?
+}
+
+#[test]
+fn manual_unpack_preflights_all_parts_and_includes_raw_targets() {
+  let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+  let dir = root.join("source");
+  let out = root.join("output");
+  fs::create_dir_all(&dir).unwrap();
+  scopeguard::defer! { let _ = fs::remove_dir_all(&root); }
+  let run = || unpack_package_sync(&dir, &out, Arc::new(|_| {}));
+  let mut zip = ZipWriter::new(File::create(dir.join("data1.zip")).unwrap());
+  zip.start_file("level.bin", zip::write::SimpleFileOptions::default()).unwrap();
+  zip.write_all(b"level").unwrap();
+  zip.finish().unwrap();
+  fs::write(dir.join("data3.zip"), b"bad").unwrap();
+  assert!(run().unwrap_err().contains("data2.zip"));
+  assert!(!out.exists());
+  fs::remove_file(dir.join("data3.zip")).unwrap();
+  let mut m = ReleaseManifest { files: local_pack_files(&dir).unwrap(), ..Default::default() };
+  fs::write(dir.join("raw"), b"raw").unwrap();
+  m.files.push(ReleaseManifestFile {
+    name: "raw".into(), target: Some("data/x.db".into()), kind: ManifestFileKind::Raw, size: 3, sha256: Some("bad".into()),
+  });
+  fs::write(dir.join(MANIFEST_NAME), serde_json::to_vec(&m).unwrap()).unwrap();
+  assert!(run().unwrap_err().contains("UNPACK_HASH_MISMATCH"));
+  assert!(!out.exists());
+  m.files[1].sha256 = Some(crate::utils::hash::sha256_file(&dir.join("raw"), None, None).unwrap());
+  fs::write(dir.join(MANIFEST_NAME), serde_json::to_vec(&m).unwrap()).unwrap();
+  run().unwrap();
+  assert_eq!(fs::read(out.join("level.bin")).unwrap(), b"level");
+  assert_eq!(fs::read(out.join("data/x.db")).unwrap(), b"raw");
 }
 
 /// Unpack a single `.zip` archive into `outputDir`.
@@ -945,10 +1192,11 @@ fn collect_pack_files(src_dir: &Path, exclude: &[String], include_catalog: bool)
 
   // Use filter_entry to prune entire excluded subtrees (e.g. "installer",
   // "Compressor") instead of visiting every file and skipping with `continue`.
-  let walker = WalkDir::new(src_dir).follow_links(true).into_iter().filter_entry(|e| {
+  let walker = WalkDir::new(src_dir).sort_by_file_name().follow_links(false).into_iter().filter_entry(|e| {
     match e.path().strip_prefix(src_dir) {
       Ok(rel) => {
-        !setter.is_match(rel)
+        !crate::service::install::reserved(rel)
+          && !setter.is_match(rel)
           && !layout.is_linked(rel)
           && (include_catalog || !catalog_installed(e.path(), rel, layout.root.as_deref()))
       }
@@ -956,8 +1204,8 @@ fn collect_pack_files(src_dir: &Path, exclude: &[String], include_catalog: bool)
     }
   });
   for entry in walker {
-    // A swallowed walk error (no permissions, too long a path, a symlink loop —
-    // follow_links is on) silently drops files from both the archives and the
+    // A swallowed walk error (no permissions, too long a path,
+    // or other I/O error) silently drops files from both the archives and the
     // manifest, and the client trusts the manifest. An incomplete release is
     // worse than a refused one, so log and abort (items 75 and 84).
     let entry = match entry {
@@ -972,8 +1220,13 @@ fn collect_pack_files(src_dir: &Path, exclude: &[String], include_catalog: bool)
     let full_path = entry.path();
     let relative_path = full_path.strip_prefix(src_dir).map_err(|e| e.to_string())?;
 
-    if entry.file_type().is_file() {
-      let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+    if entry.depth() != 0 {
+      let meta = entry.metadata().map_err(|e| e.to_string())?;
+      if crate::utils::paths::linked_metadata(&meta) {
+        return Err(format!("Linked package path: {}", full_path.display()));
+      }
+      if !meta.is_file() { continue; }
+      let size = meta.len();
       total_size += size;
       all_files.push((PackSource::Disk(full_path.to_path_buf()), relative_path.to_path_buf(), size));
     }
@@ -1169,6 +1422,8 @@ struct OfficialAddons {
   markers: Vec<(PathBuf, Vec<u8>)>,
   /// The plugin libraries of the official folders, every platform present.
   plugins: Vec<FirstPartyPlugin>,
+  /// Detect replacement of a plugin between discovery and the ZIP write.
+  plugin_hashes: std::collections::HashMap<PathBuf, String>,
   /// Notes about the addon folders of the source (linked folders of
   /// development, unreadable markers) for the Pack view.
   warnings: Vec<PackAddonWarning>,
@@ -1201,7 +1456,8 @@ fn official_addons(src_dir: &Path, root: Option<&[String]>, files: &[(PackSource
   let root_dir: PathBuf = root.iter().fold(src_dir.to_path_buf(), |dir, part| dir.join(part));
   // folder -> official (the marker check is done once per folder)
   let mut folders: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
-  let installed_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+  // A bundled addon has no installation time until the player installs it.
+  let installed_at = String::new();
   for (source, rel, _) in files {
     let PackSource::Disk(full) = source else { continue };
     let parts = path_parts(rel);
@@ -1295,6 +1551,7 @@ fn official_addons(src_dir: &Path, root: Option<&[String]>, files: &[(PackSource
       .map_err(|e| format!("{:?}: cannot hash the plugin library: {:#}", full, e))?
       .to_ascii_lowercase();
     let id = crate::service::addon_slots::read_manifest_info(&dir).map(|m| m.id).unwrap_or_else(|_| folder.clone());
+    out.plugin_hashes.insert(rel.clone(), sha256.clone());
     out.plugins.push(FirstPartyPlugin {
       id,
       os: os.to_string(),
@@ -1315,6 +1572,98 @@ fn official_addons(src_dir: &Path, root: Option<&[String]>, files: &[(PackSource
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  struct LocalPack;
+  impl PackRuntime for LocalPack {
+    fn report(&self, _: &PackProgress, _: CompressProgressPayload) {}
+    fn snapshot_root(&self) -> Result<PathBuf, String> { unreachable!() }
+  }
+
+  fn test_pack(source: &Path, out: &Path, patch: bool) -> Result<ReleaseManifest, String> {
+    let meta = patch.then(|| PatchMeta {
+      patch_name: "0.5.5-patch2".into(),
+      base_patch: Some("0.5.5-patch1".into()),
+      base_release_tag: Some("0.5.5-patch1".into()),
+      deleted_files: vec![r"gamedata\levels\old\level.ai".into()],
+      updated_fields: vec![], breaks_saves: false, engine_version: None,
+    });
+    let (manifest, ..) = pack_split_archives_blocking(
+      &LocalPack, &PackProgress::pack_view(), source.display().to_string(), out.display().to_string(),
+      1, vec![], None, None, meta, vec![], false, None,
+    )?;
+    Ok(manifest)
+  }
+
+  #[test]
+  fn repacking_a_patch_is_reproducible_and_excludes_collector_state() {
+    let dir = temp_pack_dir("repack");
+    scopeguard::defer! { let _ = fs::remove_dir_all(&dir); };
+    let out = dir.join(consts::PATCH_ARCHIVE_DIR);
+    fs::write(dir.join("fsgame.ltx"), b"content").unwrap();
+    fs::write(dir.join(".gw-patch-source.json"), b"{}").unwrap();
+    assert!(test_pack(&dir, &out, false).is_err());
+    assert!(test_pack(&dir, &dir.join("nested"), true).is_err());
+    let first = test_pack(&dir, &out, true).unwrap();
+    assert_eq!(first.total_files_count, 1);
+    assert_eq!(first.deleted_files, ["gamedata/levels/old/level.ai"]);
+    assert!(first.breaks_saves);
+    let json = fs::read(out.join(MANIFEST_NAME)).unwrap();
+    let data = fs::read(out.join("data1.zip")).unwrap();
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&data)).unwrap();
+    let entry = zip.by_index(0).unwrap();
+    assert_eq!(entry.name(), "fsgame.ltx");
+    assert_eq!(entry.last_modified().unwrap().year(), 1980);
+    test_pack(&dir, &out, true).unwrap();
+    assert_eq!(fs::read(out.join(MANIFEST_NAME)).unwrap(), json);
+    assert_eq!(fs::read(out.join("data1.zip")).unwrap(), data);
+    assert!(out.join(consts::PATCH_ARCHIVE_SHA_FILE).is_file());
+  }
+
+  #[test]
+  fn delete_only_patch_does_not_need_an_empty_zip() {
+    let dir = temp_pack_dir("delete_only");
+    scopeguard::defer! { let _ = fs::remove_dir_all(&dir); };
+    let out = dir.join(consts::PATCH_ARCHIVE_DIR);
+    let manifest = test_pack(&dir, &out, true).unwrap();
+    assert!(manifest.files.is_empty() && !out.join("data1.zip").exists());
+    crate::handlers::upload_v2::inspect_package(&out, &manifest).unwrap();
+  }
+
+  #[test]
+  fn publication_checks_archives_counts_and_file_contents_before_upload() {
+    use crate::handlers::upload_v2::inspect_package;
+    let dir = temp_pack_dir("preflight");
+    scopeguard::defer! { let _ = fs::remove_dir_all(&dir); };
+    let source = dir.join("source");
+    let out = dir.join("out");
+    fs::create_dir(&source).unwrap();
+    fs::create_dir(&out).unwrap();
+    fs::write(source.join("game.exe"), b"test").unwrap();
+    let path = out.join("data1.zip");
+    fs::write(&path, b"unrelated").unwrap();
+    assert!(test_pack(&source, &out, false).is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"unrelated");
+    fs::remove_file(&path).unwrap();
+    let mut m = test_pack(&source, &out, false).unwrap();
+    inspect_package(&out, &m).unwrap();
+    m.total_files_count += 1;
+    assert!(inspect_package(&out, &m).is_err());
+    m.total_files_count -= 1;
+    m.total_size += 1;
+    assert!(inspect_package(&out, &m).is_err());
+    m.total_size -= 1;
+    m.exe_path = Some("missing.exe".into());
+    assert!(inspect_package(&out, &m).is_err());
+    m.exe_path = None;
+    m.deleted_files.push("game.exe/settings".into());
+    assert!(inspect_package(&out, &m).is_err());
+    m.deleted_files.clear();
+    let mut bytes = fs::read(&path).unwrap();
+    bytes[10] ^= 1;
+    fs::write(&path, bytes).unwrap();
+    assert!(inspect_package(&out, &m).unwrap_err().contains("Local artifact changed"));
+  }
+
 
   #[test]
   fn snapshot_tags_and_overlays() {
@@ -1382,7 +1731,7 @@ mod tests {
       });
       let (manifest, skipped, _) = pack_split_archives_blocking(
         &local, &PackProgress::pack_view(), source.display().to_string(), out.display().to_string(),
-        1, crate::utils::exclude::with_defaults(&[]), None, None, patch_meta, vec![], false,
+        1, crate::utils::exclude::game_patterns(&[]), None, None, patch_meta, vec![], false,
         Some(Request { tag: tag.into(), base: changed.then(|| game.clone()) }),
       ).unwrap();
       assert!(skipped.is_empty());
@@ -1701,7 +2050,7 @@ mod tests {
         ReleaseManifestFile {
           name: "gamedata.db0".to_owned(),
           size: 1,
-          sha256: Some("bb".to_owned()),
+          sha256: Some(format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(b"old raw"))),
           kind: ManifestFileKind::Raw,
           target: Some("gamedata.db0".to_owned()),
         },
@@ -1722,9 +2071,12 @@ mod tests {
     fs::write(dir.join("gamedata.db0"), b"old raw").unwrap();
     fs::write(dir.join("readme.txt"), b"not ours").unwrap();
 
-    cleanup_previous_pack(&dir);
+    let stage = dir.join("stage");
+    fs::create_dir(&stage).unwrap();
+    fs::write(stage.join(MANIFEST_NAME), b"new").unwrap();
+    publish_pack(&dir, &stage).unwrap();
 
-    assert!(!dir.join(MANIFEST_NAME).exists(), "manifest must be removed");
+    assert_eq!(fs::read(dir.join(MANIFEST_NAME)).unwrap(), b"new");
     assert!(!dir.join("data1.zip").exists(), "old part must be removed");
     assert!(!dir.join("data2.zip").exists(), "old part must be removed");
     assert!(!dir.join("gamedata.db0").exists(), "raw file from the old manifest must be removed");
@@ -1742,9 +2094,12 @@ mod tests {
     fs::write(dir.join("data1.zip"), b"old").unwrap();
     fs::write(dir.join("keep.me"), b"keep").unwrap();
 
-    cleanup_previous_pack(&dir);
+    let stage = dir.join("stage");
+    fs::create_dir(&stage).unwrap();
+    fs::write(stage.join(MANIFEST_NAME), b"new").unwrap();
+    publish_pack(&dir, &stage).unwrap();
 
-    assert!(!dir.join(MANIFEST_NAME).exists());
+    assert_eq!(fs::read(dir.join(MANIFEST_NAME)).unwrap(), b"new");
     assert!(!dir.join("data1.zip").exists());
     assert!(dir.join("keep.me").exists());
 

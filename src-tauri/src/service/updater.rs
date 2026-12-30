@@ -173,6 +173,9 @@ impl ServiceUpdater {
     {
       log::debug!("ServiceUpdater.download, target: {:?}", &target);
 
+      if target.size == 0 {
+        bail!("Launcher asset {:?} has no size, refusing to download it", &asset_name);
+      }
       let (mut stream, _stream_start) = api.get_blob_by_url_stream(&target.download_link, &None).await?;
 
       let base_dir = app_handle
@@ -192,6 +195,11 @@ impl ServiceUpdater {
         let chunk = chunk.context("Error reading chunk from response stream")?;
         let chunk_len = chunk.len() as u64;
 
+        if chunk_len > target.size.saturating_sub(downloaded) {
+          drop(file);
+          let _ = tokio::fs::remove_file(&file_path).await;
+          bail!("Launcher download exceeds expected size");
+        }
         file.write_all(&chunk).await.context("Failed to write chunk to file")?;
         downloaded += chunk_len;
 
@@ -207,10 +215,6 @@ impl ServiceUpdater {
       // second copy to fall back on, so accept it only when the size is both
       // KNOWN and exact.  A provider/proxy answering 200 with an HTML error
       // page used to pass straight through when `size` was 0.
-      if target.size == 0 {
-        let _ = tokio::fs::remove_file(&file_path).await;
-        bail!("Launcher asset {:?} has no size in the index, refusing to install it", &asset_name);
-      }
       if downloaded != target.size {
         let _ = tokio::fs::remove_file(&file_path).await;
         bail!(

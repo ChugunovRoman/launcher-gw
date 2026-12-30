@@ -1,12 +1,11 @@
 <script lang="ts">
   // Unpack a split archive set (same grid as the Pack page: form left, progress right).
-  import { onDestroy } from "svelte";
   import { _ } from "svelte-i18n";
   import { invoke } from "@tauri-apps/api/core";
-  import { join } from "@tauri-apps/api/path";
+  import { translateBackendError } from "../lib/errorCodes";
   import { FolderOpen } from "lucide-svelte";
 
-  import { progress, isInProcess, finish, completed } from "../store/unpack";
+  import { progress, isInProcess, finish, unpackError } from "../store/unpack";
   import { configReady } from "../store/main";
   import { choosePath } from "../utils/path";
   import { UiButton, ProgressBar, Alert } from "../ui";
@@ -15,7 +14,6 @@
 
   let sourcePath = $state("");
   let targetPath = $state("");
-  let unpackError = $state("");
 
   async function chooseSrcPath() {
     await choosePath((selected) => (sourcePath = selected));
@@ -29,76 +27,29 @@
     $isInProcess = true;
     $progress = 0;
     $finish = false;
-    unpackError = "";
+    $unpackError = "";
 
     try {
       await invoke("set_unpack_paths", { source: sourcePath, target: targetPath });
 
-      // Pack produces a SPLIT archive set (data1.zip … dataN.zip).  Extracting
-      // only the first part used to report 100% success while silently leaving
-      // most of the game unpacked, so collect every part first.
-      const archives: string[] = [];
-      for (let i = 1; ; i++) {
-        const candidate = await join(sourcePath, `data${i}.zip`);
-        const exists = await invoke<boolean>("check_file_exists", { path: candidate });
-        if (!exists) break;
-        archives.push(candidate);
-      }
-
-      if (archives.length === 0) {
-        // Fall back to a single-file archive.
-        const gameZip = await join(sourcePath, "game.zip");
-        const gameZipExists = await invoke<boolean>("check_file_exists", { path: gameZip });
-        if (!gameZipExists) {
-          throw new Error("No data1.zip / game.zip found in source folder");
-        }
-        archives.push(gameZip);
-      }
-
-      for (let i = 0; i < archives.length; i++) {
-        await invoke("extract_archive", {
-          versionName: "manual-unpack",
-          archivePath: archives[i],
-          outputDir: targetPath,
-        });
-        $progress = ((i + 1) / archives.length) * 100;
-      }
-
+      await invoke("unpack_package", { source: sourcePath, target: targetPath });
       $progress = 100;
       $finish = true;
     } catch (err) {
       console.error("Unpack failed:", err);
-      unpackError = typeof err === "string" ? err : String((err as any)?.message ?? err);
+      $unpackError = translateBackendError(err, $_);
     } finally {
-      setTimeout(() => ($isInProcess = false), 500);
-      setTimeout(() => ($finish = false), 1500);
+      $isInProcess = false;
     }
   }
-
-  // Finish animation timers (onDestroy cannot be registered inside an effect).
-  let finishTimers: ReturnType<typeof setTimeout>[] = [];
 
   $effect(() => {
     if ($configReady) {
       invoke<AppConfig>("get_config").then((config) => {
         sourcePath = config.unpack_source_dir;
         targetPath = config.unpack_target_dir;
-      });
+      }).catch(console.error);
     }
-    if ($completed) {
-      $completed = false;
-
-      for (const t of finishTimers) clearTimeout(t);
-      finishTimers = [
-        setTimeout(() => ($finish = true), 500),
-        setTimeout(() => ($isInProcess = false), 1000),
-        setTimeout(() => ($finish = false), 1500),
-      ];
-    }
-  });
-
-  onDestroy(() => {
-    for (const t of finishTimers) clearTimeout(t);
   });
 
   async function openTarget() {
@@ -139,19 +90,19 @@
       <div class="state">
         {#if $isInProcess && !$finish}
           <b>{$_("app.unpack.unpacking")}…</b>
-        {:else if $finish || (!unpackError && $progress >= 100)}
+        {:else if $finish || (!$unpackError && $progress >= 100)}
           <b class="ui-ok">{$_("ui.dev.unpack.done")}</b>
-        {:else if unpackError}
+        {:else if $unpackError}
           <b class="ui-danger">{$_("app.unpack.failed")}</b>
         {:else}
           <b class="ui-dim">{$_("ui.dev.notStarted")}</b>
         {/if}
         <span class="pct">{Math.round($progress)}%</span>
       </div>
-      <ProgressBar value={Math.min(100, Math.max(0, $progress))} height={6} tone={unpackError ? "red" : "amber"} />
+      <ProgressBar value={Math.min(100, Math.max(0, $progress))} height={6} tone={$unpackError ? "red" : "amber"} />
 
-      {#if unpackError}
-        <Alert tone="error" title={$_("app.unpack.failed")} text={unpackError}>
+      {#if $unpackError}
+        <Alert tone="error" title={$_("app.unpack.failed")} text={$unpackError}>
           {#snippet actions()}
             <UiButton size="sm" onclick={startUnpack}>{$_("ui.common.retry")}</UiButton>
           {/snippet}

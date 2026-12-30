@@ -43,6 +43,7 @@ declare interface VersionFileDownload {
   // 4 - проверка хэша (verifying); 5 - ошибка (код в errorCode)
   status: number;
   errorCode?: string;
+  retry?: { code: string; attempt: number; limit: number };
 }
 declare interface InstalledPatch {
   name: string;
@@ -111,6 +112,7 @@ declare interface Version {
   filesProgress: Map<string, VersionFileDownload>;
 }
 declare interface VersionProgress {
+  repair?: boolean;
   id: number;
   name: string;
   path: string;

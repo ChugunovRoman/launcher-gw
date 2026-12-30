@@ -227,12 +227,14 @@ pub async fn get_installed_versions(app_config: tauri::State<'_, Arc<Mutex<AppCo
       // as marker files (defer config clearing to avoid borrow conflict).
       if !v.installed_updates.is_empty() {
         log::info!("Migrating {} installed_updates from config to markers for '{}'", v.installed_updates.len(), &v.name);
+        let mut complete = true;
         for patch in &v.installed_updates {
           if let Err(e) = write_patch_marker(path, patch) {
+            complete = false;
             log::warn!("Migration: cannot write marker for '{}': {}", patch.name, e);
           }
         }
-        migration_keys.push(key.clone());
+        if complete { migration_keys.push(key.clone()); }
       }
 
       let mut ver = v.clone();
@@ -326,7 +328,18 @@ pub async fn delete_installed_version(
   } else {
     // A folder the launcher has no entry for is deleted only inside its own versions folder (never the launcher
     // folder of the main version or an arbitrary path).
-    if version.is_none() && !is_inside(Path::new(&folder), Path::new(&versions_root)) {
+    let dir = Path::new(&folder);
+    if dir.exists() {
+      crate::utils::paths::assert_creatable_directory(dir)?;
+      let cfg = app_config.lock().await;
+      if cfg.installed_versions.values().any(|v| is_inside(Path::new(&v.installed_path), dir))
+        || cfg.progress_download.values().any(|v| Path::new(&v.installed_path).starts_with(dir))
+        || std::env::current_exe().is_ok_and(|exe| is_inside(&exe, dir)) {
+        return Err(format!("VERSION_NOT_DELETABLE: {}", folder));
+      }
+    }
+    if dir.exists() && !crate::service::install::managed_install(dir)
+      && !(is_inside(dir, Path::new(&versions_root)) && crate::utils::engine::has_game_exe(dir)) {
       return Err(format!("VERSION_NOT_DELETABLE: {}", folder));
     }
     // Treat "not found" as success — the folder is already gone.
@@ -460,25 +473,21 @@ pub async fn add_installed_version_from_config(
   app_config: tauri::State<'_, Arc<Mutex<AppConfig>>>,
   versionName: String,
 ) -> Result<(), String> {
-  let version = {
-    let cfg = app_config.lock().await;
-    cfg
-      .progress_download
-      .get(&versionName)
-      .cloned()
-      .ok_or_else(|| format!("add_installed_version_from_config() version not found: {} !", &versionName))?
-  };
+  let mut cfg = app_config.lock().await;
+  let version = cfg.progress_download.get(&versionName).filter(|v| v.is_downloaded)
+    .cloned().ok_or(crate::consts::ERR_DOWNLOAD_FAILED)?;
+  register_install(&app, &mut cfg, &version)
+}
 
-  {
-    let mut config_guard = app_config.lock().await;
-
-    // `start_repair_version` finishes through this very same
-    // download-unpack-version → add_installed_version_from_config path as a
-    // fresh install (both end in the shared `finalize_download`). When an
-    // entry for this version already exists, MERGE instead of overwriting:
-    // a repair only re-downloads a handful of broken files, it must not wipe
-    // engine_path/fsgame_path/userltx_path (set via RunParams) or the
-    // installed-patch list of an already-installed version (bug fix).
+/// Commit registration and removal of the download in a single config write.
+/// There is no UI round trip during which Stop can remove a completed session.
+pub(crate) fn register_install(
+  app: &tauri::AppHandle,
+  cfg: &mut AppConfig,
+  version: &crate::configs::AppConfig::VersionProgress,
+) -> Result<(), String> {
+  let mut config_guard = cfg.clone();
+  if !version.repair {
     let existing = config_guard.installed_versions.get(&version.path).cloned();
 
     // Engine bookkeeping (plans/launcher/engine-distribution-fixes-plan.md
@@ -502,7 +511,7 @@ pub async fn add_installed_version_from_config(
         path: version.path.clone(),
         manifest: version.manifest.clone(),
         installed_path: version.installed_path.clone(),
-        download_path: version.download_path.clone(),
+        download_path: existing.as_ref().map(|v| v.download_path.clone()).unwrap_or_default(),
         engine_path: existing.as_ref().and_then(|v| v.engine_path.clone()),
         fsgame_path: existing.as_ref().and_then(|v| v.fsgame_path.clone()),
         userltx_path: existing.as_ref().and_then(|v| v.userltx_path.clone()),
@@ -526,17 +535,11 @@ pub async fn add_installed_version_from_config(
       stats.installed_at = Some(now_rfc3339());
     }
 
-    if let Some(ver) = config_guard.progress_download.get_mut(&version.name) {
-      ver.is_downloaded = true;
-    }
-
-    config_guard.save().map_err(|e| {
-      log_full_error(&e);
-      e.to_string()
-    })?;
-    emit_version_stats_changed(&app, &config_guard);
   }
-
+  config_guard.progress_download.remove(&version.name);
+  config_guard.save().map_err(|e| e.to_string())?;
+  *cfg = config_guard;
+  emit_version_stats_changed(app, cfg);
   Ok(())
 }
 
@@ -700,18 +703,21 @@ pub async fn emit_file_list_stats(
         };
 
         file_sizes.push(DownlaodFileStat {
+          total_size: file.1.total_size,
           name: file.1.name.clone(),
           unpacked: file.1.is_unpacked,
           size: Some(size),
         });
       } else if file.1.is_unpacked {
         file_sizes.push(DownlaodFileStat {
+          total_size: file.1.total_size,
           name: file.1.name.clone(),
           unpacked: file.1.is_unpacked,
           size: Some(file.1.total_size),
         });
       } else {
         file_sizes.push(DownlaodFileStat {
+          total_size: file.1.total_size,
           name: file.1.name.clone(),
           unpacked: file.1.is_unpacked,
           size: Some(0),

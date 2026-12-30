@@ -80,6 +80,9 @@ pub struct RepoReleaseAsset {
   #[serde(default)]
   pub size: Option<u64>,
   pub download_link: String,
+  /// Digest from the same API response as size and URL. Internal only.
+  #[serde(skip)]
+  pub(crate) sha256: Option<String>,
 }
 
 /// Release of a concrete repo (used for patch chains in updates repos:

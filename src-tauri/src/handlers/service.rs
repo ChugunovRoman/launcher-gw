@@ -278,10 +278,29 @@ pub async fn get_provider_ids(app: tauri::AppHandle) -> Result<Vec<String>, Stri
   Ok(service_guard.api_client.get_provider_ids())
 }
 
+fn existing_directory(path: &Path) -> Result<PathBuf, String> {
+  let dir = path.ancestors().find(|p| p.is_dir()).ok_or_else(|| format!("No accessible parent for {}", path.display()))?;
+  fs::canonicalize(dir).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn download_space(install: String, downloads: String) -> Result<(u64, u64, bool), String> {
+  let a = existing_directory(Path::new(&install))?;
+  let b = existing_directory(Path::new(&downloads))?;
+  #[cfg(unix)]
+  let same = {
+    use std::os::unix::fs::MetadataExt;
+    fs::metadata(&a).map_err(|e| e.to_string())?.dev() == fs::metadata(&b).map_err(|e| e.to_string())?.dev()
+  };
+  #[cfg(windows)]
+  let same = a.components().next() == b.components().next();
+  Ok((fs4::available_space(&a).map_err(|e| e.to_string())?, fs4::available_space(&b).map_err(|e| e.to_string())?, same))
+}
+
 #[tauri::command]
 pub async fn check_available_disk_space(path: String, needed: u64) -> Result<bool, String> {
   let path = Path::new(&path);
-  let bytes = fs4::available_space(path).map_err(|e| e.to_string())?;
+  let bytes = fs4::available_space(existing_directory(path)?).map_err(|e| e.to_string())?;
 
   if bytes > needed {
     return Ok(true);
@@ -292,80 +311,26 @@ pub async fn check_available_disk_space(path: String, needed: u64) -> Result<boo
 
 #[tauri::command]
 pub async fn remove_download_version(app_config: tauri::State<'_, Arc<Mutex<AppConfig>>>, versionName: String) -> Result<(), String> {
-  let version = {
-    let cfg = app_config.lock().await;
-    cfg
-      .progress_download
-      .get(&versionName)
-      .cloned()
-      .ok_or_else(|| format!("remove_download_version() version not found: {} !", &versionName))?
-  };
-
-  // NEVER delete the download dir when it IS the install dir, or contains it:
-  // the UI explicitly allows picking the same folder for both, and this
-  // cleanup runs right after a SUCCESSFUL install — deleting here would wipe
-  // the game that was just installed (and any sibling version, when the
-  // download dir is a parent).
-  let canon = |p: &str| std::fs::canonicalize(Path::new(p)).unwrap_or_else(|_| PathBuf::from(p));
-  let download_dir = canon(&version.download_path);
-  let install_dir = canon(&version.installed_path);
-  let protects_install =
-    !version.installed_path.is_empty() && (download_dir == install_dir || install_dir.starts_with(&download_dir));
-
-  if protects_install {
-    log::warn!(
-      "remove_download_version: skipping cleanup, download dir '{}' is the install dir (or its parent) '{}'",
-      &version.download_path, &version.installed_path
-    );
-  } else {
-    // The download dir may already be absent (already removed in a prior run, or
-    // cleared by the user/OS). Cleanup is best-effort: treat NotFound as success
-    // instead of bubbling os error 3 up to the frontend, which previously aborted
-    // the post-unpack sequence (clear_progress_version never ran, UI hung).
-    match fs::remove_dir_all(Path::new(&version.download_path)) {
-      Ok(_) => {}
-      Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-        log::warn!("remove_download_version: dir already absent: {}", &version.download_path);
-      }
-      Err(e) => return Err(e.to_string()),
-    }
-  }
-
-  {
-    let mut cfg = app_config.lock().await;
-    cfg.progress_download.remove(&versionName);
-    cfg.save().map_err(|e| e.to_string())?;
-  }
-
-  Ok(())
+  let mut cfg = app_config.lock().await;
+  let Some(version) = cfg.progress_download.get(&versionName) else { return Ok(()) };
+  crate::service::install::cleanup_downloads(version).map_err(|e| e.to_string())?;
+  let old = cfg.progress_download.remove(&versionName).unwrap();
+  cfg.save().map_err(|e| {
+    cfg.progress_download.insert(versionName, old);
+    e.to_string()
+  })
 }
 
-// Cancel-only cleanup of the partial install dir (where archives were being
-// unpacked). Reads installed_path from progress_download, so it must be called
-// BEFORE remove_download_version/clear_progress_version (which delete that
-// entry). Best-effort: tolerate NotFound. NOTE: remove_download_version must
-// NOT remove the install dir — it is also called after a successful unpack,
-// where the install dir is the installed game.
 #[tauri::command]
 pub async fn remove_install_dir(app_config: tauri::State<'_, Arc<Mutex<AppConfig>>>, versionName: String) -> Result<(), String> {
-  let install_path = {
-    let cfg = app_config.lock().await;
-    cfg
-      .progress_download
-      .get(&versionName)
-      .map(|v| v.installed_path.clone())
-      .ok_or_else(|| format!("remove_install_dir: version not found: {}", &versionName))?
-  };
-
-  match fs::remove_dir_all(Path::new(&install_path)) {
-    Ok(_) => {}
-    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-      log::warn!("remove_install_dir: dir already absent: {}", &install_path);
-    }
-    Err(e) => return Err(e.to_string()),
+  let cfg = app_config.lock().await;
+  let Some(version) = cfg.progress_download.get(&versionName) else { return Ok(()) };
+  let path = Path::new(&version.installed_path);
+  if cfg.installed_versions.values().any(|v| Path::new(&v.installed_path).starts_with(path))
+    || cfg.progress_download.values().any(|v| v.name != versionName && Path::new(&v.installed_path).starts_with(path)) {
+    return Ok(());
   }
-
-  Ok(())
+  crate::service::install::cleanup_cancelled(version)
 }
 
 #[tauri::command]
@@ -859,4 +824,13 @@ mod tests {
     assert_eq!(token_error_code(403), TOKEN_ERR_FORBIDDEN);
     assert_eq!(token_error_code(500), "TOKEN_HTTP_500");
   }
+}
+
+#[test]
+fn checking_free_space_does_not_create_directories() {
+  let volume = std::env::temp_dir();
+  let dir = volume.join(uuid::Uuid::new_v4().to_string());
+  let (a, b, same) = download_space(dir.join("install").display().to_string(), dir.join("downloads").display().to_string()).unwrap();
+  assert!(same && a > 0 && b > 0);
+  assert!(!dir.exists());
 }

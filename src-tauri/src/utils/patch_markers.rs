@@ -100,7 +100,7 @@ pub fn read_installed_patches(install_path: &Path) -> Vec<InstalledPatch> {
 /// fragment — goes through this. The name arrives over IPC from the frontend
 /// and from downloaded release metadata, so it is never trusted input.
 pub fn assert_safe_patch_name(name: &str) -> Result<()> {
-  if name.is_empty() {
+  if name.is_empty() || !crate::service::unpack::is_portable_name(name) {
     anyhow::bail!("empty patch name");
   }
   // Guard against path traversal via malicious tag names.

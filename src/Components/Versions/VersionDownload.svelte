@@ -47,6 +47,8 @@
 
   type FileRow = { name: string; p: VersionFileDownload };
   let files = $derived<FileRow[]>(version.filesProgress ? [...version.filesProgress].map(([n, p]) => ({ name: n, p })) : []);
+  let retrying = $derived(files.find((f) => f.p.retry && f.p.status === 1));
+  let failed = $derived(files.find((f) => f.p.status === 5));
   let counts = $derived({
     all: files.length,
     active: files.filter((f) => [1, 2, 4].includes(f.p.status)).length,
@@ -172,6 +174,15 @@
           {$_("app.download.status.files")} {version.downloadedFilesCnt ?? 0}/{version.totalFileCount ?? 0}
           · {$_("app.download.status.speed")} {downloadSpeedText(version)}
         </div>
+      {/if}
+      {#if version.inProgress && retrying?.p.retry}
+        {@const retry = retrying.p.retry}
+        <div class="small" role="status">
+          {retrying.name} — {fileErrorText($_, retry.code)}.
+          {$_("app.download.verifyRetry", { values: { attempt: retry.attempt, limit: retry.limit } })}
+        </div>
+      {:else if errored && failed}
+        <div class="small ui-danger">{failed.name} — {fileErrorText($_, failed.p.errorCode)}</div>
       {/if}
       <div class="btns">
         {#if paused}

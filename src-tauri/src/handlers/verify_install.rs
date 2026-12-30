@@ -2,9 +2,9 @@
 // integrity plan) + "Repair" (re-download of broken files through the normal
 // download pipeline).
 //
-// Only `kind = Raw` files can be verified: for them the manifest hash is the
-// hash of the installed file itself. Files unpacked from zips carry the
-// ARCHIVE hash, not the content hash — the UI explains this limitation.
+// Raw files use the manifest hash. ZIP members use a local reference built
+// during verified extraction, keyed by the archive digest and overlaid in
+// patch order. Old installations without these indexes stay raw-only.
 //
 // The engine dir of the chosen edition is checked against its
 // `.gw_engine.json` (sha256 of every extracted engine file, presence of the
@@ -73,32 +73,163 @@ struct FileReference {
   file: ReleaseManifestFile,
   /// Patch tag whose manifest supplied this entry; `None` = release manifest.
   patch: Option<String>,
+  archive: Option<Arc<ReleaseManifestFile>>,
 }
 
-/// Hash reference for the installed files: release manifest overlaid with the
-/// manifests of the installed patches in install order (a file replaced by a
-/// later patch is verified against THAT patch's entry).
-fn build_file_reference(release_manifest: Option<&ReleaseManifest>, installed_path: &Path) -> HashMap<String, FileReference> {
-  let mut map: HashMap<String, FileReference> = HashMap::new();
-  if let Some(m) = release_manifest {
-    for f in &m.files {
-      map.insert(f.name.clone(), FileReference { file: f.clone(), patch: None });
+impl FileReference {
+  fn asset(&self) -> &ReleaseManifestFile {
+    self.archive.as_deref().unwrap_or(&self.file)
+  }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SavedPatchManifest {
+  #[serde(flatten)]
+  manifest: ReleaseManifest,
+  // Local bookkeeping only. Older saved manifests have no entry list for zips.
+  #[serde(default)]
+  replaced_raw: Vec<String>,
+}
+
+fn target(file: &ReleaseManifestFile) -> String {
+  file.target.as_deref().filter(|t| !t.is_empty()).unwrap_or(&file.name).replace('\\', "/")
+}
+
+fn key(path: &str) -> String {
+  let path = path.replace('\\', "/");
+  if cfg!(windows) { path.to_lowercase() } else { path }
+}
+
+fn label(file: &ReleaseManifestFile) -> String {
+  let path = target(file);
+  if path == file.name { file.name.clone() } else { format!("{} ({})", file.name, path) }
+}
+
+fn overlay(map: &mut HashMap<String, FileReference>, manifest: &ReleaseManifest, patch: Option<&str>) {
+  for f in manifest.files.iter().filter(|f| f.kind == ManifestFileKind::Raw) {
+    map.insert(key(&target(f)), FileReference { file: f.clone(), patch: patch.map(str::to_owned), archive: None });
+  }
+  for path in &manifest.deleted_files {
+    map.remove(&key(path));
+  }
+}
+
+fn overlay_archives(
+  map: &mut HashMap<String, FileReference>, manifest: &ReleaseManifest, patch: Option<&str>, dir: &Path,
+) -> Option<()> {
+  for archive in manifest.files.iter().filter(|f| f.kind == ManifestFileKind::Zip) {
+    let members = crate::service::archive_index::read(dir, archive.sha256.as_deref()?)?;
+    let source = Arc::new(archive.clone());
+    for m in members {
+      // Player settings and saves are mutable. Patch bookkeeping is not
+      // game content and must never be repaired as a loose player file.
+      if m.path.split('/').next().is_some_and(|p| p.eq_ignore_ascii_case("appdata")) {
+        continue;
+      }
+      let file = ReleaseManifestFile {
+        name: m.path.clone(), size: m.size, sha256: Some(m.sha256),
+        kind: ManifestFileKind::Raw, target: Some(m.path),
+      };
+      map.insert(key(&file.name), FileReference { file, archive: Some(source.clone()), patch: patch.map(str::to_owned) });
     }
+  }
+  Some(())
+}
+
+// Legacy archives also shipped mutable faction settings. Keep the original
+// hashes available for upgrading untouched defaults, but never offer the
+// player's copy for repair, including when a stale UI submits it directly.
+fn player_file(path: &str) -> bool {
+  static SETTINGS: std::sync::LazyLock<globset::GlobSet> = std::sync::LazyLock::new(|| {
+    let patterns = crate::utils::exclude::DEFAULT_EXCLUDE_PATTERNS.iter()
+      .filter(|s| s.starts_with("gamedata/configs/")).map(|s| s.to_string()).collect::<Vec<_>>();
+    crate::utils::exclude::build_set(&patterns).expect("built-in player file patterns")
+  });
+  let path = path.replace('\\', "/");
+  let mut parts = path.split('/');
+  if parts.next().is_some_and(|p| p.eq_ignore_ascii_case("appdata")) {
+    return !parts.next().is_some_and(|p| p.eq_ignore_ascii_case("patches"));
+  }
+  SETTINGS.is_match(&path)
+}
+
+fn build_file_reference(
+  release_manifest: Option<&ReleaseManifest>, installed_path: &Path, dir: Option<&Path>,
+) -> HashMap<String, FileReference> {
+  let mut files = layered_reference(release_manifest, installed_path, dir);
+  files.retain(|rel, _| !player_file(rel));
+  files
+}
+
+/// Only a byte-identical shipped default may be upgraded by a legacy patch.
+/// Without a trusted reference, keep the player's file. Only discard staged
+/// copies, so the existing rollback journal remains the sole live writer.
+pub(crate) fn preserve_player_settings(
+  game: &Path, stage: &Path, base: Option<&ReleaseManifest>, index: Option<&Path>, deleted: &mut Vec<String>,
+) -> anyhow::Result<()> {
+  let mut originals = None;
+  deleted.retain(|path| !player_file(path));
+  for entry in walkdir::WalkDir::new(stage) {
+    let entry = entry?;
+    if !entry.file_type().is_file() { continue; }
+    let rel = entry.path().strip_prefix(stage)?;
+    let path = rel.to_string_lossy();
+    if !player_file(&path) { continue; }
+    crate::utils::paths::check_install_path(game, rel)?;
+    let dest = game.join(rel);
+    let appdata = path.split(['/', '\\']).next().is_some_and(|p| p.eq_ignore_ascii_case("appdata"));
+    if !appdata {
+      if !dest.try_exists()? { continue; }
+      let files = originals.get_or_insert_with(|| layered_reference(base, game, index));
+      if let Some(expected) = files.get(&key(&path)).and_then(|r| r.file.sha256.as_ref()) {
+        if crate::utils::hash::sha256_file(&dest, None, None).is_ok_and(|hash| hash.eq_ignore_ascii_case(expected)) {
+          continue;
+        }
+      }
+    }
+    log::info!("Preserving player settings {:?}", rel);
+    std::fs::remove_file(entry.path())?;
+  }
+  Ok(())
+}
+
+fn layered_reference(
+  release_manifest: Option<&ReleaseManifest>, installed_path: &Path, mut dir: Option<&Path>,
+) -> HashMap<String, FileReference> {
+  let mut map = HashMap::new();
+  if let Some(m) = release_manifest {
+    dir = dir.filter(|d| overlay_archives(&mut map, m, None, d).is_some());
+    overlay(&mut map, m, None);
   }
   for patch in crate::utils::patch_markers::read_installed_patches(installed_path) {
+    if crate::utils::patch_markers::assert_safe_patch_name(&patch.name).is_err() { dir = None; continue; }
     let path = installed_path.join(".patches").join(format!("{}.manifest.json", patch.name));
-    let Ok(content) = std::fs::read_to_string(&path) else {
-      continue;
-    };
-    let Ok(m) = serde_json::from_str::<ReleaseManifest>(&content) else {
+    let Ok(content) = std::fs::read_to_string(&path) else { dir = None; continue };
+    let Ok(m) = serde_json::from_str::<SavedPatchManifest>(&content) else {
       log::warn!("Cannot parse patch manifest {:?}", path);
+      dir = None;
       continue;
     };
-    for f in &m.files {
-      map.insert(f.name.clone(), FileReference { file: f.clone(), patch: Some(patch.name.clone()) });
+    for rel in m.replaced_raw {
+      map.remove(&key(&rel));
     }
+    dir = dir.filter(|d| overlay_archives(&mut map, &m.manifest, Some(&patch.name), d).is_some());
+    overlay(&mut map, &m.manifest, Some(&patch.name));
+  }
+  // With even one layer missing, a base member could incorrectly replace
+  // a newer patched file. Keep only the independently recorded raw files.
+  if dir.is_none() {
+    map.retain(|_, entry| entry.archive.is_none());
   }
   map
+}
+
+pub(crate) fn saved_patch_manifest(
+  base: Option<&ReleaseManifest>, game: &Path, stage: &Path, manifest: &ReleaseManifest,
+) -> anyhow::Result<Vec<u8>> {
+  let replaced_raw = build_file_reference(base, game, None).into_values().map(|r| target(&r.file))
+    .filter(|rel| crate::utils::paths::assert_relative_target(rel).is_ok() && stage.join(rel).is_file()).collect();
+  Ok(serde_json::to_vec_pretty(&SavedPatchManifest { manifest: manifest.clone(), replaced_raw })?)
 }
 
 /// Engine entries of `dir` that do not match its `state`: engine files
@@ -178,6 +309,7 @@ pub async fn verify_installed_version(
       .ok_or_else(|| format!("Version '{}' not found in installed_versions", &versionName))?
   };
   let installed_path = version.installed_path.clone();
+  crate::service::install::recover_patches(Path::new(&installed_path)).map_err(|e| e.to_string())?;
   let release_manifest = version.manifest.clone();
 
   // Engine of the current edition (fixes plan §1.3).
@@ -187,7 +319,7 @@ pub async fn verify_installed_version(
   let engine_state = read_engine_state(&engine_dir);
   let engine_exe_present = engine_dir.join(crate::utils::resources::game_exe()).is_file();
 
-  let reference = build_file_reference(release_manifest.as_ref(), Path::new(&installed_path));
+  let reference = build_file_reference(release_manifest.as_ref(), Path::new(&installed_path), crate::service::archive_index::directory(&app).as_deref());
   let raw_files: Vec<&ReleaseManifestFile> = reference.values().map(|r| &r.file).filter(|f| f.kind == ManifestFileKind::Raw).collect();
   let engine_file_count = engine_state.as_ref().map_or(0, |s| s.files.len()) as u32;
   let total_files = raw_files.len() as u32 + engine_file_count;
@@ -206,7 +338,11 @@ pub async fn verify_installed_version(
 
   let cancel = crate::handlers::start_download_version::CancelHandle::new();
   {
-    crate::utils::locks::lock(&channel_map).insert(verify_key.clone(), cancel.clone());
+    let mut map = crate::utils::locks::lock(&channel_map);
+    if map.contains_key(&verify_key) {
+      return Err(ERR_VERIFY_ALREADY_RUNNING.into());
+    }
+    map.insert(verify_key.clone(), cancel.clone());
   }
   scopeguard::defer! {
     crate::utils::locks::lock(&channel_map).remove(&verify_key);
@@ -220,6 +356,7 @@ pub async fn verify_installed_version(
   let mut done_files: u32 = 0;
   let mut done_bytes: u64 = 0;
 
+  let mut last_emit = std::time::Instant::now();
   for file in raw_files {
     if cancel_flag.load(Ordering::Relaxed) {
       return Err(ERR_USER_CANCELLED.to_string());
@@ -243,23 +380,19 @@ pub async fn verify_installed_version(
     report.checked += 1;
 
     let label = if rel != file.name { format!("{} ({})", &file.name, &rel) } else { file.name.clone() };
-    let _ = app.emit(
-      "verify-installed-progress",
-      VerifyInstalledProgress {
-        version_name: versionName.clone(),
-        file: label.clone(),
-        done_files,
-        total_files,
-        done_bytes,
-        total_bytes,
-      },
-    );
+    if done_files == 0 || last_emit.elapsed() >= std::time::Duration::from_millis(150) {
+      last_emit = std::time::Instant::now();
+      let _ = app.emit("verify-installed-progress", VerifyInstalledProgress {
+        version_name: versionName.clone(), file: label.clone(), done_files, total_files, done_bytes, total_bytes,
+      });
+    }
 
     let meta = match tokio::fs::metadata(&path).await {
       Ok(m) => m,
       Err(_) => {
         report.missing.push(label);
         done_files += 1;
+        done_bytes += file.size;
         continue;
       }
     };
@@ -311,17 +444,6 @@ pub async fn verify_installed_version(
     done_files += 1;
     done_bytes += file.size;
 
-    let _ = app.emit(
-      "verify-installed-progress",
-      VerifyInstalledProgress {
-        version_name: versionName.clone(),
-        file: label,
-        done_files,
-        total_files,
-        done_bytes,
-        total_bytes,
-      },
-    );
   }
 
   if let Some(state) = engine_state.filter(|s| !s.files.is_empty() || !s.symbols.is_empty()) {
@@ -361,6 +483,9 @@ pub async fn verify_installed_version(
     );
   }
 
+  let _ = app.emit("verify-installed-progress", VerifyInstalledProgress {
+    version_name: versionName.clone(), file: String::new(), done_files, total_files, done_bytes, total_bytes,
+  });
   log::info!(
     "verify_installed_version '{}': checked={}, ok={}, missing={}, size_mismatch={}, hash_mismatch={}, skipped_no_hash={}, engine_files={}, engine_needs_update={}",
     &versionName,
@@ -386,7 +511,9 @@ pub async fn verify_installed_version(
       missing,
     };
     let mut cfg = app_config.lock().await;
-    cfg.stats_mut(&version.name).last_verify = Some(stat);
+    // Legacy ZIP-only installations may lack local references. A
+    // successful no-op must not become a green integrity result on restart.
+    cfg.stats_mut(&version.name).last_verify = (total_files != 0 || !stat.ok).then_some(stat);
     if let Err(e) = cfg.save() {
       log::warn!("verify_installed_version: config save failed: {}", e);
     }
@@ -428,14 +555,18 @@ pub async fn start_repair_version(
   }
   // Same files as a patch install, verify or engine operation of this
   // version (another version's game session is fine).
-  if let Some(reason) = crate::handlers::engine::version_busy_reason(&app, &versionName, &[crate::handlers::engine::BusyKind::Game]).await {
+  if let Some(reason) = crate::handlers::engine::version_busy_reason(&app, &versionName, &[crate::handlers::engine::BusyKind::OtherGames]).await {
     return Err(reason.to_string());
   }
 
   let cancel = crate::handlers::start_download_version::CancelHandle::new();
   let cancel_flag_for_guard = cancel.flag.clone();
   {
-    crate::utils::locks::lock(&channel_map).insert(versionName.clone(), cancel.clone());
+    let mut map = crate::utils::locks::lock(&channel_map);
+    if map.contains_key(&versionName) {
+      return Err(ERR_DOWNLOAD_ALREADY_RUNNING.into());
+    }
+    map.insert(versionName.clone(), cancel.clone());
   }
   scopeguard::defer! {
     let mut map = crate::utils::locks::lock(&channel_map);
@@ -443,6 +574,11 @@ pub async fn start_repair_version(
       map.remove(&versionName);
     }
   };
+
+  use crate::handlers::engine::{BusyKind, version_busy_reason};
+  if let Some(reason) = version_busy_reason(&app, &versionName, &[BusyKind::OtherGames, BusyKind::Download]).await {
+    return Err(reason.to_string());
+  }
 
   let (version_id, version_path, installed_path, release_manifest) = {
     let cfg = app_config.lock().await;
@@ -455,70 +591,69 @@ pub async fn start_repair_version(
   };
 
   // The reference (kind/target/sha256) may come from a patch manifest.
-  let reference = build_file_reference(release_manifest.as_ref(), Path::new(&installed_path));
+  let reference = build_file_reference(release_manifest.as_ref(), Path::new(&installed_path), crate::service::archive_index::directory(&app).as_deref());
 
   // Download links are kept per source: the release assets on one side, every
   // patch's assets on the other. The link MUST match the manifest the hash
   // came from — a file replaced by a patch lives in the updates repo, and the
   // release copy would fail the patch hash on every attempt.
-  let release = {
-    let service_guard = service.lock().await;
-    service_guard
-      .get_main_release(&versionName)
-      .await
-      .map_err(|e| format!("Failed to get main release files: {}", e))?
-  };
+  let metadata = cancel.wait_for(async { service.lock().await.for_install() }).await?;
+  let release = cancel.wait_for(metadata.get_main_release(&versionName)).await?
+    .map_err(|e| format!("Failed to get main release files: {}", e))?;
   let release_links: HashMap<String, String> = release.assets.into_iter().map(|a| (a.name, a.download_link)).collect();
 
-  let api_client = {
-    let service_guard = service.lock().await;
-    service_guard.api_client.clone()
-  };
-  // `patch_links[tag][file]` — the asset of that exact patch; `any_patch_links`
-  // is the last-patch-wins fallback for a tag the index no longer lists.
+  let api_client = metadata.api_client;
+  // Patch files are bound to their exact tag.
   let mut patch_links: HashMap<String, HashMap<String, String>> = HashMap::new();
-  let mut any_patch_links: HashMap<String, String> = HashMap::new();
   if let Ok(api) = api_client.current_provider() {
-    if let Ok(index) = crate::service::index::load_index(api.id()).await {
+    if let Ok(index) = cancel.wait_for(crate::service::index::load_index(api.id())).await? {
       if let Some(entry) = index.releases.iter().find(|r| r.name == versionName || r.path == versionName) {
         for patch in &entry.patches {
           let per_patch = patch_links.entry(patch.tag.clone()).or_default();
           for asset in &patch.assets {
             per_patch.insert(asset.name.clone(), asset.url.clone());
-            any_patch_links.insert(asset.name.clone(), asset.url.clone());
           }
         }
       }
     }
   }
 
-  // Pick the link that belongs to the manifest the reference entry came from.
-  let resolve_link = |name: &str, source: Option<&str>| -> Option<String> {
-    let Some(tag) = source else {
-      return release_links.get(name).cloned();
-    };
-    if let Some(url) = patch_links.get(tag).and_then(|m| m.get(name)) {
-      return Some(url.clone());
+  // Group by supplying patch AND asset. Different patches reuse data1.zip.
+  // Never unpack unselected neighbours over later patches or local changes.
+  let by_label: HashMap<_, _> = reference.values().map(|r| (label(&r.file), r)).collect();
+  let mut requested = HashMap::new();
+  for value in &files {
+    let r = by_label.get(value).copied()
+      .or_else(|| reference.values().find(|r| r.archive.is_none() && r.file.name == *value))
+      .ok_or_else(|| format!("Unknown file to repair: {}", value))?;
+    let asset = r.asset();
+    let (_, entries) = requested.entry((r.patch.clone(), asset.name.clone()))
+      .or_insert_with(|| (asset, r.archive.as_ref().map(|_| Vec::new())));
+    if let Some(entries) = entries {
+      entries.push(target(&r.file));
     }
-    if let Some(url) = any_patch_links.get(name) {
-      log::warn!("repair: patch '{}' is not in the index, taking '{}' from a later patch", tag, name);
-      return Some(url.clone());
+  }
+  if requested.keys().any(|(tag, asset)| tag.as_ref().is_some_and(|tag| !patch_links.get(tag).is_some_and(|m| m.contains_key(asset)))) {
+    let project = cancel.wait_for(crate::handlers::patch_install::resolve_updates_project(&api_client, &versionName)).await?.map_err(|e| e.to_string())?;
+    let pid = crate::handlers::patch_install::project_id_for(&api_client, &project).map_err(|e| e.to_string())?;
+    let api = api_client.current_provider().map_err(|e| e.to_string())?;
+    for release in cancel.wait_for(api.get_repo_releases(&pid)).await?.map_err(|e| e.to_string())? {
+      let per_patch = patch_links.entry(release.tag_name).or_default();
+      for asset in release.assets {
+        per_patch.insert(asset.name, asset.download_link);
+      }
     }
-    log::warn!("repair: no patch asset for '{}' (patch '{}'), falling back to the release copy", name, tag);
-    release_links.get(name).cloned()
-  };
+  }
 
   // Temp download dir next to the install dir; removed by the usual
   // download-unpack-version cleanup after the repair finishes.
   let install_dir = PathBuf::from(&installed_path);
-  let folder = install_dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| versionName.clone());
-  let download_path = install_dir
-    .parent()
-    .map(|p| p.join(format!("{}_repair_data", folder)))
-    .unwrap_or_else(|| PathBuf::from(format!("{}_repair_data", installed_path)));
-  let _ = std::fs::create_dir_all(&download_path);
+  let download_path = crate::service::install::prepare(&install_dir, &install_dir, true)?;
+  let cleanup = scopeguard::guard(download_path.clone(), |dir| { let _ = std::fs::remove_dir(dir); });
 
   let mut version = VersionProgress {
+    publishing: None,
+    repair: true,
     id: version_id,
     name: versionName.clone(),
     path: version_path,
@@ -527,22 +662,19 @@ pub async fn start_repair_version(
     is_downloaded: false,
     files: HashMap::new(),
     downloaded_files_cnt: 0,
-    total_file_count: files.len() as u32,
+    total_file_count: requested.len() as u32,
     manifest: release_manifest.clone(),
     // A repair never touches the engine (see `repair_engine`).
     engine: None,
   };
 
-  for name in &files {
-    let reference_entry = reference.get(name);
-    let Some(link) = resolve_link(name, reference_entry.and_then(|r| r.patch.as_deref())) else {
-      return Err(format!("No download link found for file '{}'", name));
-    };
-    if let Some(tag) = reference_entry.and_then(|r| r.patch.as_deref()) {
-      log::info!("repair: '{}' is verified against patch '{}' — downloading the patched copy", name, tag);
-    }
-    let entry = reference_entry.map(|r| &r.file);
-    let total_size = entry.map(|e| e.size).unwrap_or(0);
+  for (i, ((patch, _), (entry, repair_entries))) in requested.into_iter().enumerate() {
+    let link = match patch.as_ref() {
+      Some(tag) => patch_links.get(tag).and_then(|m| m.get(&entry.name)),
+      None => release_links.get(&entry.name),
+    }.cloned().ok_or_else(|| format!("No download link for '{}'", label(entry)))?;
+    // Two patches may legitimately use the same asset name for different targets.
+    let name = format!("repair-{}-{}", i, entry.name);
     let mut fp = FileProgress {
       id: name.clone(),
       download_link: link.clone(),
@@ -550,10 +682,11 @@ pub async fn start_repair_version(
       is_downloaded: false,
       is_unpacked: false,
       size: 0,
-      total_size,
-      sha256: entry.and_then(|e| e.sha256.clone()),
-      kind: entry.map(|e| e.kind).unwrap_or(ManifestFileKind::Raw),
-      target: entry.and_then(|e| e.target.clone()),
+      total_size: entry.size,
+      sha256: entry.sha256.clone(),
+      kind: entry.kind,
+      target: Some(target(entry)),
+      repair_entries,
       net_retries: 0,
       verify_retries: 0,
       last_error: None,
@@ -561,7 +694,7 @@ pub async fn start_repair_version(
     if fp.total_size == 0 {
       // Fall back to a HEAD request when the manifest entry is missing.
       if let Ok(api) = api_client.current_provider() {
-        if let Ok(size) = api.get_file_content_size(&link).await {
+        if let Ok(size) = cancel.wait_for(api.get_file_content_size(&link)).await? {
           fp.total_size = size;
         }
       }
@@ -585,8 +718,15 @@ pub async fn start_repair_version(
 
   {
     let mut cfg = app_config.lock().await;
+    if cfg.progress_download.contains_key(&versionName) {
+      return Err(ERR_DOWNLOAD_ALREADY_RUNNING.into());
+    }
     cfg.progress_download.insert(versionName.clone(), version.clone());
-    let _ = cfg.save();
+    cfg.save().map_err(|e| {
+      cfg.progress_download.remove(&versionName);
+      e.to_string()
+    })?;
+    scopeguard::ScopeGuard::into_inner(cleanup);
   }
 
   if cancel.is_cancelled() {
@@ -651,24 +791,12 @@ async fn repair_engine_inner(
   let state = read_engine_state(&dir);
   let had_symbols = state.as_ref().is_some_and(|s| s.has_symbols());
 
-  // Forget what the record claims, so `ensure_engine_version` downloads the
-  // build again instead of trusting it.
-  if let Some(mut state) = state {
-    if EngineTarget::current().is_flat_edition(edition) {
-      crate::utils::engine::delete_listed_files(&dir, &state.symbols).with_context(|| format!("delete symbols in {:?}", dir))?;
-      state.symbols.clear();
-      crate::utils::engine::write_engine_state(&dir, &state)?;
-    } else {
-      let path = dir.join(crate::utils::engine::ENGINE_STATE_FILE);
-      std::fs::remove_file(&path).with_context(|| format!("remove {:?}", path))?;
-    }
-  }
-
   let req = crate::handlers::engine::EngineRequest {
     version_name,
     install,
     target_version: &target_version,
     edition,
+    force_reinstall: true,
     want_symbols: had_symbols,
   };
   let outcome = crate::handlers::engine::ensure_engine_version(app, service, &req, cancel_tx).await?;
@@ -697,6 +825,92 @@ mod tests {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
+  }
+
+  #[test]
+  fn patch_overlays_and_deletions_follow_installed_paths() {
+    let first: ReleaseManifest = serde_json::from_str(r#"{"files":[
+      {"name":"old.db","kind":"raw","target":"gamedata/a.db"},
+      {"name":"b.db","kind":"raw","target":"gamedata/b.db"}]}"#).unwrap();
+    let next: ReleaseManifest = serde_json::from_str(r#"{"files":[
+      {"name":"new.db","kind":"raw","target":"gamedata\\a.db"}],"deleted_files":["gamedata/b.db"]}"#).unwrap();
+    let mut map = HashMap::new();
+    overlay(&mut map, &first, None);
+    overlay(&mut map, &next, Some("p1"));
+    assert_eq!(map.len(), 1);
+    assert_eq!(map["gamedata/a.db"].file.name, "new.db");
+    assert_eq!(map["gamedata/a.db"].patch.as_deref(), Some("p1"));
+  }
+
+  #[test]
+  fn verify_overlays_reused_zip_names_and_never_uses_an_incomplete_index() {
+    let dir = temp_dir("zip-layers");
+    let game = dir.join("game");
+    let markers = game.join("appdata/patches");
+    let metadata = game.join(".patches");
+    std::fs::create_dir_all(&markers).unwrap();
+    std::fs::create_dir_all(&metadata).unwrap();
+    let first = "a".repeat(64);
+    let next = "b".repeat(64);
+    let member = |path: &str, hash: &str| serde_json::json!({"path":path,"size":1,"sha256":hash});
+    let source = |hash: &str| serde_json::json!({"name":"data1.zip","size":10,"kind":"zip","sha256":hash});
+    let base: ReleaseManifest = serde_json::from_value(serde_json::json!({"files":[source(&first)]})).unwrap();
+    let patch = serde_json::json!({"files":[source(&next)],"deleted_files":["deleted.db"]});
+    let before = vec![member("same.db", &first), member("deleted.db", &first),
+                      member("keep.db", &first), member("appdata/user.ltx", &first)];
+    std::fs::write(dir.join(format!("{first}.json")), serde_json::to_vec(&before).unwrap()).unwrap();
+    std::fs::write(markers.join("p1.json"), br#"{"name":"p1"}"#).unwrap();
+    std::fs::write(metadata.join("p1.manifest.json"), patch.to_string()).unwrap();
+    let lookup = || build_file_reference(Some(&base), &game, Some(&dir));
+    assert!(lookup().is_empty());
+    let index = dir.join(format!("{next}.json"));
+    std::fs::write(&index, serde_json::to_vec(&[member("same.db", &next)]).unwrap()).unwrap();
+    let map = lookup();
+    assert_eq!(map.len(), 2);
+    assert_eq!(map["same.db"].patch.as_deref(), Some("p1"));
+    assert_eq!(map["same.db"].asset().sha256.as_ref(), Some(&next));
+    assert_eq!(map["keep.db"].asset().sha256.as_ref(), Some(&first));
+    assert!(map["keep.db"].patch.is_none());
+    std::fs::write(&index, b"[{").unwrap();
+    assert!(lookup().is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+  }
+
+  #[test]
+  fn legacy_patch_preserves_player_settings_but_upgrades_pristine_defaults() {
+    let dir = temp_dir("player-settings");
+    let game = dir.join("game");
+    let stage = dir.join("stage");
+    let edited = "gamedata/configs/faction_editor_config.ltx";
+    let pristine = "gamedata/configs/faction_editor_config.write.ltx";
+    let user = "appdata/user.ltx";
+    for rel in [edited, pristine, user] {
+      for parent in [&game, &stage] {
+        let path = parent.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"default").unwrap();
+      }
+    }
+    let sha = crate::utils::hash::sha256_file(&game.join(pristine), None, None).unwrap();
+    let raw = |name| serde_json::json!({"name":name, "kind":"raw", "sha256":sha, "size":7});
+    let base: ReleaseManifest = serde_json::from_value(serde_json::json!({"files":[raw(edited),raw(pristine),raw(user)]})).unwrap();
+    std::fs::write(game.join(edited), b"changed").unwrap();
+    let mut deleted = vec![edited.to_owned(), "appdata/savedgames/mine.scop".into(), "obsolete.db".into()];
+    preserve_player_settings(&game, &stage, Some(&base), None, &mut deleted).unwrap();
+    assert_eq!(deleted, ["obsolete.db"]);
+    assert!(!stage.join(edited).exists());
+    assert!(!stage.join(user).exists());
+    assert!(stage.join(pristine).exists());
+    assert_eq!(std::fs::read(game.join(edited)).unwrap(), b"changed");
+    assert!(build_file_reference(Some(&base), &game, None).is_empty());
+    assert!(!player_file("appdata/patches/v1.faction_editor_patch.ltx"));
+    assert!(!player_file("gamedata/configs/faction_editor_default_config.ltx"));
+    assert!(player_file(r"GAMEDATA\configs\creatures\game_relations_custom.ltx"));
+    preserve_player_settings(&game, &stage, None, None, &mut deleted).unwrap();
+    assert!(!stage.join(pristine).exists());
+    let set = crate::utils::exclude::build_set(&crate::utils::exclude::game_patterns(&[])).unwrap();
+    assert!(set.is_match("appdata/imgui.ini") && set.is_match("appdata/profiles/p1/config.json"));
+    std::fs::remove_dir_all(dir).unwrap();
   }
 
   #[test]

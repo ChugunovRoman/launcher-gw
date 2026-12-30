@@ -13,10 +13,92 @@ use crate::{
   consts::{DEFAULT_BRANCH, MANIFEST_NAME},
   handlers::dto::{ReleaseManifest, ReleaseManifestFile, UploadProgressPayload},
   providers::dto::CreateReleaseAsset,
-  service::get_release::{ServiceGetRelease, ReleaseSource},
+  service::get_release::{ServiceGetRelease, ReleaseSource, validate_package},
   service::main::Service,
   utils::errors::{log_full_error, upload_log},
 };
+
+// Check the complete local set before creating a tag, release, or manifest
+// on either provider. A replaced ZIP can have exactly the original length.
+pub(super) fn inspect_package(dir: &Path, m: &ReleaseManifest) -> Result<(), String> {
+  use crate::handlers::dto::ManifestFileKind;
+  if !m.files.is_empty() || m.patch_name.is_none() || m.deleted_files.is_empty() {
+    validate_package(dir, m)?;
+  }
+  let mut entries = std::collections::HashSet::new();
+  let mut bytes = 0u64;
+  let mut compressed = 0u64;
+  let mut add = |name: &str, size: u64| -> Result<(), String> {
+    let name = name.replace('\\', "/");
+    crate::utils::paths::assert_relative_target(&name)?;
+    if crate::service::install::reserved(Path::new(&name)) || !entries.insert(name.to_lowercase()) {
+      return Err(format!("Conflicting package path: {}", name));
+    }
+    bytes = bytes.checked_add(size).ok_or("package size overflow")?;
+    Ok(())
+  };
+  for file in &m.files {
+    let path = dir.join(&file.name);
+    compressed = compressed.checked_add(file.size).ok_or("package size overflow")?;
+    if let Some(expected) = &file.sha256 {
+      let actual = crate::utils::hash::sha256_file(&path, None, None).map_err(|e| e.to_string())?;
+      if !actual.eq_ignore_ascii_case(expected) { return Err(format!("Local artifact changed: {}", file.name)); }
+    } else if m.schema >= 2 {
+      return Err(format!("Missing SHA-256: {}", file.name));
+    }
+    if file.kind == ManifestFileKind::Raw {
+      add(file.target.as_deref().unwrap_or(&file.name), file.size)?;
+    } else {
+      let input = fs::File::open(&path).map_err(|e| e.to_string())?;
+      let mut zip = zip::ZipArchive::new(std::io::BufReader::new(input)).map_err(|e| format!("{}: {}", file.name, e))?;
+      for i in 0..zip.len() {
+        let item = zip.by_index_raw(i).map_err(|e| e.to_string())?;
+        if item.is_dir() { continue; }
+        if item.is_symlink() { return Err(format!("Linked ZIP entry: {}", item.name())); }
+        add(item.name(), item.size())?;
+      }
+    }
+  }
+  if m.total_size != bytes || m.compressed_size != compressed || m.total_files_count as usize != entries.len() {
+    return Err(format!("Invalid package totals: {} files, {} bytes, {} compressed", entries.len(), bytes, compressed));
+  }
+  if let Some(exe) = m.exe_path.as_deref().filter(|s| !s.is_empty()) {
+    if !entries.contains(&exe.replace('\\', "/").to_lowercase()) { return Err(format!("Missing executable: {}", exe)); }
+  }
+  for name in &m.deleted_files {
+    crate::utils::paths::assert_relative_target(name)?;
+    if crate::service::install::reserved(Path::new(name)) || !entries.insert(name.replace('\\', "/").to_lowercase()) {
+      return Err(format!("Invalid patch deletion: {}", name));
+    }
+  }
+  super::compress::check_target_tree(&entries)
+}
+
+pub(super) async fn preflight(dir: &Path, manifest: &ReleaseManifest, patch: bool) -> Result<(), String> {
+  if manifest.patch_name.is_some() != patch || (!patch && (!manifest.deleted_files.is_empty() || manifest.base_patch.is_some())) {
+    return Err("Wrong package type".into());
+  }
+  let dir = dir.to_owned();
+  let manifest = manifest.clone();
+  tokio::task::spawn_blocking(move || inspect_package(&dir, &manifest)).await.map_err(|e| e.to_string())?
+}
+
+// Allow the provider to finish processing a newly attached file, but never
+// treat a failed lookup as successful verification.
+pub(super) async fn uploaded_hash(
+  api: &(dyn crate::providers::ApiProvider::ApiProvider + Send + Sync),
+  project: &str, tag: &str, file: &str,
+) -> anyhow::Result<String> {
+  for attempt in 1..=3 {
+    match api.get_uploaded_asset_sha256(project, tag, file).await {
+      Ok(Some(digest)) if digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()) => return Ok(digest),
+      Err(e) if attempt == 3 => return Err(e),
+      _ if attempt < 3 => tokio::time::sleep(std::time::Duration::from_secs(attempt)).await,
+      _ => break,
+    }
+  }
+  anyhow::bail!("Cannot verify upload of '{}': missing provider SHA-256", file)
+}
 
 /// Separate cancel map for uploads (keyed by release name). Kept distinct from the
 /// download cancel map so cancelling one cannot accidentally hit the other.
@@ -38,6 +120,8 @@ struct UploadContext {
   app: tauri::AppHandle,
   app_config: Arc<Mutex<AppConfig>>,
   cancel_tx: broadcast::Sender<()>,
+  cancel_rx: broadcast::Receiver<()>,
+  resuming: bool,
   name: String,
   base_dir: PathBuf,
   manifest_content: String,
@@ -50,6 +134,50 @@ struct UploadContext {
 }
 
 /// Compute the tag name from a release name (whitespace → dashes).
+impl UploadContext {
+  fn check_cancelled(&self) -> Result<(), String> {
+    // Subscribed before publication starts. Never drain it between files.
+    if self.cancel_rx.is_empty() { Ok(()) } else { Err("USER_CANCELLED".into()) }
+  }
+}
+
+const FULL_UPLOAD: &str = "upload:full";
+
+fn reserve_upload(map: &UploadCancelMap, name: &str) -> Result<(broadcast::Sender<()>, broadcast::Receiver<()>), String> {
+  let mut map = crate::utils::locks::lock(map);
+  if map.contains_key(FULL_UPLOAD) || map.contains_key(name) {
+    return Err("UPLOAD_ALREADY_RUNNING".into());
+  }
+  let (tx, rx) = broadcast::channel(1);
+  map.insert(FULL_UPLOAD.into(), tx.clone());
+  map.insert(name.into(), tx.clone());
+  Ok((tx, rx))
+}
+
+fn release_upload(map: &UploadCancelMap, name: &str) {
+  let mut map = crate::utils::locks::lock(map);
+  map.remove(name);
+  map.remove(FULL_UPLOAD);
+}
+
+#[tauri::command]
+pub async fn discard_upload_progress(
+  cancel_map: tauri::State<'_, UploadCancelMap>,
+  app_config: tauri::State<'_, Arc<Mutex<AppConfig>>>,
+  name: String,
+) -> Result<(), String> {
+  let mut cfg = app_config.lock().await;
+  if crate::utils::locks::lock(&cancel_map).contains_key(FULL_UPLOAD) { return Err("UPLOAD_ALREADY_RUNNING".into()); }
+  if cfg.progress_upload.as_ref().is_some_and(|p| p.name == name) {
+    let old = cfg.progress_upload.take();
+    if let Err(e) = cfg.save() {
+      cfg.progress_upload = old;
+      return Err(e.to_string());
+    }
+  }
+  Ok(())
+}
+
 pub(crate) fn make_tag_name(name: &str) -> String {
   crate::utils::parse_strings::WHITESPACE_RE.replace_all(name, "-").to_string()
 }
@@ -70,22 +198,24 @@ pub(crate) fn build_asset_url(upload_template: &str, project_id: &str, namespace
 /// Step 1: upload manifest.json into the repo.
 /// ------------------------------------------------------------------
 async fn step_manifest_upload(ctx: &UploadContext, api: &(dyn crate::providers::ApiProvider::ApiProvider + Send + Sync)) -> Result<(), String> {
+  ctx.check_cancelled()?;
   upload_log(&ctx.app, format!("Uploading {} ...", MANIFEST_NAME));
-  api
-    .add_file_to_repo(&ctx.project_id, MANIFEST_NAME, &ctx.manifest_content, "Upload manifest.json", DEFAULT_BRANCH)
-    .await
-    .map_err(|e| {
-      log_full_error(&e);
-      format!("add_file_to_repo (manifest) failed: {}", e)
-    })?;
-
+  if api.read_repo_file(&ctx.project_id, MANIFEST_NAME, DEFAULT_BRANCH).await.map_err(|e| e.to_string())?.as_deref()
+    != Some(ctx.manifest_content.as_bytes()) {
+    api.add_file_to_repo(&ctx.project_id, MANIFEST_NAME, &ctx.manifest_content, "Upload manifest.json", DEFAULT_BRANCH)
+      .await
+      .map_err(|e| {
+        log_full_error(&e);
+        format!("add_file_to_repo (manifest) failed: {}", e)
+      })?;
+  }
   // Persist progress.
   {
     let mut cfg = ctx.app_config.lock().await;
     if let Some(ref mut p) = cfg.progress_upload {
       p.manifest_uploaded = true;
     }
-    let _ = cfg.save();
+    cfg.save().map_err(|e| e.to_string())?;
   }
   upload_log(&ctx.app, format!("File {} upload successful !", MANIFEST_NAME));
   Ok(())
@@ -95,28 +225,39 @@ async fn step_manifest_upload(ctx: &UploadContext, api: &(dyn crate::providers::
 /// Step 2: create git tag.
 /// ------------------------------------------------------------------
 async fn step_create_tag(ctx: &UploadContext, api: &(dyn crate::providers::ApiProvider::ApiProvider + Send + Sync)) -> Result<(), String> {
+  ctx.check_cancelled()?;
   upload_log(&ctx.app, format!("Creating tag '{}' ...", &ctx.tag_name));
-  api.create_tag(&ctx.project_id, &ctx.tag_name, DEFAULT_BRANCH).await.map_err(|e| {
-    log_full_error(&e);
-    format!("create_tag '{}' failed: {}", &ctx.tag_name, e)
-  })?;
+  if let Err(e) = api.create_tag(&ctx.project_id, &ctx.tag_name, DEFAULT_BRANCH).await {
+    let existing = api.read_repo_file(&ctx.project_id, MANIFEST_NAME, &ctx.tag_name).await.map_err(|e| e.to_string())?;
+    if existing.as_deref() != Some(ctx.manifest_content.as_bytes()) {
+      return Err(format!("create_tag '{}' failed: {}", ctx.tag_name, e));
+    }
+  }
 
   {
     let mut cfg = ctx.app_config.lock().await;
     if let Some(ref mut p) = cfg.progress_upload {
       p.tag_created = true;
     }
-    let _ = cfg.save();
+    cfg.save().map_err(|e| e.to_string())?;
   }
   upload_log(&ctx.app, format!("Tag {} created successful !", &ctx.tag_name));
   Ok(())
 }
 
 /// ------------------------------------------------------------------
+async fn existing_release(
+  api: &(dyn crate::providers::ApiProvider::ApiProvider + Send + Sync), project: &str, tag: &str,
+) -> Result<bool, String> {
+  crate::utils::http_cache::invalidate_urls_containing(&format!("{}/releases", project)).await;
+  Ok(api.get_repo_releases(project).await.map_err(|e| e.to_string())?.iter().any(|r| r.tag_name == tag))
+}
+
 /// Step 3: create release on provider, store upload_url template.
 /// ------------------------------------------------------------------
 async fn step_create_release(ctx: &UploadContext, api: &(dyn crate::providers::ApiProvider::ApiProvider + Send + Sync)) -> Result<(), String> {
   // First-pass asset URLs (some providers use them to register links).
+  ctx.check_cancelled()?;
   let first_assets: Vec<CreateReleaseAsset> = ctx
     .manifest_release
     .files
@@ -128,22 +269,29 @@ async fn step_create_release(ctx: &UploadContext, api: &(dyn crate::providers::A
     .collect();
 
   upload_log(&ctx.app, format!("Creating release for tag '{}' ...", &ctx.tag_name));
-  let created_release = api.create_release(&ctx.project_id, &ctx.tag_name, first_assets).await.map_err(|e| {
-    log_full_error(&e);
-    format!("create_release '{}' failed: {}", &ctx.tag_name, e)
-  })?;
+  let url = if ctx.resuming && existing_release(api, &ctx.project_id, &ctx.tag_name).await? {
+    let tagged = api.read_repo_file(&ctx.project_id, MANIFEST_NAME, &ctx.tag_name).await.map_err(|e| e.to_string())?;
+    if tagged.as_deref() != Some(ctx.manifest_content.as_bytes()) {
+      return Err("UPLOAD_MANIFEST_CHANGED".into());
+    }
+    api.ensure_release_asset_links(&ctx.project_id, &ctx.tag_name, &first_assets).await.map_err(|e| e.to_string())?;
+    api.get_release_upload_url(&ctx.project_id, &ctx.tag_name).await.map_err(|e| e.to_string())?
+  } else {
+    api.create_release(&ctx.project_id, &ctx.tag_name, first_assets).await
+      .map_err(|e| format!("create_release '{}' failed: {}", &ctx.tag_name, e))?.upload_url
+  };
 
   // Persist upload_url template + total_files so resume can rebuild asset URLs.
   {
     let mut cfg = ctx.app_config.lock().await;
     if let Some(ref mut p) = cfg.progress_upload {
       p.release_created = true;
-      p.upload_url = created_release.upload_url.clone();
+      p.upload_url = url.clone();
       p.total_files = ctx.manifest_release.files.len() as u32;
     }
-    let _ = cfg.save();
+    cfg.save().map_err(|e| e.to_string())?;
   }
-  *ctx.upload_url.lock().await = created_release.upload_url;
+  *ctx.upload_url.lock().await = url;
 
   upload_log(&ctx.app, format!("Release for {} created successful !", &ctx.tag_name));
   Ok(())
@@ -185,7 +333,7 @@ async fn upload_asset_stream(
   let progress_stream = async_stream::stream! {
     let mut uploaded = 0u64;
     for await chunk in file_stream {
-      if let Ok(()) = cancel_rx_for_stream.try_recv() {
+      if !matches!(cancel_rx_for_stream.try_recv(), Err(broadcast::error::TryRecvError::Empty)) {
         log::info!("Upload of '{}' cancelled mid-stream", &asset_name_for_stream);
         return;
       }
@@ -228,7 +376,9 @@ async fn upload_and_verify_asset(ctx: &UploadContext, api: &(dyn crate::provider
   let mut verify_attempts: u32 = 0;
 
   loop {
+    ctx.check_cancelled()?;
     let cancel_rx = ctx.cancel_tx.subscribe();
+    ctx.check_cancelled()?;
     let actually_uploaded = upload_asset_stream(&ctx.app, api, file_path.to_path_buf(), asset_name.clone(), asset_url.to_string(), total_size, uploaded_before, grand_total, cancel_rx).await?;
 
     if actually_uploaded < total_size {
@@ -241,12 +391,12 @@ async fn upload_and_verify_asset(ctx: &UploadContext, api: &(dyn crate::provider
       break;
     };
 
-    match api.get_uploaded_asset_sha256(&ctx.project_id, &ctx.tag_name, &asset_name).await {
-      Ok(Some(remote)) if remote.eq_ignore_ascii_case(expected) => {
+    match uploaded_hash(api, &ctx.project_id, &ctx.tag_name, &asset_name).await {
+      Ok(remote) if remote.eq_ignore_ascii_case(expected) => {
         upload_log(&ctx.app, format!("File {}: sha256 verified on server", &asset_name));
         break;
       }
-      Ok(Some(remote)) => {
+      Ok(remote) => {
         verify_attempts += 1;
         if verify_attempts > crate::consts::MAX_UPLOAD_VERIFY_RETRIES {
           upload_log(&ctx.app, format!("File {}: server sha256 {} != local {} after {} attempts", &asset_name, &remote, expected, crate::consts::MAX_UPLOAD_VERIFY_RETRIES));
@@ -262,14 +412,7 @@ async fn upload_and_verify_asset(ctx: &UploadContext, api: &(dyn crate::provider
           return Err(crate::consts::ERR_UPLOAD_HASH_MISMATCH.to_string());
         }
       }
-      Ok(None) => {
-        upload_log(&ctx.app, format!("File {}: server returned no sha256, verification skipped", &asset_name));
-        break;
-      }
-      Err(e) => {
-        log::warn!("Cannot fetch server sha256 of '{}': {} — verification skipped", &asset_name, e);
-        break;
-      }
+      Err(e) => return Err(e.to_string()),
     }
   }
 
@@ -287,33 +430,35 @@ async fn step_upload_assets(ctx: &UploadContext, api: &(dyn crate::providers::Ap
   }
   let upload_template = ctx.upload_url.lock().await.clone();
 
-  // Set of already-uploaded filenames (for resume). Deduplicate the stored Vec
-  // defensively — previous concurrent runs may have left duplicate entries.
-  let already_uploaded: std::collections::HashSet<String> = {
-    let mut cfg = ctx.app_config.lock().await;
-    if let Some(ref mut p) = cfg.progress_upload {
-      let original_len = p.uploaded_files.len();
-      let mut seen: std::collections::HashSet<String> = p.uploaded_files.iter().cloned().collect();
-      if seen.len() != original_len {
-        // Vec had duplicates — rewrite with deduplicated values and persist.
-        let dedup: Vec<String> = seen.drain().collect();
-        log::warn!("Detected {} duplicate(s) in uploaded_files, deduplicated", original_len - dedup.len());
-        p.uploaded_files = dedup;
-        let _ = cfg.save();
+  ctx.check_cancelled()?;
+  // The server may have accepted the last POST just before we lost the
+  // connection. Reconcile once, including unrecorded and missing assets.
+  let mut already_uploaded = std::collections::HashSet::new();
+  if ctx.resuming {
+    let remote = api.get_release_assets_sha256(&ctx.project_id, &ctx.tag_name).await.map_err(|e| e.to_string())?;
+    for file in &ctx.manifest_release.files {
+      let Some(found) = remote.iter().find(|r| r.name == file.name) else { continue };
+      let same = match (&file.sha256, &found.sha256) {
+        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b) && found.size.is_none_or(|n| n == file.size),
+        (Some(_), None) => return Err(format!("Missing remote SHA-256: {}", file.name)),
+        (None, _) => found.size == Some(file.size) && file.size > 0,
+      };
+      if same {
+        already_uploaded.insert(file.name.clone());
+      } else {
+        ctx.check_cancelled()?;
+        api.delete_release_asset(&ctx.project_id, &ctx.tag_name, &file.name).await.map_err(|e| e.to_string())?;
       }
-      cfg.progress_upload.as_ref().map(|p| p.uploaded_files.iter().cloned().collect()).unwrap_or_default()
-    } else {
-      std::collections::HashSet::new()
     }
-  };
+    let mut cfg = ctx.app_config.lock().await;
+    if let Some(p) = &mut cfg.progress_upload {
+      p.uploaded_files = already_uploaded.iter().cloned().collect();
+    }
+    cfg.save().map_err(|e| e.to_string())?;
+  }
 
   // Grand total across all files (for progress %).
-  let grand_total: u64 = ctx
-    .manifest_release
-    .files
-    .iter()
-    .map(|f| fs::metadata(ctx.base_dir.join(&f.name)).map(|m| m.len()).unwrap_or(0))
-    .sum();
+  let grand_total: u64 = ctx.manifest_release.files.iter().map(|file| file.size).sum();
 
   // Running bytes uploaded BEFORE the current file (across already-uploaded files
   // AND files uploaded earlier in this session). Incremented as we go.
@@ -326,7 +471,8 @@ async fn step_upload_assets(ctx: &UploadContext, api: &(dyn crate::providers::Ap
   let _ = ctx.app.emit("upload-files-count", (done_count, total_count));
 
   for file in &ctx.manifest_release.files {
-    let file_size = fs::metadata(ctx.base_dir.join(&file.name)).map(|m| m.len()).unwrap_or(0);
+    crate::utils::paths::safe_download_join(&ctx.base_dir, &file.name)?;
+    let file_size = file.size;
 
     // Resume: skip files already uploaded, but emit a 100% progress event so the
     // UI shows their progress bar as complete (matching the start-from-scratch view).
@@ -345,16 +491,15 @@ async fn step_upload_assets(ctx: &UploadContext, api: &(dyn crate::providers::Ap
     }
 
     // Cancel check before opening.
-    if ctx.cancel_tx.receiver_count() > 0 {
-      let mut probe = ctx.cancel_tx.subscribe();
-      if probe.try_recv().is_ok() {
-        upload_log(&ctx.app, format!("Upload cancelled before file: {}", &file.name));
-        return Err("USER_CANCELLED".to_string());
-      }
-    }
-
+    ctx.check_cancelled()?;
     let asset_url = build_asset_url(&upload_template, &ctx.project_id, NAMESPACE, &ctx.tag_name, &file.name);
     let file_path = ctx.base_dir.join(&file.name);
+    let verified = crate::service::download_worker::verify_downloaded_file(&file_path, file_size, file.sha256.as_deref())
+      .await.map_err(|e| e.to_string())?;
+    use crate::service::download_worker::VerifyResult;
+    if !matches!(verified, VerifyResult::Ok | VerifyResult::Skipped) {
+      return Err(format!("Local artifact changed: {}", file.name));
+    }
 
     upload_and_verify_asset(ctx, api, file, &asset_url, &file_path, file_size, uploaded_before, grand_total).await?;
 
@@ -368,7 +513,7 @@ async fn step_upload_assets(ctx: &UploadContext, api: &(dyn crate::providers::Ap
           p.uploaded_files.push(file.name.clone());
         }
       }
-      let _ = cfg.save();
+      cfg.save().map_err(|e| e.to_string())?;
     }
 
     // Emit updated files counter so the UI shows `files=N/total` in real time.
@@ -390,6 +535,7 @@ async fn step_finalize(
   service: &Arc<Mutex<Service>>,
   release_id: String,
 ) -> Result<(), String> {
+  ctx.check_cancelled()?;
   api.set_release_visibility(&release_id, true).await.map_err(|e| {
     log_full_error(&e);
     format!("set_release_visibility '{}' failed: {}", &release_id, e)
@@ -404,7 +550,7 @@ async fn step_finalize(
   {
     let mut cfg = ctx.app_config.lock().await;
     cfg.progress_upload = None;
-    let _ = cfg.save();
+    cfg.save().map_err(|e| e.to_string())?;
   }
   upload_log(&ctx.app, "FULL Upload completed successful !".to_string());
   log::info!("Full upload of version {} finish successful !", &ctx.name);
@@ -412,7 +558,7 @@ async fn step_finalize(
   // Best-effort: re-publish the static release index so players see the
   // new release without hitting the API.  Errors are non-fatal but visible
   // to the developer so they know the release may not appear for players.
-  if let Err(e) = crate::service::index_publisher::publish_index(api, false).await {
+  if let Err(e) = crate::service::index_publisher::publish_checked(api, false, Some((&ctx.name, &ctx.tag_name, &ctx.manifest_release))).await {
     log::warn!("Failed to publish release index after upload: {}", e);
     upload_log(&ctx.app, format!("WARNING: Failed to publish release index: {}. The release may not appear for players until the index is re-published manually.", e));
   }
@@ -444,24 +590,18 @@ pub async fn upload_v2_release(
   {
     let cfg = app_config.lock().await;
     if let Some(ref p) = cfg.progress_upload {
-      if !p.name.is_empty() && p.name == name && !p.is_completed {
+      if !p.name.is_empty() && !p.is_completed {
         return Err("UPLOAD_IN_PROGRESS: use continue_upload_v2".to_string());
       }
     }
   }
 
   // Guard before insert — otherwise contains_key always sees our own entry.
-  if crate::utils::locks::lock(&cancel_map).contains_key(&name) {
-    return Err("UPLOAD_ALREADY_RUNNING".to_string());
-  }
-
-  let (cancel_tx, _) = broadcast::channel::<()>(1);
-  {
-    crate::utils::locks::lock(&cancel_map).insert(name.clone(), cancel_tx.clone());
-  }
-  scopeguard::defer! { crate::utils::locks::lock(&cancel_map).remove(&name); };
+  let (cancel_tx, cancel_rx) = reserve_upload(&cancel_map, &name)?;
+  scopeguard::defer! { release_upload(&cancel_map, &name); };
 
   let base_dir = Path::new(&path);
+  let _pack_lock = super::compress::PackGuard::acquire(base_dir)?;
   let manifest_path = base_dir.join(MANIFEST_NAME);
   let manifest_content = fs::read_to_string(&manifest_path).map_err(|e| {
     let err = anyhow::anyhow!(e);
@@ -473,14 +613,16 @@ pub async fn upload_v2_release(
     log_full_error(&err);
     format!("Failed to parse manifest JSON: {}", err)
   })?;
+  preflight(base_dir, &manifest_release, false).await?;
   let snapshot_id = crate::service::pack_snapshot::prepared(&app, &manifest_content, manifest_release.snapshot_tag.as_deref())?;
   let _ = app.emit("upload-progress-get-manifest", &manifest_release);
 
-  // Get api_client (drop Service guard immediately).
-  let api_client = {
-    let state = app.try_state::<Arc<Mutex<Service>>>().ok_or("Service not initialized")?;
-    let service_guard = state.lock().await;
-    service_guard.api_client.clone()
+  // Snapshot both the provider and its release list under one lock. A
+  // provider switch must never pair a project id with the wrong client.
+  let (api_client, releases) = {
+    let mut svc = service.lock().await;
+    let releases = svc.get_releases(ReleaseSource::ApiOnly).await.map_err(|e| { log_full_error(&e); e.to_string() })?;
+    (svc.api_client.clone(), releases)
   };
 
   let provider_manifest = {
@@ -491,12 +633,6 @@ pub async fn upload_v2_release(
   upload_log(&app, format!("Start upload_release, max_size: {} path: {}", &provider_manifest.max_size, &path));
 
   // Resolve release + project_id.
-  let releases = {
-    let state = app.try_state::<Arc<Mutex<Service>>>().ok_or("Service not initialized")?;
-    let mut service_guard = state.lock().await;
-    service_guard.get_releases(ReleaseSource::ApiOnly).await
-  }.map_err(|e| { log_full_error(&e); e.to_string() })?;
-
   let release = releases
     .iter()
     .find(|r| r.name == name)
@@ -508,10 +644,15 @@ pub async fn upload_v2_release(
   let api = api_client.current_provider().map_err(|e| { log_full_error(&e); e.to_string() })?;
 
   let main_repos = api.get_release_repos_by_name(&release.name).await.map_err(|e| { log_full_error(&e); e.to_string() })?;
-  let project = main_repos.first().ok_or_else(|| format!("No repositories found for release '{}'", &release.name))?;
+  let project = main_repos.iter().find(|p| crate::service::get_release::is_main_repo(&p.name)).ok_or_else(|| format!("No repositories found for release '{}'", &release.name))?;
   let project_id = if api.is_suppot_subgroups() { project.id.to_string() } else { project.name.clone() };
 
   let tag_name = make_tag_name(&name);
+
+  // Do not replace master/manifest.json underneath an existing release.
+  if existing_release(api, &project_id, &tag_name).await? {
+    return Err(crate::consts::ERR_RELEASE_EXISTS.to_owned());
+  }
 
   // Compute release_id for set_release_visibility (needed at finalize step).
   let release_id = if api.is_suppot_subgroups() {
@@ -523,7 +664,12 @@ pub async fn upload_v2_release(
   // Write initial progress to config.
   {
     let mut cfg = app_config.lock().await;
+    if cfg.progress_upload.as_ref().is_some_and(|p| !p.name.is_empty() && !p.is_completed) {
+      return Err("UPLOAD_IN_PROGRESS".into());
+    }
     cfg.progress_upload = Some(VersionProgressUpload {
+      manifest_id: Some(crate::service::pack_snapshot::job_id(&manifest_content)),
+      provider_id: Some(api.id().to_owned()),
       snapshot_id: snapshot_id.clone(),
       name: name.clone(),
       path: path.clone(),
@@ -538,13 +684,15 @@ pub async fn upload_v2_release(
       total_files: manifest_release.files.len() as u32,
       is_completed: false,
     });
-    let _ = cfg.save();
+    cfg.save().map_err(|e| e.to_string())?;
   }
 
   let ctx = UploadContext {
     app: app.clone(),
     app_config: app_config.inner().clone(),
     cancel_tx,
+    cancel_rx,
+    resuming: false,
     name: name.clone(),
     base_dir: base_dir.to_path_buf(),
     manifest_content,
@@ -561,8 +709,7 @@ pub async fn upload_v2_release(
   step_create_tag(&ctx, api_ref).await?;
   step_create_release(&ctx, api_ref).await?;
   step_upload_assets(&ctx, api_ref).await?;
-  let service_ref = app.try_state::<Arc<Mutex<Service>>>().ok_or("Service not initialized")?;
-  step_finalize(&ctx, api_ref, service_ref.inner(), release_id).await?;
+  step_finalize(&ctx, api_ref, service.inner(), release_id).await?;
 
   Ok(())
 }
@@ -581,14 +728,8 @@ pub async fn continue_upload_v2(
   // Guard: refuse if another upload command is already running for this name.
   // Without this, two concurrent resume sessions would both read the same
   // uploaded_files list and push duplicate entries for each uploaded file.
-  if crate::utils::locks::lock(&cancel_map).contains_key(&name) {
-    return Err("UPLOAD_ALREADY_RUNNING".to_string());
-  }
-
-  // Cancel setup.
-  let (cancel_tx, _) = broadcast::channel::<()>(1);
-  { crate::utils::locks::lock(&cancel_map).insert(name.clone(), cancel_tx.clone()); }
-  scopeguard::defer! { crate::utils::locks::lock(&cancel_map).remove(&name); };
+  let (cancel_tx, cancel_rx) = reserve_upload(&cancel_map, &name)?;
+  scopeguard::defer! { release_upload(&cancel_map, &name); };
 
   // Read saved progress.
   let progress = {
@@ -604,6 +745,7 @@ pub async fn continue_upload_v2(
 
   // Recover manifest from disk.
   let base_dir = Path::new(&progress.path);
+  let _pack_lock = super::compress::PackGuard::acquire(base_dir)?;
   let manifest_content = fs::read_to_string(base_dir.join(MANIFEST_NAME)).map_err(|e| {
     let err = anyhow::anyhow!(e);
     log_full_error(&err);
@@ -615,7 +757,11 @@ pub async fn continue_upload_v2(
     format!("Failed to parse manifest during resume: {}", err)
   })?;
 
+  preflight(base_dir, &manifest_release, false).await?;
   let snapshot_id = crate::service::pack_snapshot::prepared(&app, &manifest_content, manifest_release.snapshot_tag.as_deref())?;
+  if progress.manifest_id.as_ref().is_some_and(|id| id != &crate::service::pack_snapshot::job_id(&manifest_content)) {
+    return Err("UPLOAD_MANIFEST_CHANGED".into());
+  }
   if progress.snapshot_id != snapshot_id {
     return Err("SNAPSHOT_MISSING".into());
   }
@@ -635,12 +781,23 @@ pub async fn continue_upload_v2(
 
   // release_id is saved in progress — no need to re-fetch releases (which may not
   // include the unpublished release being uploaded).
+  if progress.provider_id.as_deref().is_some_and(|id| id != api.id()) {
+    return Err("UPLOAD_PROVIDER_CHANGED".into());
+  }
+  if progress.manifest_uploaded {
+    let previous = api.read_repo_file(&progress.project_id, MANIFEST_NAME, DEFAULT_BRANCH).await.map_err(|e| e.to_string())?;
+    if previous.as_deref() != Some(manifest_content.as_bytes()) {
+      return Err("UPLOAD_MANIFEST_CHANGED".into());
+    }
+  }
   let release_id = progress.release_id.clone();
 
   let ctx = UploadContext {
     app: app.clone(),
     app_config: app_config.inner().clone(),
     cancel_tx,
+    cancel_rx,
+    resuming: true,
     name: name.clone(),
     base_dir: base_dir.to_path_buf(),
     manifest_content,
@@ -665,4 +822,35 @@ pub async fn continue_upload_v2(
   step_finalize(&ctx, api, service.inner(), release_id).await?;
 
   Ok(())
+}
+
+#[test]
+fn an_upload_cannot_replace_another_sessions_progress() {
+  let map: UploadCancelMap = Default::default();
+  let (tx, rx) = reserve_upload(&map, "one").unwrap();
+  assert!(reserve_upload(&map, "two").is_err());
+  tx.send(()).unwrap();
+  assert!(!rx.is_empty());
+  release_upload(&map, "one");
+  assert!(reserve_upload(&map, "two").is_ok());
+}
+
+#[test]
+fn validate_local_archive_before_creating_a_release() {
+  let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+  fs::create_dir(&dir).unwrap();
+  let mut m = ReleaseManifest::default();
+  assert!(validate_package(&dir, &m).is_err());
+  m.files.push(crate::handlers::dto::ReleaseManifestFile {
+    name: "data.zip".into(), size: 3, sha256: None,
+    kind: crate::handlers::dto::ManifestFileKind::Zip, target: None,
+  });
+  assert!(validate_package(&dir, &m).is_err());
+  fs::write(dir.join("data.zip"), b"bad size").unwrap();
+  assert!(validate_package(&dir, &m).is_err());
+  fs::write(dir.join("data.zip"), b"zip").unwrap();
+  validate_package(&dir, &m).unwrap();
+  m.files.push(m.files[0].clone());
+  assert!(validate_package(&dir, &m).is_err());
+  fs::remove_dir_all(dir).unwrap();
 }

@@ -164,7 +164,7 @@ export function prepareVersionItem(appConfig: AppConfig, version: Version, sep: 
 
   if (progress) {
     installed_path = progress.installed_path;
-    download_path = progress.download_path;
+    download_path = progress.download_path.replace(/[\\/]\.gw-download-[0-9a-f-]{36}$/, "");
     downloadedFilesCnt = progress.downloaded_files_cnt;
     totalFileCount = progress.total_file_count;
     isStoped = true;

@@ -5,7 +5,7 @@
 // Extracted from the two hand-copied worker loops that used to live in the
 // start/continue commands (plan P6). Retry policy (plan P2/P3):
 // - per-file `net_retries` (MAX_DOWNLOAD_RETRIES) for network errors;
-// - per-file `verify_retries` (MAX_VERIFY_RETRIES) for size/hash mismatches;
+// - per-file `verify_retries` (MAX_VERIFY_ATTEMPTS) for size/hash mismatches;
 // - exponential backoff 2s → 4s → 8s (capped at 15s);
 // - an exhausted file is marked `last_error` and the queue CONTINUES with the
 //   remaining files; the version ends in DownloadStatus::Error and the command
@@ -21,7 +21,7 @@ use tokio::sync::{Mutex, mpsc};
 use crate::configs::AppConfig::{AppConfig, FileProgress, VersionProgress};
 use crate::consts::{
   FILE_ERR_BAD_MANIFEST, FILE_ERR_COPY_FAILED, FILE_ERR_HASH_MISMATCH, FILE_ERR_NETWORK, FILE_ERR_SIZE_MISMATCH, FILE_ERR_UNPACK_FAILED, FILE_ERR_VERIFY_FAILED, MAX_DOWNLOAD_RETRIES,
-  MAX_VERIFY_RETRIES, MAX_DOWNLOAD_ATTEMPTS_PER_FILE, PULL_FILES_SIZE, ERR_DOWNLOAD_FAILED, ERR_USER_CANCELLED,
+  MAX_VERIFY_ATTEMPTS, MAX_DOWNLOAD_ATTEMPTS_PER_FILE, PULL_FILES_SIZE, ERR_DOWNLOAD_FAILED, ERR_USER_CANCELLED,
 };
 use crate::handlers::dto::{DownloadProgress, DownloadStatus, FileErrorPayload, PostProcessTask};
 use crate::providers::ApiClient::ApiClient::ApiClient;
@@ -203,7 +203,7 @@ async fn mark_file_error(shared: &DownloadWorkerShared, file_name: &str, code: &
 
 /// Read the resume offset recorded in a `.part` sidecar (0 when it is missing
 /// or unreadable). Sync I/O, hence `spawn_blocking`.
-async fn read_part_offset(part_path: &str) -> u64 {
+pub(crate) async fn read_part_offset(part_path: &str) -> u64 {
   let part_path_owned = part_path.to_owned();
   tokio::task::spawn_blocking(move || {
     std::fs::read_to_string(&part_path_owned)
@@ -219,8 +219,18 @@ async fn read_part_offset(part_path: &str) -> u64 {
 /// fruitless attempts: an attempt that appended at least one byte resets the
 /// counter, otherwise five hiccups spread over a multi-gigabyte file (each one
 /// having moved the download hundreds of megabytes forward) would kill it.
-fn next_net_retries(current: u32, offset_before: u64, offset_after: u64) -> u32 {
-  if offset_after > offset_before { 0 } else { current + 1 }
+pub(crate) fn next_net_retries(current: u32, offset_before: u64, offset_after: u64) -> u32 {
+  if offset_after > offset_before { 0 } else { current.saturating_add(1) }
+}
+
+pub(crate) async fn discard_corrupt(file: &Path, part: &Path) -> std::io::Result<()> {
+  for path in [part, file] {
+    match tokio::fs::remove_file(path).await {
+      Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+      _ => {}
+    }
+  }
+  Ok(())
 }
 
 /// Persist the `.part` byte count into `FileProgress.size` so the resume point
@@ -250,6 +260,7 @@ async fn update_config_and_emit(app: &tauri::AppHandle, config: &Arc<Mutex<AppCo
   if let Some(ver) = config_guard.progress_download.get_mut(version_name) {
     if let Some(file_progress) = ver.files.get_mut(file_name) {
       file_progress.is_downloaded = true;
+      file_progress.size = file_progress.total_size;
     }
     ver.downloaded_files_cnt = current;
   }
@@ -335,6 +346,8 @@ pub async fn run_download_workers(
       // dropping would then reset the budget forever. This counter never
       // resets while the same file is being retried.
       let mut attempts_this_file: u32 = 0;
+      let mut furthest_offset = 0;
+      let mut retry_read = false;
 
       loop {
         // The flag, not the channel: a cancel sent before this worker
@@ -360,6 +373,8 @@ pub async fn run_download_workers(
           None => {
             // A brand-new file: reset the per-file attempt ceiling below.
             attempts_this_file = 0;
+            furthest_offset = 0;
+            retry_read = false;
             let mut rx_lock = rx_queue_c.lock().await;
             tokio::select! {
               _ = stop_rx.recv() => break,
@@ -399,28 +414,38 @@ pub async fn run_download_workers(
           }
         };
 
-        attempts_this_file = attempts_this_file.saturating_add(1);
+        if attempts_this_file >= MAX_DOWNLOAD_ATTEMPTS_PER_FILE {
+          mark_file_error(&shared, &task.name, FILE_ERR_NETWORK, "download attempt limit reached".into()).await;
+          continue;
+        }
+        attempts_this_file += 1;
 
         // Read existing progress for the Range header.
         let offset_before = read_part_offset(&part_path).await;
+        furthest_offset = furthest_offset.max(offset_before);
         let seek_pos = if offset_before > 0 { Some(offset_before) } else { None };
 
-        let mut local_cancel = shared.cancel.subscribe();
-        let res = shared
-          .service_files
-          .download_blob_to_file(
-            &shared.api_client,
-            &shared.version_name,
-            &task.download_link,
-            &task.total_size,
-            &file_path,
-            &seek_pos,
-            local_cancel,
-          )
-          .await;
+        let local_cancel = shared.cancel.subscribe();
+        if shared.cancel.is_cancelled() {
+          break;
+        }
+        // The last read can fail after delivering the exact number of bytes.
+        // Range: bytes=<length>- would only receive 416. Verify the file first.
+        let res = if (offset_before == task.total_size || retry_read)
+          && tokio::fs::metadata(&file_path).await.is_ok_and(|m| m.len() == task.total_size)
+        {
+          Ok(DownloadOutcome::Completed)
+        } else {
+          shared.service_files.download_blob_to_file(
+            &shared.api_client, &shared.version_name, &task.download_link, &task.total_size, &file_path, &seek_pos, local_cancel,
+          ).await
+        };
 
+        retry_read = false;
         match res {
           Ok(DownloadOutcome::Completed) => {
+            task.net_retries = 0;
+            furthest_offset = 0;
             let current_before = shared.downloaded_cnt.load(std::sync::atomic::Ordering::SeqCst);
             let verify = verify_downloaded_file_emit(
               &shared.app,
@@ -512,32 +537,40 @@ pub async fn run_download_workers(
                 };
                 log::error!("Verify failed for '{}': {}", &task.name, &message);
 
-                // Delete the corrupt file and its resume point, then either
-                // re-queue or record the terminal error.
-                let _ = tokio::fs::remove_file(&file_path).await;
-                let _ = tokio::fs::remove_file(&part_path).await;
-
-                task.verify_retries += 1;
+                // Never recheck a known-bad file if a scanner has locked it.
+                // A failed cleanup is a disk error, not another network attempt.
+                if let Err(e) = discard_corrupt(&file_path, Path::new(&part_path)).await {
+                  mark_file_error(&shared, &task.name, FILE_ERR_COPY_FAILED, e.to_string()).await;
+                  continue;
+                }
+                task.verify_retries = task.verify_retries.saturating_add(1);
+                task.size = 0;
                 {
                   let mut cfg = shared.app_config.lock().await;
-                  if let Some(ver) = cfg.progress_download.get_mut(&shared.version_name) {
-                    if let Some(fp) = ver.files.get_mut(&task.name) {
-                      fp.verify_retries = task.verify_retries;
-                      fp.is_downloaded = false;
-                    }
+                  if let Some(fp) = cfg.progress_download.get_mut(&shared.version_name).and_then(|v| v.files.get_mut(&task.name)) {
+                    fp.verify_retries = task.verify_retries;
+                    fp.net_retries = 0;
+                    fp.is_downloaded = false;
+                    fp.size = 0;
+                  }
+                  if let Err(e) = cfg.save() {
+                    log::warn!("Failed to persist verification attempt: {}", e);
                   }
                 }
-                debounced_save(&shared).await;
-
-                if task.verify_retries <= MAX_VERIFY_RETRIES {
-                  log::warn!(
-                    "Verify attempt {}/{} failed for '{}', re-downloading from scratch",
-                    task.verify_retries, MAX_VERIFY_RETRIES, &task.name
-                  );
-                  tokio::time::sleep(backoff_delay(task.verify_retries)).await;
+                // The speed listener maintains the total by deltas. Immediately
+                // remove discarded bytes even if no more data ever arrives.
+                let _ = shared.app.emit("download-speed-status", (&shared.version_name, &task.name, 0u64, task.total_size, 0.0));
+                if task.verify_retries < MAX_VERIFY_ATTEMPTS {
+                  let next = task.verify_retries + 1;
+                  log::warn!("Re-downloading '{}' from byte 0, attempt {}/{}", task.name, next, MAX_VERIFY_ATTEMPTS);
+                  let _ = shared.app.emit("download-version-file-retry", (&shared.version_name, &task.name, code, next, MAX_VERIFY_ATTEMPTS));
+                  tokio::select! {
+                    _ = stop_rx.recv() => break,
+                    _ = tokio::time::sleep(backoff_delay(task.verify_retries)) => {}
+                  }
                   current_task = Some(task);
                 } else {
-                  mark_file_error(&shared, &task.name, code, format!("{} (after {} attempts)", message, MAX_VERIFY_RETRIES)).await;
+                  mark_file_error(&shared, &task.name, code, format!("{} (after {} attempts)", message, MAX_VERIFY_ATTEMPTS)).await;
                   // The queue continues with the remaining files (plan Q6).
                 }
               }
@@ -545,7 +578,7 @@ pub async fn run_download_workers(
                 // I/O error while hashing (AV lock, disk): retry like a
                 // mismatch, but with its own error code.
                 log::warn!("Verify of '{}' errored: {}", &task.name, e);
-                task.verify_retries += 1;
+                task.verify_retries = task.verify_retries.saturating_add(1);
                 {
                   let mut cfg = shared.app_config.lock().await;
                   if let Some(ver) = cfg.progress_download.get_mut(&shared.version_name) {
@@ -556,8 +589,12 @@ pub async fn run_download_workers(
                   }
                 }
                 debounced_save(&shared).await;
-                if task.verify_retries <= MAX_VERIFY_RETRIES {
-                  tokio::time::sleep(backoff_delay(task.verify_retries)).await;
+                if task.verify_retries < MAX_VERIFY_ATTEMPTS {
+                  retry_read = true;
+                  tokio::select! {
+                    _ = stop_rx.recv() => break,
+                    _ = tokio::time::sleep(backoff_delay(task.verify_retries)) => {}
+                  }
                   current_task = Some(task);
                 } else {
                   mark_file_error(&shared, &task.name, FILE_ERR_VERIFY_FAILED, e.to_string()).await;
@@ -570,72 +607,50 @@ pub async fn run_download_workers(
             persist_file_size(&shared.app_config, &shared.version_name, &task.name, &part_path).await;
             break;
           }
-          Ok(DownloadOutcome::RestartRequired) => {
-            // The partial file and its sidecar were inconsistent and have been
-            // dropped. Re-queue WITHOUT counting a network failure: nothing
-            // went wrong on the wire, and the next attempt asks for the whole
-            // file from byte 0.
-            log::warn!("Re-queuing '{}' from byte 0: resume state was inconsistent", &task.name);
+          Err(e) if e.is::<std::io::Error>() => {
+            log::error!("Local write of '{}' failed: {:#}", task.name, e);
+            persist_file_size(&shared.app_config, &shared.version_name, &task.name, &part_path).await;
+            mark_file_error(&shared, &task.name, crate::consts::FILE_ERR_WRITE, format!("{:#}", e)).await;
+            break;
+          }
+          Err(e) if e.is::<crate::providers::Gitlab::rate_limit::RateLimitExceeded>() => {
+            // HTTP retries are exhausted. Do not start another full budget.
+            mark_file_error(&shared, &task.name, FILE_ERR_NETWORK, e.to_string()).await;
+          }
+          failure => {
+            let reason = match failure {
+              Ok(DownloadOutcome::ShortRead) => "server closed the connection early".to_owned(),
+              Ok(DownloadOutcome::RestartRequired) => "inconsistent resume point".to_owned(),
+              Err(e) => format!("{:#}", e),
+              _ => unreachable!(),
+            };
+            // Count only new ground. Repeatedly receiving the same prefix
+            // after a failed Range request must not replenish the budget.
+            let after = read_part_offset(&part_path).await;
+            task.net_retries = next_net_retries(task.net_retries, furthest_offset, after);
+            furthest_offset = furthest_offset.max(after);
+            {
+              let mut cfg = shared.app_config.lock().await;
+              if let Some(fp) = cfg.progress_download.get_mut(&shared.version_name).and_then(|v| v.files.get_mut(&task.name)) {
+                fp.net_retries = task.net_retries;
+                fp.size = after;
+              }
+            }
+            if task.net_retries > MAX_DOWNLOAD_RETRIES || attempts_this_file >= MAX_DOWNLOAD_ATTEMPTS_PER_FILE {
+              log::error!("Download of '{}' stopped after {} attempts: {}", task.name, attempts_this_file, reason);
+              mark_file_error(&shared, &task.name, FILE_ERR_NETWORK, reason).await;
+              continue;
+            }
+            log::warn!(
+              "Download '{}' interrupted (request {}, saved {}/{}, failures without progress {}/{}): {}",
+              task.name, attempts_this_file, after, task.total_size, task.net_retries, MAX_DOWNLOAD_RETRIES, reason,
+            );
+            debounced_save(&shared).await;
+            tokio::select! {
+              _ = stop_rx.recv() => break,
+              _ = tokio::time::sleep(backoff_delay(task.net_retries)) => {}
+            }
             current_task = Some(task);
-          }
-          Ok(DownloadOutcome::ShortRead) => {
-            // The stream ended early WITHOUT a cancel signal — a real network
-            // error, not a pause. Route it through the same net_retries/backoff
-            // path as an Err() below instead of breaking the worker.
-            let offset_after = read_part_offset(&part_path).await;
-            if offset_after > offset_before {
-              log::info!("Short read for '{}' after {} new bytes, retry budget reset", task.name, offset_after - offset_before);
-            }
-            task.net_retries = next_net_retries(task.net_retries, offset_before, offset_after);
-            {
-              let mut cfg = shared.app_config.lock().await;
-              if let Some(ver) = cfg.progress_download.get_mut(&shared.version_name) {
-                if let Some(fp) = ver.files.get_mut(&task.name) {
-                  fp.net_retries = task.net_retries;
-                }
-              }
-            }
-            debounced_save(&shared).await;
-            if task.net_retries > MAX_DOWNLOAD_RETRIES || attempts_this_file > MAX_DOWNLOAD_ATTEMPTS_PER_FILE {
-              log::error!("Download of '{}' failed after {} attempts: short read (server closed the connection early)", task.name, MAX_DOWNLOAD_RETRIES);
-              mark_file_error(&shared, &task.name, FILE_ERR_NETWORK, "short read: server closed the connection early".to_string()).await;
-              // The queue continues with the remaining files.
-            } else {
-              log::warn!("Short read for '{}' (attempt {}/{}). Retrying...", task.name, task.net_retries, MAX_DOWNLOAD_RETRIES);
-              persist_file_size(&shared.app_config, &shared.version_name, &task.name, &part_path).await;
-              tokio::time::sleep(backoff_delay(task.net_retries)).await;
-              current_task = Some(task);
-            }
-          }
-          Err(e) => {
-            // Same consecutive-failure accounting as the ShortRead arm above:
-            // an attempt that moved the resume point forward does not count
-            // against MAX_DOWNLOAD_RETRIES.
-            let offset_after = read_part_offset(&part_path).await;
-            if offset_after > offset_before {
-              log::info!("Download of '{}' failed after {} new bytes, retry budget reset", task.name, offset_after - offset_before);
-            }
-            task.net_retries = next_net_retries(task.net_retries, offset_before, offset_after);
-            {
-              let mut cfg = shared.app_config.lock().await;
-              if let Some(ver) = cfg.progress_download.get_mut(&shared.version_name) {
-                if let Some(fp) = ver.files.get_mut(&task.name) {
-                  fp.net_retries = task.net_retries;
-                }
-              }
-            }
-            debounced_save(&shared).await;
-            if task.net_retries > MAX_DOWNLOAD_RETRIES || attempts_this_file > MAX_DOWNLOAD_ATTEMPTS_PER_FILE {
-              log::error!("Download of '{}' failed after {} attempts: {}", task.name, MAX_DOWNLOAD_RETRIES, e);
-              mark_file_error(&shared, &task.name, FILE_ERR_NETWORK, e.to_string()).await;
-              // The queue continues with the remaining files.
-            } else {
-              log::warn!("Error downloading '{}' (attempt {}/{}): {}. Retrying...", task.name, task.net_retries, MAX_DOWNLOAD_RETRIES, e);
-              // Persist partial size so a kill mid-retry keeps the resume point.
-              persist_file_size(&shared.app_config, &shared.version_name, &task.name, &part_path).await;
-              tokio::time::sleep(backoff_delay(task.net_retries)).await;
-              current_task = Some(task);
-            }
           }
         }
       }
@@ -671,6 +686,10 @@ fn post_process_task(file: &FileProgress, archive_path: &Path, install_path: &Pa
         .unwrap_or(&file.name);
       let rel_norm = rel.replace('\\', "/");
       crate::utils::paths::assert_relative_target(&rel_norm)?;
+      if crate::service::install::reserved(Path::new(&rel_norm)) {
+        return Err(format!("reserved installation target: {}", rel_norm));
+      }
+      crate::utils::paths::check_install_path(install_path, Path::new(&rel_norm)).map_err(|e| e.to_string())?;
       let dest = install_path.join(&rel_norm);
       Ok(PostProcessTask::Copy(crate::handlers::dto::UnzipTask {
         destination_path: dest,
@@ -694,28 +713,18 @@ fn place_raw_file_sync(src: &Path, dest: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(parent)?;
   }
 
-  // Both hard_link and a read-only destination would make the write fail, so
-  // clear the way first (an install being repaired already has the file).
-  if let Ok(meta) = std::fs::metadata(dest) {
-    let mut perms = meta.permissions();
-    if perms.readonly() {
-      perms.set_readonly(false);
-      let _ = std::fs::set_permissions(dest, perms);
-    }
-    let _ = std::fs::remove_file(dest);
-  }
-
-  if std::fs::hard_link(src, dest).is_ok() {
+  if src == dest {
     return Ok(());
   }
-
-  std::fs::copy(src, dest)?;
-  let src_len = std::fs::metadata(src).map(|m| m.len()).unwrap_or(0);
-  let dst_len = std::fs::metadata(dest).map(|m| m.len()).unwrap_or(u64::MAX);
-  if src_len != dst_len {
-    return Err(std::io::Error::other(format!("copy size mismatch: {} -> {}", src_len, dst_len)));
+  let pending = dest.with_file_name(format!(".gw-{}.tmp", uuid::Uuid::new_v4()));
+  let _cleanup = scopeguard::guard(&pending, |p| { let _ = std::fs::remove_file(p); });
+  if std::fs::hard_link(src, &pending).is_err() {
+    std::fs::copy(src, &pending)?;
   }
-  Ok(())
+  if std::fs::metadata(src)?.len() != std::fs::metadata(&pending)?.len() {
+    return Err(std::io::Error::other("copy size mismatch"));
+  }
+  crate::service::unpack::replace_file(&pending, dest)
 }
 
 /// The post-process manager: consumes Unzip/Copy tasks in order. Replaces the
@@ -754,8 +763,17 @@ pub fn spawn_postprocess_manager(
 
           // Unpacking is CPU-intensive → spawn_blocking returning whether it
           // succeeded, so the config update happens in the async context.
+          let flag = cancel.flag.clone();
+          let job = {
+            let cfg = app_config.lock().await;
+            let Some(version) = cfg.progress_download.get(&v_name) else { break };
+            let Some(file) = version.files.get(&file_name) else { break };
+            // Never interpret missing repair metadata as a full extraction.
+            let selection = version.repair.then(|| file.repair_entries.clone().unwrap_or_default());
+            crate::service::archive_index::Extraction::new(crate::service::archive_index::directory(&app), file.sha256.as_deref(), selection)
+          };
           let unpack_ok: bool = tokio::task::spawn_blocking(move || {
-            let res = svc.extract_zip(&v_name_thread, &data.file_name, &data.archive_path, &data.destination_path, false);
+            let res = svc.extract_download(&v_name_thread, &data.file_name, &data.archive_path, &data.destination_path, Some(&flag), job);
             if let Err(e) = &res {
               log::error!("Unpack of '{}' failed: {}", &data.file_name, e);
             }
@@ -764,6 +782,9 @@ pub fn spawn_postprocess_manager(
           .await
           .unwrap_or(false);
 
+          if !unpack_ok && cancel.is_cancelled() {
+            break;
+          }
           if unpack_ok {
             let _ = app.emit("file-unzipped", (&v_name, archive_path.to_str()));
             let mut config_guard = app_config.lock().await;
@@ -772,9 +793,12 @@ pub fn spawn_postprocess_manager(
                 file_progress.is_unpacked = true;
               }
             }
-            let _ = config_guard.save();
-            drop(config_guard);
-            let _ = std::fs::remove_file(&archive_path);
+            if let Err(e) = config_guard.save() {
+              log::error!("Keeping {:?} until progress can be saved: {}", archive_path, e);
+            } else {
+              drop(config_guard);
+              let _ = std::fs::remove_file(&archive_path);
+            }
           } else {
             // Hash already matched, so a broken archive means disk trouble or
             // a packer bug — re-downloading will not help. Keep the archive
@@ -806,6 +830,7 @@ pub fn spawn_postprocess_manager(
           let dest = data.destination_path.clone();
           let v_name = version_name.clone();
 
+          let same_path = src == dest;
           let src_c = src.clone();
           let copy_res = tokio::task::spawn_blocking(move || place_raw_file_sync(&src_c, &dest)).await.unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())));
 
@@ -823,9 +848,12 @@ pub fn spawn_postprocess_manager(
                     file_progress.is_unpacked = true;
                   }
                 }
-                let _ = config_guard.save();
+                if let Err(e) = config_guard.save() {
+                  log::error!("Keeping {:?} until progress can be saved: {}", src, e);
+                } else if !same_path {
+                  let _ = std::fs::remove_file(&src);
+                }
               }
-              let _ = std::fs::remove_file(&src);
               // The frontend treats this event as "file is ready".
               let _ = app.emit("file-unzipped", (&v_name, data.archive_path.to_str()));
             }
@@ -863,7 +891,7 @@ pub fn spawn_postprocess_manager(
 /// queue to drain, then decides the version outcome.
 /// - files with `last_error` → DownloadStatus::Error + Err(DOWNLOAD_FAILED),
 ///   no `download-unpack-version` event, progress stays in the config;
-/// - all files done → is_downloaded = true + `download-unpack-version` event;
+/// - all files done → register installation + `download-unpack-version` event;
 /// - anything else → Err(USER_CANCELLED) (pause semantics, as before).
 pub async fn finalize_download(
   app: &tauri::AppHandle,
@@ -874,7 +902,10 @@ pub async fn finalize_download(
   unzip_manager: tokio::task::JoinHandle<()>,
   cancel: &crate::handlers::start_download_version::CancelHandle,
 ) -> Result<(), String> {
-  let _ = unzip_manager.await;
+  unzip_manager.await.map_err(|e| {
+    log::error!("post-process manager failed: {}", e);
+    ERR_DOWNLOAD_FAILED.to_string()
+  })?;
 
   // `downloaded_total` counts files that finished DOWNLOADING. Post-processing
   // runs behind them, and the post-process manager bails out on cancel — so
@@ -953,16 +984,7 @@ pub async fn finalize_download(
       return Err(code);
     }
 
-    {
-      let mut config_guard = app_config.lock().await;
-      if let Some(ver) = config_guard.progress_download.get_mut(version_name) {
-        ver.is_downloaded = true;
-      }
-      let _ = config_guard.save();
-    }
-
-    let _ = app.emit("download-unpack-version", version_name);
-    Ok(())
+    complete_install(app, app_config, version_name, cancel).await
   } else {
     log::info!(
       "Download of '{}' did not complete (downloaded {}/{}); keeping progress, no unpack event",
@@ -970,8 +992,39 @@ pub async fn finalize_download(
       downloaded_total,
       total_file_count
     );
-    Err(ERR_USER_CANCELLED.to_string())
+    Err(if cancel.is_cancelled() { ERR_USER_CANCELLED } else { ERR_DOWNLOAD_FAILED }.to_string())
   }
+}
+
+/// Start or resume the last, local phase under the same lock as Stop.
+pub(crate) async fn complete_install(
+  app: &tauri::AppHandle,
+  app_config: &Arc<Mutex<AppConfig>>,
+  version_name: &str,
+  cancel: &crate::handlers::start_download_version::CancelHandle,
+) -> Result<(), String> {
+  let completed = {
+    let mut cfg = app_config.lock().await;
+    if cancel.is_cancelled() {
+      return Err(ERR_USER_CANCELLED.to_string());
+    }
+    let mut version = cfg.progress_download.get(version_name).cloned().ok_or(ERR_DOWNLOAD_FAILED)?;
+    if version.publishing.is_none() {
+      version.publishing = crate::service::install::publication_plan(&version)?;
+    }
+    if version.publishing.is_some() {
+      cfg.progress_download.insert(version_name.into(), version.clone());
+      cfg.save().map_err(|e| e.to_string())?;
+      crate::service::install::publish(&version)?;
+    }
+    crate::handlers::release::register_install(app, &mut cfg, &version)?;
+    version
+  };
+  if let Err(e) = crate::service::install::cleanup_downloads(&completed) {
+    log::warn!("cleanup after install: {}", e);
+  }
+  let _ = app.emit("download-unpack-version", version_name);
+  Ok(())
 }
 
 /// Engine stage of a version download (fixes plan §1.1, §1.4): once every
@@ -994,7 +1047,7 @@ async fn install_engine_stage(
   let (request, install) = {
     let cfg = app_config.lock().await;
     match cfg.progress_download.get(version_name) {
-      Some(v) => (v.engine.clone(), v.installed_path.clone()),
+      Some(v) => (v.engine.clone(), crate::service::install::work_path(v).map_err(anyhow::Error::msg)?),
       None => return Ok(()),
     }
   };
@@ -1035,6 +1088,7 @@ async fn install_engine_stage(
     install: Path::new(&install),
     target_version: &request.version,
     edition,
+    force_reinstall: false,
     want_symbols: request.symbols,
   };
   let result = crate::handlers::engine::ensure_engine_version(app, &service, &req, &cancel.tx).await;
@@ -1077,7 +1131,7 @@ pub async fn run_version_pipeline(
     api_client,
     version_name: version.name.clone(),
     download_dir: PathBuf::from(&version.download_path),
-    install_path: PathBuf::from(&version.installed_path),
+    install_path: crate::service::install::work_path(version)?,
     total_file_count,
     downloaded_cnt: downloaded_cnt.clone(),
     cancel: cancel.clone(),
@@ -1116,7 +1170,7 @@ pub async fn run_version_pipeline(
         continue;
       }
     };
-    match post_process_task(&file, &archive_path, Path::new(&version.installed_path)) {
+    match post_process_task(&file, &archive_path, &shared.install_path) {
       Ok(task) => {
         let _ = tx_unzip.send(task).await;
       }

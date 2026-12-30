@@ -13,6 +13,21 @@ export const BACKEND_ERROR_CODES = [
   "SNAPSHOT_MISSING",
   "ENGINE_OPERATION_ALREADY_RUNNING",
   "GAME_IS_RUNNING",
+  "PACK_OUTPUT_IN_SOURCE",
+  "INSTALL_DIR_NOT_EMPTY",
+  "RELEASE_CHANGED",
+  "VERSION_NOT_DELETABLE",
+  "UNPACK_MISSING_PART",
+  "UNPACK_HASH_MISMATCH",
+  "UNPACK_OVERLAP",
+  "REPAIR_PENDING",
+  "RELEASE_NO_ASSETS",
+  "RELEASE_ASSETS_SHRUNK",
+  "INSTALL_SESSION_MISSING",
+  "UPLOAD_IN_PROGRESS",
+  "UPLOAD_ALREADY_RUNNING",
+  "UPLOAD_PROVIDER_CHANGED",
+  "UPLOAD_MANIFEST_CHANGED",
   "DOWNLOAD_ALREADY_RUNNING",
   "PATCH_INSTALL_IS_RUNNING",
   "PATCH_INSTALL_ALREADY_RUNNING",
@@ -56,7 +71,7 @@ export function backendErrorCode(e: unknown): string | undefined {
 /// Localized text of a backend error: the translation of its code, else the raw text.
 export function translateBackendError(e: unknown, t: Translate): string {
   const code = backendErrorCode(e);
-  if (code === "SNAPSHOT_FAILED" || code === "SNAPSHOT_INCOMPLETE" || code === "SNAPSHOT_MISSING") {
+  if (code === "UNPACK_MISSING_PART" || code === "UNPACK_HASH_MISMATCH" || code === "SNAPSHOT_FAILED" || code === "SNAPSHOT_INCOMPLETE" || code === "SNAPSHOT_MISSING") {
     const detail = errorText(e).split(code + ": ")[1];
     if (detail) return t("app.backendErrors." + code) + " " + detail;
   }

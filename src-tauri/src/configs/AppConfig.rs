@@ -120,6 +120,12 @@ pub struct Version {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VersionProgress {
   #[serde(default)]
+  pub repair: bool,
+  /// Top-level names ready for their final move. Saved before the first
+  /// rename so a restart can finish publication without touching the network.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub publishing: Option<Vec<String>>,
+  #[serde(default)]
   pub id: u32,
   #[serde(default)]
   pub name: String,
@@ -146,6 +152,10 @@ pub struct VersionProgress {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VersionProgressUpload {
+  #[serde(default)]
+  pub manifest_id: Option<String>,
+  #[serde(default)]
+  pub provider_id: Option<String>,
   /// Only resume an upload with the snapshot of the original manifest.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub snapshot_id: Option<String>,
@@ -193,6 +203,9 @@ pub struct FileProgress {
   pub kind: crate::handlers::dto::ManifestFileKind,
   #[serde(default)]
   pub target: Option<String>,
+  /// A repair must never unpack the entire source ZIP over a patched install.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub repair_entries: Option<Vec<String>>,
   /// Per-file network retry counter (persists across launcher restarts).
   #[serde(default)]
   pub net_retries: u32,

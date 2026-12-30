@@ -51,6 +51,7 @@ pub async fn __get_repo_releases(s: &Gitlab, project_id: &str) -> Result<Vec<Rep
       assets: r.assets.links.into_iter().map(|a| RepoReleaseAsset {
         name: a.name,
         size: None, // GitLab does not expose size in link objects.
+        sha256: None,
         download_link: a.direct_asset_url,
       }).collect(),
     })
@@ -71,7 +72,7 @@ pub async fn __get_releases(s: &Gitlab, cashed: bool) -> Result<Vec<Release>> {
       break;
     }
     let url = format!("{}/groups/{}/subgroups?sort=desc&per_page={}&page={}", &s.host, &root_id, PER_PAGE, page);
-    let resp = s.get(&url).send().await.context("Failed to send request to GitLab (get_releases)")?;
+    let resp = super::rate_limit::send_api(s.get(&url)).await.context("Failed to send request to GitLab (get_releases)")?;
 
     if !resp.status().is_success() {
       let status = resp.status();
@@ -129,7 +130,7 @@ async fn __get_group_projects_paginated(s: &Gitlab, group_id: &str) -> Result<Ve
       break;
     }
     let url = format!("{}/groups/{}/projects?per_page={}&page={}", &s.host, group_id, PER_PAGE, page);
-    let resp = s.get(&url).send().await.context("Failed to send request to GitLab (get_group_projects)")?;
+    let resp = super::rate_limit::send_api(s.get(&url)).await.context("Failed to send request to GitLab (get_group_projects)")?;
 
     if !resp.status().is_success() {
       let status = resp.status();
@@ -268,7 +269,7 @@ pub async fn __set_release_visibility(s: &Gitlab, release_id: &str, visibility: 
 }
 
 pub async fn __create_tag(s: &Gitlab, repo_id: &str, tag_name: &str, branch: &str) -> Result<()> {
-  let url = format!("{}/projects/{}/repository/tags?tag_name={}&ref={}", s.host, repo_id, tag_name, branch);
+  let url = format!("{}/projects/{}/repository/tags?tag_name={}&ref={}", s.host, repo_id, urlencoding::encode(tag_name), urlencoding::encode(branch));
   let resp = s.post(&url).send().await.context("Failed to send request to Gitlab (__create_tag)")?;
 
   if !resp.status().is_success() {
@@ -324,9 +325,7 @@ pub async fn __create_release(s: &Gitlab, repo_id: &str, tag_name: &str, assets:
 pub async fn __ensure_release_asset_links(s: &Gitlab, project_id: &str, tag_name: &str, assets: &[CreateReleaseAsset]) -> Result<()> {
   let tag = urlencoding::encode(tag_name);
   let url = format!("{}/projects/{}/releases/{}", s.host, project_id, tag);
-  let resp = s
-    .get(&url)
-    .send()
+  let resp = super::rate_limit::send_api(s.get(&url))
     .await
     .context("Failed to send request to Gitlab (__ensure_release_asset_links)")?;
 
@@ -432,11 +431,9 @@ async fn gitlab_package_files(s: &Gitlab, project_id: &str, tag_name: &str) -> R
   loop {
     let url = format!(
       "{}/projects/{}/packages?package_name={}&package_version={}&page={}&per_page=100",
-      s.host, project_id, namespace, tag_name, page
+      s.host, project_id, namespace, urlencoding::encode(tag_name), page
     );
-    let resp = s
-      .get(&url)
-      .send()
+    let resp = super::rate_limit::send_api(s.get(&url))
       .await
       .context("Failed to send request to Gitlab (packages lookup)")?;
 
@@ -454,20 +451,20 @@ async fn gitlab_package_files(s: &Gitlab, project_id: &str, tag_name: &str) -> R
     page += 1;
   }
 
-  let package = packages
+  let Some(package) = packages
     .into_iter()
     .filter(|p| p.name == namespace && p.version == tag_name && p.package_type.as_deref() == Some("generic"))
     // Same reasoning as the package_files dedup above: pick the live (newest) one.
-    .max_by_key(|p| p.id)
-    .ok_or_else(|| anyhow::anyhow!("Generic package '{}'/'{}' not found in project {}", namespace, tag_name, project_id))?;
+    .max_by_key(|p| p.id) else {
+      // The release links can already exist when no file has been uploaded.
+      return Ok(Vec::new());
+    };
 
   let mut files: Vec<GitlabPackageFile> = Vec::new();
   let mut page: u32 = 1;
   loop {
     let url = format!("{}/projects/{}/packages/{}/package_files?page={}&per_page=100", s.host, project_id, package.id, page);
-    let resp = s
-      .get(&url)
-      .send()
+    let resp = super::rate_limit::send_api(s.get(&url))
       .await
       .context("Failed to send request to Gitlab (package_files lookup)")?;
 

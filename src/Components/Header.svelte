@@ -34,8 +34,13 @@
     isMaximized = await window.isMaximized();
   };
 
-  window.onMoved(windowMoveHandler);
-  window.onResized(windowMoveHandler);
+  onMount(() => {
+    const listeners = [window.onMoved(windowMoveHandler), window.onResized(windowMoveHandler)];
+    void windowMoveHandler();
+    return () => {
+      for (const listener of listeners) void listener.then((unsubscribe) => unsubscribe()).catch(console.error);
+    };
+  });
 
   const closeWindowHandler = async () => {
     await invoke("app_exit");
@@ -84,14 +89,14 @@
 </script>
 
 <header>
-  <h5 class="title" role="button" tabindex="0" ondblclick={toggleMaximizeHandler}>
+  <h5 class="title" ondblclick={toggleMaximizeHandler}>
     <span>GWD Launcher {version}</span> <span style="color: {$fontColor}; font-size: 0.7rem">{$_(`app.h.${$connectStatus}`)}</span>
     {#if $launcherDwnNeedUpdate && $launcherDwnVersion}
       <div style="width: 20px;"></div>
       {#if $launcherDwnProgress !== 100}
         <span>{$_(`app.h.download`)} {$launcherDwnVersion}</span>
       {:else}
-        <span role="button" class="restart" onclick={restartAppHandler}>{$_(`app.h.restartApp`)}</span>
+        <button type="button" class="restart" onclick={restartAppHandler}>{$_(`app.h.restartApp`)}</button>
       {/if}
       <div style="width: 10px;"></div>
       {#if $launcherDwnProgress !== 100}
@@ -99,7 +104,7 @@
           <Progress width={160} height={4} progress={$launcherDwnProgress} showPercents={false} />
         </span>
       {:else}
-        <div role="button" onclick={restartAppHandler} class="btn"><RefreshCw size={16} /></div>
+        <button type="button" onclick={restartAppHandler} aria-label={$_("app.h.restartApp")} class="btn"><RefreshCw size={16} /></button>
       {/if}
     {:else if !$launcherDwnNeedUpdate && $launcherDwnVersion}
       <div style="width: 20px;"></div>
@@ -117,19 +122,19 @@
     {/if}
   </h5>
 
-  <div role="button" onclick={toggleLang} class="btn">
+  <button type="button" onclick={toggleLang} class="btn">
     <img class="langicon" src={langIconPath} alt={langs[currentLangIndex]} />
-  </div>
+  </button>
   <div></div>
-  <div role="button" onclick={toggleMaximizeHandler} class="btn">
+  <button type="button" onclick={toggleMaximizeHandler} aria-label={$_(isMaximized ? "app.h.restore" : "app.h.maximize")} class="btn">
     {#if isMaximized}
       <Minimize2 size={16} />
     {:else}
       <Maximize2 size={16} />
     {/if}
-  </div>
-  <div role="button" onclick={minimizeWindowHandler} class="btn"><Minus size={16} /></div>
-  <div role="button" onclick={closeWindowHandler} class="btn close"><X size={16} /></div>
+  </button>
+  <button type="button" onclick={minimizeWindowHandler} aria-label={$_("app.h.minimize")} class="btn"><Minus size={16} /></button>
+  <button type="button" onclick={closeWindowHandler} aria-label={$_("app.dlg.close")} class="btn close"><X size={16} /></button>
 </header>
 
 <style>
@@ -146,8 +151,16 @@
   span {
     padding-top: 4px;
   }
+  button {
+    background: transparent;
+    border: 0;
+    padding: 0;
+    font: inherit;
+    color: inherit;
+  }
   .restart {
-    -webkit-app-region: drag;
+    padding-top: 4px;
+    -webkit-app-region: no-drag;
   }
   .restart:hover {
     cursor: pointer;
@@ -177,7 +190,6 @@
     transition:
       color 0.15s ease,
       background-color 0.15s ease;
-    outline: none;
     -webkit-app-region: no-drag;
   }
 

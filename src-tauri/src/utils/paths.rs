@@ -29,6 +29,9 @@ pub fn get_file_name<P: AsRef<Path>>(output_path: P) -> Option<String> {
 
 /// Join `base` with a remote asset name, rejecting path traversal (`..`, absolute, nested).
 pub fn safe_download_join(base: &Path, remote_name: &str) -> Result<PathBuf, String> {
+  if remote_name.contains(['/', '\\']) || !crate::service::unpack::is_portable_name(remote_name) {
+    return Err(format!("invalid download name: {}", remote_name));
+  }
   let name = Path::new(remote_name)
     .file_name()
     .ok_or_else(|| format!("invalid download file name: {}", remote_name))?;
@@ -53,8 +56,42 @@ pub fn assert_relative_target(target: &str) -> Result<(), String> {
   if normalized.starts_with('/') || Path::new(&normalized).is_absolute() {
     return Err(format!("target must be relative: {}", target));
   }
+  if normalized.split('/').any(|seg| seg.is_empty() || !crate::service::unpack::is_portable_name(seg)) {
+    return Err(format!("invalid target: {}", target));
+  }
   if normalized.split('/').any(|seg| seg == "..") {
     return Err(format!("target must not contain '..': {}", target));
+  }
+  Ok(())
+}
+
+pub(crate) fn linked_metadata(meta: &fs::Metadata) -> bool {
+  #[cfg(windows)]
+  {
+    use std::os::windows::fs::MetadataExt;
+    meta.file_attributes() & 0x400 != 0
+  }
+  #[cfg(not(windows))]
+  { meta.is_symlink() }
+}
+
+/// Do not follow links or directory junctions left by a previous installation.
+pub(crate) fn check_install_path(root: &Path, relative: &Path) -> std::io::Result<()> {
+  let mut path = root.to_path_buf();
+  for part in relative.components() {
+    let std::path::Component::Normal(name) = part else {
+      return Err(std::io::Error::other(format!("invalid relative path: {:?}", relative)));
+    };
+    path.push(name);
+    match fs::symlink_metadata(&path) {
+      Ok(meta) => {
+        if linked_metadata(&meta) {
+          return Err(std::io::Error::other(format!("linked installation path: {:?}", path)));
+        }
+      }
+      Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+      Err(e) => return Err(e),
+    }
   }
   Ok(())
 }
@@ -121,7 +158,7 @@ pub fn assert_user_ltx_path(path: &Path) -> Result<(), String> {
 
 /// Canonicalize a target that may not exist yet: canonicalize the existing
 /// parent and re-attach the final component.
-fn canonicalize_target(path: &Path) -> Result<PathBuf, String> {
+pub(crate) fn canonicalize_target(path: &Path) -> Result<PathBuf, String> {
   if let Ok(p) = fs::canonicalize(path) {
     return Ok(p);
   }

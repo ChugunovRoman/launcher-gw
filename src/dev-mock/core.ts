@@ -93,6 +93,7 @@ const handlers: Record<string, Handler> = {
   check_install_path: () => [],
   check_file_exists: () => true,
   check_available_disk_space: () => true,
+  download_space: () => [1e12, 1e12, true],
   open_explorer: ({ path }) => {
     console.info("[mock] open_explorer:", path);
     return null;
@@ -397,8 +398,9 @@ const handlers: Record<string, Handler> = {
     );
     return { skippedFiles: [], totalFilesCount: 48213, engineVersion: "gw-2025.11.1", engineDetection: { commit: "3f9a2c1d7e", version: "gw-2025.11.1", published: true }, engineWarnings: [], addonWarnings: [], releaseWarnings: [] };
   },
-  extract_archive: async () => {
-    await fakeProgress(4, (i) => emitSync("unpack_archive_progress", { status: 1, current_file: `part0${i}.zip`, total_size: 8 * 1024 * MB, processed_size: i * 2 * 1024 * MB, percentage: i * 25 }));
+  extract_archive: ok,
+  unpack_package: async () => {
+    await fakeProgress(4, (i) => emitSync("unpack_archive_progress", ["", i * 25]));
     return null;
   },
 
@@ -424,6 +426,7 @@ const handlers: Record<string, Handler> = {
   upload_v2_release: ok,
   continue_upload_v2: ok,
   cancel_upload: ok,
+  discard_upload_progress: ok,
   list_engine_source_versions: () => fx.engineSourceVersions(),
   publish_engine_assets: async () => ({ index_republished: true, index_error: null }),
   cancel_engine_publish: ok,

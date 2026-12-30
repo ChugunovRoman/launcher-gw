@@ -51,7 +51,12 @@ fn request_lock(key: &str) -> Arc<Mutex<()>> {
 ///
 /// Timeouts keep a stalled request from blocking other callers for that URL and cache maintenance.
 pub static SHARED_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
-    reqwest::Client::builder()
+    let builder = reqwest::Client::builder();
+    // Unit tests serve fixtures on a loopback socket. System proxies must
+    // never receive a test request or turn it into a spurious 502.
+    #[cfg(test)]
+    let builder = builder.no_proxy();
+    builder
         // api.github.com answers 403 to requests without a User-Agent
         // (xray-16 release listing in engine_publish).
         .user_agent(concat!("gw-launcher/", env!("CARGO_PKG_VERSION")))
@@ -343,7 +348,7 @@ async fn fetch_locked(
 
     // A redirect from https to plain http counts as a failed request (the
     // stale copy, fetched over https, may still be served)
-    let resp = req.send().await.map_err(anyhow::Error::from).and_then(|r| check_no_downgrade(url, &r).map(|()| r));
+    let resp = crate::providers::Gitlab::rate_limit::send_read(req).await.and_then(|r| check_no_downgrade(url, &r).map(|()| r));
 
     match resp {
         Ok(r) if r.status() == reqwest::StatusCode::NOT_MODIFIED => {
@@ -384,6 +389,10 @@ async fn fetch_locked(
             log::warn!("http_cache: unexpected status {} for {}", status, url);
             serve_stale_or_err(&body_path, &meta_path, status.as_u16(), url)
         }
+        Err(e) if e.is::<crate::providers::Gitlab::rate_limit::RateLimitExceeded>() => {
+            log::warn!("http_cache: {}", e);
+            serve_stale_or_err(&body_path, &meta_path, 429, url).map_err(|_| e)
+        }
         Err(e) => {
             // Network/timeout error — serve stale if we have it
             log::warn!("http_cache: network error for {}: {:#}", url, e);
@@ -402,7 +411,7 @@ async fn refetch_and_store(
     body_path: &PathBuf,
     max_bytes: Option<u64>,
 ) -> Result<CachedBody> {
-    let r = metadata_request(client, url, max_bytes).send().await
+    let r = crate::providers::Gitlab::rate_limit::send_read(metadata_request(client, url, max_bytes)).await
         .context("http_cache: re-fetch failed after missing body")?;
     check_no_downgrade(url, &r)?;
     if !r.status().is_success() {
@@ -937,6 +946,49 @@ mod tests {
         write_meta(&path, &meta).unwrap();
         assert!(read_recent_capped(&url, ttl, 5000).is_none());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn gitlab_retries_before_serving_stale_and_preserves_a_terminal_429() {
+        use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpListener};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let url = format!("http://gitlab.com:{}/index.json", addr.port());
+        let client = reqwest::Client::builder().no_proxy().resolve("gitlab.com", addr)
+            .timeout(Duration::from_secs(3)).build().unwrap();
+        let dir = std::env::temp_dir().join(format!("gitlab-cache-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        let _cleanup = scopeguard::guard(&dir, |dir| { let _ = fs::remove_dir_all(dir); });
+        let (body, meta) = (dir.join("index.body"), dir.join("index.meta.json"));
+        let get = || fetch_locked(&client, &url, None, None, meta.clone(), body.clone());
+        let server = tokio::spawn(async move {
+            for (i, status) in [
+                "429 Too Many Requests\r\nRetry-After: 901",
+                "429 Too Many Requests\r\nRetry-After: 1",
+                "304 Not Modified",
+            ].into_iter().enumerate() {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    request.push(socket.read_u8().await.unwrap());
+                }
+                if i > 0 {
+                    assert!(String::from_utf8(request).unwrap().to_lowercase().contains("if-none-match: \"old\""));
+                }
+                socket.write_all(format!("HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").as_bytes()).await.unwrap();
+            }
+        });
+        let err = tokio::time::timeout(Duration::from_secs(3), get()).await.unwrap().unwrap_err();
+        assert!(err.is::<crate::providers::Gitlab::rate_limit::RateLimitExceeded>());
+        assert!(!body.exists() && !meta.exists());
+        fs::write(&body, b"index").unwrap();
+        write_meta(&meta, &CacheMeta {
+            etag: Some("\"old\"".into()), fetched_at: Utc::now().to_rfc3339(), url: url.clone(),
+        }).unwrap();
+        let cached = get().await.unwrap();
+        assert_eq!(cached.source, CacheSource::Revalidated);
+        assert_eq!(cached.bytes, b"index");
+        server.await.unwrap();
     }
 
     #[test]

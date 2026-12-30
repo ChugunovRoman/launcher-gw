@@ -18,6 +18,13 @@ fn compare_video_modes(a: &VideoMode, b: &VideoMode) -> std::cmp::Ordering {
 
 /// Получает все разрешения основного монитора, отсортированные по убыванию качества
 pub fn get_available_resolutions() -> Result<Vec<String>, String> {
+  // Loading an existing profile needs the same startup probe for both
+  // defaults and reconciliation. winit permits just one event loop per process.
+  static STARTUP_MODES: std::sync::OnceLock<Result<Vec<String>, String>> = std::sync::OnceLock::new();
+  STARTUP_MODES.get_or_init(probe_primary_monitor).clone()
+}
+
+fn probe_primary_monitor() -> Result<Vec<String>, String> {
   let event_loop = winit::event_loop::EventLoop::new().map_err(|e| format!("Не удалось создать EventLoop: {}", e))?;
 
   let primary_monitor = event_loop.primary_monitor().ok_or("Основной монитор не найден")?;

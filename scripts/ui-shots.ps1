@@ -46,8 +46,14 @@ try {
   while ((Get-Date) -lt $deadline) {
     if ($vite.HasExited) { throw "vite exited early, see $viteLog / $viteErr" }
     try {
-      $r = Invoke-WebRequest -Uri $base -UseBasicParsing -TimeoutSec 3
-      if ($r.StatusCode -eq 200) { $ready = $true; break }
+      # The dev server is local even when a corporate proxy handles all HTTP.
+      $request = [System.Net.WebRequest]::Create($base)
+      $request.Proxy = $null
+      $request.Timeout = 3000
+      $r = $request.GetResponse()
+      try {
+        if ([int]$r.StatusCode -eq 200) { $ready = $true; break }
+      } finally { $r.Dispose() }
     } catch { Start-Sleep -Milliseconds 500 }
   }
   if (-not $ready) { throw "vite did not answer on $base in $StartTimeoutSec s" }

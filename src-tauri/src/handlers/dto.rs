@@ -39,6 +39,8 @@ pub struct DownloadProgress {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DownlaodFileStat {
   #[serde(default)]
+  pub total_size: u64,
+  #[serde(default)]
   pub name: String,
   #[serde(default)]
   pub unpacked: bool,

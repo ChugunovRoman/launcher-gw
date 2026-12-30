@@ -73,9 +73,7 @@ pub async fn __is_repo_public(s: &Gitlab, repo_id: &str) -> Result<bool> {
   }
 
   let url = format!("{}/projects/{}", s.host, &repo_id);
-  let resp = s
-    .get(&url)
-    .send()
+  let resp = super::rate_limit::send_api(s.get(&url))
     .await
     .context(format!("Failed to send request to GitLab (is_repo_public) repo_id: {}", &repo_id))?;
 

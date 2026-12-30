@@ -49,19 +49,7 @@ impl Gitlab {
       reqwest::header::USER_AGENT,
       reqwest::header::HeaderValue::from_str(&ua)?,
     );
-    let client = Client::builder()
-      .default_headers(headers)
-      // Without timeouts a silently dropping network (captive portal,
-      // firewall) leaves the request pending forever, and the startup
-      // task holds the Service lock while it waits.
-      .connect_timeout(std::time::Duration::from_secs(crate::consts::HTTP_CONNECT_TIMEOUT_SECS))
-      .timeout(std::time::Duration::from_secs(crate::consts::HTTP_REQUEST_TIMEOUT_SECS))
-      // `timeout` above is a TOTAL deadline that includes the response body,
-      // which is wrong for a multi-GB download; the per-request override in
-      // `__get_blob_by_url_stream` lifts it. This one bounds a dead connection
-      // instead: it caps the gap BETWEEN reads and resets on every chunk.
-      .read_timeout(std::time::Duration::from_secs(crate::consts::HTTP_READ_TIMEOUT_SECS))
-      .build()?;
+    let client = crate::providers::provider_client(headers)?;
 
     Ok(Self {
       host: h.to_string(),
@@ -120,14 +108,7 @@ impl ApiProvider for Gitlab {
       headers.insert(AUTHORIZATION, auth_value);
     }
 
-    *crate::utils::locks::lock(&self.client) = Client::builder()
-      .default_headers(headers)
-      // Without timeouts a silently dropping network (captive portal,
-      // firewall) leaves the request pending forever, and the startup
-      // task holds the Service lock while it waits.
-      .connect_timeout(std::time::Duration::from_secs(15))
-      .timeout(std::time::Duration::from_secs(120))
-      .build()?;
+    *crate::utils::locks::lock(&self.client) = crate::providers::provider_client(headers)?;
 
     Ok(())
   }
@@ -139,10 +120,13 @@ impl ApiProvider for Gitlab {
     GITLAB_PID
   }
   async fn ping(&self) -> ProviderStatus {
-    // GitLab does not have a bg.jpg in the launcher repo, so we use the
-    // projects API (unlike GitHub which pings via a raw file to avoid the
-    // API rate limit).  GitLab's anonymous rate limit is more generous.
-    let url = format!("{}/projects/{}", &self.host, REPO_LAUNCGER_ID);
+    // A project metadata request can get HTTP 429 while the static
+    // release index and packages are still available to players.
+    let url = if self.host == crate::consts::GITLAB_API_HOST && self.get_token().is_empty() {
+      crate::service::index::index_raw_url(GITLAB_PID).unwrap_or_else(|_| format!("{}/projects/{}", self.host, REPO_LAUNCGER_ID))
+    } else {
+      format!("{}/projects/{}", self.host, REPO_LAUNCGER_ID)
+    };
     log::info!("Start PING provider: {}, url: {}", self.id(), &url);
 
     let start = Instant::now();
@@ -155,7 +139,7 @@ impl ApiProvider for Gitlab {
     let elapsed = start.elapsed();
     let latency_ms = elapsed.as_millis() as u64;
     let available = match &res {
-      Ok(r) => r.status().is_success(),
+      Ok(r) => r.status().is_success() || r.status() == reqwest::StatusCode::TOO_MANY_REQUESTS,
       Err(_) => false,
     };
     let status_str = match &res {

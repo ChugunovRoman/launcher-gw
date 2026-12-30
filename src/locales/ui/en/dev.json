@@ -45,7 +45,7 @@
       "unpack": {
         "headNote": "Unpack a data1…dataN.zip split archive",
         "sourceTitle": "Archive and target folder",
-        "hint": "The archive folder is searched for data1.zip, data2.zip… in order; without them — game.zip.",
+        "hint": "The launcher checks the files against manifest.json before unpacking. Without it, provide all parts from data1.zip to dataN.zip or a single game.zip.",
         "done": "Unpacked"
       },
       "tokens": {

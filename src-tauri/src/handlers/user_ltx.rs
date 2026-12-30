@@ -45,10 +45,9 @@ pub async fn userltx_set_path(app: tauri::AppHandle, path: String) -> Result<(),
     .await
     .map_err(|e| e.to_string())?;
 
-  let installed_path = releases
+  let version = releases
     .iter()
     .find(|r| r.path == path)
-    .map(|r| r.installed_path.clone())
     .ok_or_else(|| format!("Local version not found ! By path: {}", path))?;
 
   let state_userltx = app.try_state::<Arc<Mutex<UserLtx>>>().ok_or("UserLtx config not initialized")?;
@@ -57,10 +56,9 @@ pub async fn userltx_set_path(app: tauri::AppHandle, path: String) -> Result<(),
   let state_tmpltx = app.try_state::<Arc<Mutex<TmpLtx>>>().ok_or("TmpLtx config not initialized")?;
   let mut tmpltx_guard = state_tmpltx.lock().await;
 
-  let version_path = Path::new(&installed_path);
-
-  userltx_guard.0.set_file_path(&version_path.join(APPDATA_DIR).join(USER_LTX));
-  tmpltx_guard.0.set_file_path(version_path.join(APPDATA_DIR).join(TMP_LTX));
+  let (user, tmp) = version_ltx_paths(version, &resolve_game_root(version));
+  userltx_guard.0.set_file_path(&user);
+  tmpltx_guard.0.set_file_path(tmp);
 
   Ok(())
 }
@@ -68,13 +66,13 @@ pub async fn userltx_set_path(app: tauri::AppHandle, path: String) -> Result<(),
 /// Resolve user.ltx / tmp.ltx for the version that Launch would prefer.
 pub fn resolve_ltx_paths(config: &AppConfig) -> Option<(PathBuf, PathBuf)> {
   let version = resolve_active_version(config)?;
-  let installed = PathBuf::from(&version.installed_path);
-  let user = match &version.userltx_path {
-    Some(p) => PathBuf::from(p),
-    None => installed.join(APPDATA_DIR).join(USER_LTX),
-  };
-  let tmp = installed.join(APPDATA_DIR).join(TMP_LTX);
-  Some((user, tmp))
+  Some(version_ltx_paths(&version, &resolve_game_root(&version)))
+}
+
+pub(crate) fn version_ltx_paths(version: &Version, root: &Path) -> (PathBuf, PathBuf) {
+  let appdata = crate::service::addon_slots::app_data_dir(root);
+  let user = version.userltx_path.as_ref().map(PathBuf::from).unwrap_or_else(|| appdata.join(USER_LTX));
+  (user, appdata.join(TMP_LTX))
 }
 
 /// Game root for the version: the directory holding fsgame.ltx when set

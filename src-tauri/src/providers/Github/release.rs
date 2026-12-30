@@ -213,6 +213,9 @@ pub async fn __get_repo_releases(s: &Github, project_id: &str) -> Result<Vec<Rep
       assets: r.assets.into_iter().map(|a| RepoReleaseAsset {
         name: a.name,
         size: Some(a.size),
+        sha256: a.digest.as_deref().and_then(|d| d.strip_prefix("sha256:"))
+          .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+          .map(str::to_ascii_lowercase),
         download_link: a.browser_download_url,
       }).collect(),
     })

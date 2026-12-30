@@ -3,12 +3,18 @@ import type { Event } from "@tauri-apps/api/event";
 import { selectedVersion, updateVersionProgress, removeDownloadState, versions } from '../store/upload';
 import { formatSpeedBytesPerSec } from '../utils/dwn';
 import { invoke } from '@tauri-apps/api/core';
-import { get } from 'svelte/store';
-import { expandedKey, fetchLocalVersions, launcherDwnBytes, launcherDwnNeedUpdate, launcherDwnProgress, launcherDwnTotalBytes, launcherDwnVersion, localVersions } from '../store/main';
+import { get, writable } from 'svelte/store';
+import { DownloadStatus } from '../consts';
+import { appConfig, expandedKey, fetchLocalVersions, launcherDwnBytes, launcherDwnNeedUpdate, launcherDwnProgress, launcherDwnTotalBytes, launcherDwnVersion, localVersions } from '../store/main';
 
 const unlisten: Map<string, (() => void)> = new Map();
 
+export const gitlabWaiting = writable(false);
+
 export async function initDownloadListeners() {
+  unlisten.set('gitlab-rate-limit', await listen<boolean>('gitlab-rate-limit', ({ payload }) => {
+    gitlabWaiting.set(payload);
+  }));
   unlisten.set('download-version', await listen('download-version', (event: Event<DownloadProgress>) => {
     const {
       version_name,
@@ -52,6 +58,7 @@ export async function initDownloadListeners() {
         speedValue,
         sfxValue,
         status: 1,
+        retry: prev?.retry,
       });
 
       // Incremental aggregates: adjust the totals by this file's delta
@@ -73,17 +80,28 @@ export async function initDownloadListeners() {
       let downloadProgressVersion = version.downloadProgress;
 
       if (version.manifest && version.manifest.compressed_size > 0) {
-        downloadProgressVersion = (downloadFilesTotalBytes / version.manifest.compressed_size) * 100;
+        downloadProgressVersion = Math.min(100, (downloadFilesTotalBytes / version.manifest.compressed_size) * 100);
       }
 
       return {
         downloadProgress: downloadProgressVersion,
+        ...(speed > 0 ? { status: DownloadStatus.DownloadFiles, downloadCurrentFile: fileName } : {}),
         downloadedFileBytes: downloadFilesTotalBytes,
         downloadSpeed: totalSpeed,
         speedValue: totalSpeedValue,
         sfxValue: totalSfxValue,
         filesProgress: map,
       };
+    });
+  }));
+  unlisten.set('download-version-file-retry', await listen('download-version-file-retry', (event: Event<[string, string, string, number, number]>) => {
+    const [versionName, fileName, code, attempt, limit] = event.payload;
+    updateVersionProgress(versionName, (version) => {
+      const map = version.filesProgress;
+      const prev = map?.get(fileName);
+      if (!prev) return {};
+      map.set(fileName, { ...prev, retry: { code, attempt, limit } });
+      return { status: DownloadStatus.DownloadFiles, downloadCurrentFile: fileName, filesProgress: map, speedValue: 0 };
     });
   }));
   unlisten.set('download-version-file-verify', await listen('download-version-file-verify', (event: Event<[string, string, number, number]>) => {
@@ -100,6 +118,7 @@ export async function initDownloadListeners() {
         ...prev,
         downloadProgress: 100,
         status: 4,
+        retry: undefined,
       });
 
       return {
@@ -119,6 +138,7 @@ export async function initDownloadListeners() {
           downloadProgress: 0,
           status: 5,
           errorCode: code,
+          retry: undefined,
         });
       }
 
@@ -142,7 +162,7 @@ export async function initDownloadListeners() {
     launcherDwnTotalBytes.set(totalSize);
     launcherDwnProgress.set(totalSize > 0 ? (bytes / totalSize) * 100 : 0);
   }));
-  unlisten.set('download-version-files', await listen('download-version-files', (event: Event<[string, { name: string; unpacked: boolean; size: number }[]]>) => {
+  unlisten.set('download-version-files', await listen('download-version-files', (event: Event<[string, { name: string; unpacked: boolean; size: number; total_size?: number }[]]>) => {
     const [versionName, fileSizesMap] = event.payload;
 
     updateVersionProgress(versionName, (version) => {
@@ -157,39 +177,18 @@ export async function initDownloadListeners() {
 
       for (const item of fileSizesMap) {
         const old = prevMap.get(item.name);
-        const totalFileBytes = old?.totalFileBytes || totals.get(item.name) || 0;
+        const totalFileBytes = item.total_size ?? totals.get(item.name) ?? old?.totalFileBytes ?? 0;
         const downloadedFileBytes = item.size || 0;
         map.set(item.name, {
           downloadProgress: totalFileBytes > 0 ? (downloadedFileBytes / totalFileBytes) * 100 : 0,
           downloadedFileBytes,
           totalFileBytes,
-          // `unpacked: false` must be able to CLEAR a previous "done" state,
-          // not just fail to set it. The backend resets is_unpacked whenever a
-          // file goes back into the queue (a re-published release, a failed
-          // re-verify), and carrying the old status forward left a green check
-          // sitting next to a file that was downloading again — exactly what
-          // players reported.
-          unpackProgress: item.unpacked ? 100 : (old?.unpackProgress === 100 ? 0 : (old?.unpackProgress ?? 0)),
-          downloadSpeed: old?.downloadSpeed || 0,
-          speedValue: old?.speedValue || 0,
-          sfxValue: old?.sfxValue || "",
-          status: item.unpacked ? 3 : (old?.status === 3 ? 0 : (old?.status ?? 0)),
+          unpackProgress: item.unpacked ? 100 : 0,
+          downloadSpeed: 0,
+          speedValue: 0,
+          sfxValue: "",
+          status: item.unpacked ? 3 : 0,
         });
-      }
-
-      for (const file of version.manifest?.files || []) {
-        if (!map.has(file.name)) {
-          map.set(file.name, {
-            downloadProgress: 0,
-            downloadedFileBytes: 0,
-            totalFileBytes: file.size,
-            unpackProgress: 0,
-            downloadSpeed: 0,
-            speedValue: 0,
-            sfxValue: "",
-            status: 0,
-          });
-        }
       }
 
       // Re-sync the version-level aggregate with the rebuilt map. The speed
@@ -209,7 +208,8 @@ export async function initDownloadListeners() {
       return {
         filesProgress: map,
         downloadedFileBytes: downloadedFilesTotalBytes,
-        downloadProgress: downloadProgressVersion,
+        downloadSpeed: 0,
+        downloadProgress: Math.min(100, downloadProgressVersion),
       };
     });
   }));
@@ -241,27 +241,13 @@ export async function initDownloadListeners() {
   unlisten.set('download-unpack-version', await listen('download-unpack-version', async (event: Event<string>) => {
     const versionName = event.payload;
 
-    // Each post-unpack step is independent cleanup. A failure in one must not
-    // abort the others — otherwise clear_progress_version never runs and the UI
-    // hangs in the "in progress" state (see remove_download_version NotFound bug).
-    try {
-      await invoke<void>("add_installed_version_from_config", { versionName });
-    } catch (e) {
-      console.error("add_installed_version_from_config failed:", e);
-    }
-
-    try {
-      await invoke<void>("remove_download_version", { versionName });
-    } catch (e) {
-      console.error("remove_download_version failed:", e);
-    }
-
-    try {
-      await invoke<void>("clear_progress_version", { versionName });
-    } catch (e) {
-      console.error("clear_progress_version failed:", e);
-    }
-
+    // The Rust command has already committed the installation and config.
+    updateVersionProgress(versionName, () => ({ inProgress: false, isStoped: false }));
+    appConfig.update((cfg) => {
+      const progress_download = { ...cfg.progress_download };
+      delete progress_download[versionName];
+      return { ...cfg, progress_download };
+    });
     removeDownloadState(versionName);
 
     if (localVersions.size() === 0) {

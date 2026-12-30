@@ -3,7 +3,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use base64::Engine as _;
 use bytes::Bytes;
-use futures_util::{Stream, StreamExt};
+use futures_util::Stream;
 use std::collections::HashMap;
 
 use crate::{
@@ -40,65 +40,7 @@ pub async fn __get_blob_direct_url(s: &Gitlab, project_id: &str, blob_sha: &str)
 pub async fn __get_blob_by_url_stream(s: &Gitlab, url: &str, seek: &Option<u64>) -> Result<BlobStreamWithOffset> {
   crate::utils::paths::assert_download_url_allowed(url)?;
 
-  // Only ask for a Range when there is a real resume offset.
-  let resume_from = seek.filter(|bytes| *bytes > 0);
-
-  // Lift the client's 120 s TOTAL deadline for this request: it covers the
-  // response body, so it cut every game-file download off at two minutes no
-  // matter how healthy the connection was. Stalls are caught by the client's
-  // read timeout (gap between chunks); this ceiling is only a backstop.
-  let download_timeout = std::time::Duration::from_secs(crate::consts::DOWNLOAD_TOTAL_TIMEOUT_SECS);
-
-  let response = match resume_from {
-    Some(bytes) => s
-      .get(url)
-      .timeout(download_timeout)
-      .header("Range", format!("bytes={}-", bytes))
-      .send()
-      .await
-      .context("Failed to send blob download request")?,
-    None => s
-      .get(url)
-      .timeout(download_timeout)
-      .send()
-      .await
-      .context("Failed to send blob download request")?,
-  };
-
-  crate::utils::paths::assert_download_url_allowed(response.url().as_str())?;
-
-  if !response.status().is_success() {
-    let status = response.status();
-    let body = response.text().await.unwrap_or_else(|_| "<failed to read response body>".to_string());
-    bail!("__get_blob_by_url_stream, Error API GitLab: {} – {}", status, body);
-  }
-
-  // A server may ignore the Range header and answer 200 with the FULL body.
-  // Appending that body at the resume offset would corrupt the file, so report
-  // the real stream start and let the caller restart from scratch when needed.
-  let stream_start = if let Some(bytes) = resume_from {
-    if response.status() == reqwest::StatusCode::PARTIAL_CONTENT {
-      response
-        .headers()
-        .get(reqwest::header::CONTENT_RANGE)
-        .and_then(|v| v.to_str().ok())
-        .and_then(crate::utils::parse_strings::parse_content_range_start)
-        .unwrap_or(bytes)
-    } else {
-      log::warn!(
-        "__get_blob_by_url_stream: server ignored Range (status {}), stream starts at 0",
-        response.status()
-      );
-      0
-    }
-  } else {
-    0
-  };
-
-  Ok((
-    Box::new(response.bytes_stream().map(|res| res.context("Error reading chunk from response stream"))),
-    stream_start,
-  ))
+  crate::providers::open_blob(s.get(url), *seek).await
 }
 
 pub async fn __tree(s: &Gitlab, repo_id: &str, search_params: HashMap<String, String>) -> Result<Vec<TreeItem>> {
@@ -109,9 +51,7 @@ pub async fn __tree(s: &Gitlab, repo_id: &str, search_params: HashMap<String, St
     url = format!("{}?{}", &url, &params);
   }
 
-  let resp = s
-    .get(&url)
-    .send()
+  let resp = super::rate_limit::send_api(s.get(&url))
     .await
     .with_context(|| format!("Failed to fetch file list of repository {} tree, params: {:?}", &repo_id, &params))?;
 
@@ -191,9 +131,7 @@ pub async fn __get_launcher_bg(s: &Gitlab) -> Result<Vec<u8>> {
 }
 
 pub async fn __get_file_content_size(s: &Gitlab, direct_url: &str) -> Result<u64> {
-  let resp = s
-    .head(direct_url)
-    .send()
+  let resp = super::rate_limit::send_api(s.head(direct_url))
     .await
     .context("Failed to send request to GitLab (__get_file_content_size)")?;
 
@@ -291,7 +229,7 @@ pub async fn __add_binary_file_to_repo(s: &Gitlab, repo_id: &str, file_path: &st
 /// Does `file_path` exist on `branch` (Files API HEAD: 200 / 404).
 pub async fn __repo_file_exists(s: &Gitlab, repo_id: &str, file_path: &str, branch: &str) -> Result<bool> {
   let url = format!("{}/projects/{}/repository/files/{}?ref={}", s.host, repo_id, encode_file_path(file_path), branch);
-  let resp = s.head(&url).send().await.context("Failed to send request to Gitlab (__repo_file_exists)")?;
+  let resp = super::rate_limit::send_api(s.head(&url)).await.context("Failed to send request to Gitlab (__repo_file_exists)")?;
   match resp.status() {
     st if st.is_success() => Ok(true),
     reqwest::StatusCode::NOT_FOUND => Ok(false),
@@ -302,7 +240,7 @@ pub async fn __repo_file_exists(s: &Gitlab, repo_id: &str, file_path: &str, bran
 /// A file of a repo through the Files API (`/raw`): consistent right after a write.
 pub async fn __read_repo_file(s: &Gitlab, repo_id: &str, file_path: &str, branch: &str) -> Result<Option<Vec<u8>>> {
   let url = format!("{}/projects/{}/repository/files/{}/raw?ref={}", s.host, repo_id, encode_file_path(file_path), branch);
-  let resp = s.get(&url).send().await.context("Failed to send request to Gitlab (__read_repo_file)")?;
+  let resp = super::rate_limit::send_api(s.get(&url)).await.context("Failed to send request to Gitlab (__read_repo_file)")?;
   match resp.status() {
     st if st.is_success() => Ok(Some(resp.bytes().await.context("__read_repo_file: body")?.to_vec())),
     reqwest::StatusCode::NOT_FOUND => Ok(None),

@@ -26,7 +26,34 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+const PATCH_SOURCE: &str = ".gw-patch-source.json";
+
+/// Data a tree of changed files cannot express. Travels with a collected
+/// folder, including after a restart or a copy to another build machine.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub(crate) struct PatchSource {
+  pub base_tag: Option<String>,
+  pub deleted_files: Vec<String>,
+  pub commits: BTreeMap<String, String>,
+}
+
+impl PatchSource {
+  pub fn load(dir: &Path) -> Result<Option<Self>> {
+    crate::utils::paths::check_install_path(dir, Path::new(PATCH_SOURCE))?;
+    let path = dir.join(PATCH_SOURCE);
+    if !path.try_exists()? { return Ok(None); }
+    Ok(Some(serde_json::from_slice(&fs::read(path)?)?))
+  }
+
+  fn save(&self, dir: &Path) -> Result<()> {
+    fs::create_dir_all(dir)?;
+    fs::write(dir.join(PATCH_SOURCE), serde_json::to_vec_pretty(self)?)?;
+    Ok(())
+  }
+}
 use uuid::Uuid;
 
 use crate::consts::{FE_DEFAULT_CONFIG_REL_PATH, FE_PATCH_FRAGMENT_STAGING};
@@ -102,7 +129,7 @@ pub struct PatchCollectResult {
 /// Collect mode implied by the source folder: git when any repository root
 /// exists under it (including nested checkouts), folder otherwise.
 pub fn detect_collect_mode(source_dir: &Path) -> CollectMode {
-  if find_git_roots(source_dir).is_empty() {
+  if find_git_roots(source_dir).is_ok_and(|roots| roots.is_empty()) {
     CollectMode::Folder
   } else {
     CollectMode::Git
@@ -112,61 +139,55 @@ pub fn detect_collect_mode(source_dir: &Path) -> CollectMode {
 /// Finds all git repository roots under `base` (including `base` itself).
 /// A repo is a directory containing a `.git` entry (dir for normal repos,
 /// file for submodules). `.git` directories are never descended into.
-pub(crate) fn find_git_roots(base: &Path) -> Vec<PathBuf> {
+fn find_git_roots(base: &Path) -> Result<Vec<PathBuf>> {
   let mut roots: Vec<PathBuf> = Vec::new();
 
   for entry in walkdir::WalkDir::new(base)
     .follow_links(false)
     .into_iter()
     .filter_entry(|e| e.file_name() != ".git")
-    .filter_map(|e| e.ok())
   {
+    let entry = entry?;
     if !entry.file_type().is_dir() {
       continue;
     }
-    if entry.path().join(".git").exists() {
+    if entry.path().join(".git").try_exists()? {
       roots.push(entry.path().to_path_buf());
     }
   }
 
   // Fewer path components first: the main repo before its nested repos.
-  roots.sort_by_key(|p| p.components().count());
-  roots
+  roots.sort_by(|a, b| a.components().count().cmp(&b.components().count()).then_with(|| a.cmp(b)));
+  Ok(roots)
 }
 
-/// Returns the tag reachable from `head` whose target commit has the newest
-/// commit time. Ties are resolved arbitrarily (first found wins).
+// Walk children before parents. Commit timestamps can tie or move backwards,
+// in particular when tags are created in quick succession by automation.
 fn latest_reachable_tag<'repo>(
   repo: &'repo git2::Repository,
   head: &git2::Commit<'repo>,
-) -> Option<(String, git2::Commit<'repo>)> {
-  let tags = repo.tag_names(None).ok()?;
-  let mut best: Option<(i64, String, git2::Commit<'repo>)> = None;
-
-  for name in tags.iter().flatten() {
-    let ref_name = format!("refs/tags/{}", name);
-    let Ok(reference) = repo.find_reference(&ref_name) else { continue };
-    // Annotated tags point to a tag object — peel down to the commit.
-    let Ok(tag_commit) = reference.peel_to_commit() else { continue };
-
-    let is_reachable = tag_commit.id() == head.id()
-      || repo.graph_descendant_of(head.id(), tag_commit.id()).unwrap_or(false);
-    if !is_reachable {
-      continue;
-    }
-
-    let time = tag_commit.time().seconds();
-    match &best {
-      Some((best_time, _, _)) if *best_time >= time => {}
-      _ => best = Some((time, name.to_string(), tag_commit)),
+) -> Result<Option<(String, git2::Commit<'repo>)>> {
+  let mut tags = BTreeMap::new();
+  for name in repo.tag_names(None)?.iter().flatten() {
+    let target = repo.find_reference(&format!("refs/tags/{}", name))?.peel(git2::ObjectType::Any)?;
+    if target.as_commit().is_some() {
+      tags.entry(target.id()).or_insert_with(|| name.to_owned());
     }
   }
-
-  best.map(|(_, name, commit)| (name, commit))
+  if !tags.is_empty() {
+    let mut walk = repo.revwalk()?;
+    walk.set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::TIME)?;
+    walk.push(head.id())?;
+    for id in walk {
+      let id = id?;
+      if let Some(name) = tags.remove(&id) {
+        return Ok(Some((name, repo.find_commit(id)?)));
+      }
+    }
+  }
+  Ok(None)
 }
 
-/// Normalizes a path relative to the game root for the manifest:
-/// forward slashes, lossy.
 fn to_rel_slash(path: &Path) -> String {
   path.to_string_lossy().replace('\\', "/")
 }
@@ -197,11 +218,22 @@ pub struct RepoTagReport {
 ///
 /// `on_repo` is called with each report as soon as its repo is processed
 /// (live progress for the UI); it runs on the calling thread.
-pub fn tag_game_repos(source_dir: &Path, tag_name: &str, on_repo: &dyn Fn(&RepoTagReport)) -> Vec<RepoTagReport> {
+pub(crate) fn tag_game_repos(source_dir: &Path, tag_name: &str, commits: &BTreeMap<String, String>, on_repo: &dyn Fn(&RepoTagReport)) -> Vec<RepoTagReport> {
   let mut reports = Vec::new();
 
-  for repo_dir in find_git_roots(source_dir) {
-    let report = tag_game_repo(&repo_dir, source_dir, tag_name);
+  for (rel, commit) in commits {
+    let repo_dir = if rel.is_empty() {
+      source_dir.to_path_buf()
+    } else {
+      if crate::utils::paths::assert_relative_target(rel).is_err()
+        || crate::utils::paths::check_install_path(source_dir, Path::new(rel)).is_err()
+      {
+        log::warn!("Invalid repository path in patch source: {:?}", rel);
+        continue;
+      }
+      source_dir.join(rel)
+    };
+    let report = tag_game_repo(&repo_dir, source_dir, tag_name, commit);
     on_repo(&report);
     reports.push(report);
   }
@@ -210,7 +242,7 @@ pub fn tag_game_repos(source_dir: &Path, tag_name: &str, on_repo: &dyn Fn(&RepoT
 }
 
 /// Tags and pushes a single repository of [`tag_game_repos`].
-fn tag_game_repo(repo_dir: &Path, source_dir: &Path, tag_name: &str) -> RepoTagReport {
+fn tag_game_repo(repo_dir: &Path, source_dir: &Path, tag_name: &str, commit: &str) -> RepoTagReport {
   let repo_rel_path = repo_dir
     .strip_prefix(source_dir)
     .map(|p| p.to_string_lossy().into_owned())
@@ -232,29 +264,23 @@ fn tag_game_repo(repo_dir: &Path, source_dir: &Path, tag_name: &str) -> RepoTagR
     }
   };
 
-  let head = match repo.head().and_then(|r| r.peel_to_commit()) {
-    Ok(commit) => commit,
+  // The working copy may have advanced during packing or upload.
+  let head = match git2::Oid::from_str(commit).and_then(|oid| repo.find_commit(oid)) {
+    Ok(c) => c,
     Err(e) => {
-      report.message = Some(format!("cannot resolve HEAD: {}", e));
+      report.message = Some(format!("cannot resolve collected commit: {}", e));
       return report;
     }
   };
-
-  let already_tagged = repo.find_reference(&format!("refs/tags/{}", tag_name)).is_ok();
-
-  // No changes since the latest tag (same tree — also covers reverted
-  // commits): nothing of this repo is in the patch, leave it untagged.
-  // Checked after `already_tagged`, so a retry after a failed push still
-  // pushes the tag it created.
-  if !already_tagged {
-    if let Some((base_tag, base_commit)) = latest_reachable_tag(&repo, &head) {
-      if base_commit.id() == head.id() || base_commit.tree_id() == head.tree_id() {
-        report.skipped = true;
-        report.message = Some(format!("no changes since tag '{}'", base_tag));
-        return report;
-      }
+  let reference = format!("refs/tags/{}", tag_name);
+  let already_tagged = match repo.find_reference(&reference) {
+    Ok(r) if r.peel_to_commit().is_ok_and(|c| c.id() == head.id()) => true,
+    Ok(_) => {
+      report.message = Some(format!("tag '{}' points to a different commit", tag_name));
+      return report;
     }
-  }
+    Err(_) => false,
+  };
 
   // Already tagged (e.g. retry after a failed push) — skip creation.
   if already_tagged {
@@ -285,7 +311,7 @@ fn tag_game_repo(repo_dir: &Path, source_dir: &Path, tag_name: &str) -> RepoTagR
   let push = std::process::Command::new("git")
     .arg("-C")
     .arg(repo_dir)
-    .args(["push", "origin", tag_name])
+    .args(["push", "origin", &reference])
     .output();
 
   match push {
@@ -383,7 +409,7 @@ pub fn scan_save_breaking(patch_dir: &Path, deleted_files: &[String]) -> Vec<Str
 fn build_exclude_set(exclude_patterns: &[String]) -> Result<Option<GlobSet>> {
   // The masks of every packing of the launcher (`.git`, caches, dev artifacts — `utils::exclude`) stay, whatever the
   // view sent: a patch of the repo checkout never carries the repo or a cache either.
-  let patterns = crate::utils::exclude::with_defaults(exclude_patterns);
+  let patterns = crate::utils::exclude::game_patterns(exclude_patterns);
 
   let mut builder = GlobSetBuilder::new();
   for pat in &patterns {
@@ -420,6 +446,10 @@ pub fn collect_patch(
 
   let patch_dir = patch_dir_root()?.join(format!("gw-patch-{}", Uuid::new_v4()));
 
+  if fs::canonicalize(patch_dir.parent().unwrap())?.starts_with(fs::canonicalize(&source_dir)?) {
+    bail!("Cannot collect a patch inside its source");
+  }
+  let mut saved = PatchSource::default();
   let mut result = PatchCollectResult {
     patch_dir: patch_dir.to_string_lossy().into_owned(),
     collect_mode: CollectMode::Git,
@@ -435,7 +465,7 @@ pub fn collect_patch(
   };
   let mut fe_fragment: Option<FePatchFragment> = None;
 
-  let repo_dirs = find_git_roots(&source_dir);
+  let repo_dirs = find_git_roots(&source_dir)?;
   if repo_dirs.is_empty() {
     // No git anywhere under the source dir — treat it as a prepared patch tree.
     result.collect_mode = CollectMode::Folder;
@@ -447,6 +477,14 @@ pub fn collect_patch(
       &mut result,
       on_progress,
     )?;
+    if let Some(source) = PatchSource::load(&source_dir)? {
+      result.base_tag = source.base_tag.clone();
+      result.deleted_files = source.deleted_files.clone();
+      result.deleted = result.deleted_files.len() as u32;
+      result.save_breaking_files = scan_save_breaking(&patch_dir, &result.deleted_files);
+      result.breaks_saves = !result.save_breaking_files.is_empty();
+      source.save(&patch_dir)?;
+    }
     log::info!(
       "collect_patch done (folder): changed: {}, deleted: {}, breaks_saves: {}, patch_dir: {:?}",
       result.changed,
@@ -499,12 +537,16 @@ pub fn collect_patch(
       &source_dir,
       &patch_dir,
       &mut result.deleted_files,
+      &mut saved.commits,
       exclude_set.as_ref(),
       &mut fe_fragment,
       &save_breaking_set,
       &mut result.save_breaking_files,
       &on_file,
     );
+    if matches!(report.status, RepoPatchStatus::Error) {
+      bail!("Patch collection failed for '{}': {}", repo_dir.display(), report.message.as_deref().unwrap_or_default());
+    }
     files_done_before += report.changed;
     files_total_before += repo_deltas;
     log::debug!(
@@ -537,7 +579,7 @@ pub fn collect_patch(
   // travels as an ordinary patch file and unpacks straight into the player's
   // `appdata/patches`, where it stays as the record of what this patch
   // changed. The patch tag is not known yet, so it is written under the
-  // staging name; `upload_patch` renames it.
+  // staging name. The packer renders the selected fields in memory.
   if let Some(fragment) = fe_fragment.as_ref().filter(|f| !f.is_empty()) {
     progress(CollectStage::FeFragment, None, repos_total, files_done_before, files_total_before);
     let dir = crate::utils::patch_markers::patches_dir(&patch_dir);
@@ -561,6 +603,12 @@ pub fn collect_patch(
     result.breaks_saves,
     result.patch_dir
   );
+  result.deleted_files.sort();
+  saved.base_tag = result.base_tag.clone();
+  saved.deleted_files = result.deleted_files.clone();
+  if result.changed > 0 || result.deleted > 0 || result.fe_fragment_entries > 0 {
+    saved.save(&patch_dir)?;
+  }
   progress(CollectStage::Done, None, repos_total, files_done_before, files_total_before);
 
   Ok(result)
@@ -607,46 +655,30 @@ fn collect_folder_patch(
 
   progress(CollectStage::Scan, 0, 0);
 
-  // First pass: count files that survive the exclude filter so Copy progress
-  // has a total. WalkDir order is stable enough for a second identical walk.
-  let mut files_total: u32 = 0;
-  for entry in walkdir::WalkDir::new(source_dir).follow_links(false).into_iter().filter_entry(|e| e.file_name() != ".git") {
-    let Ok(entry) = entry else { continue };
-    if !entry.file_type().is_file() {
-      continue;
-    }
-    let rel = match entry.path().strip_prefix(source_dir) {
-      Ok(p) => p.to_path_buf(),
-      Err(_) => continue,
-    };
-    if exclude_set.map_or(false, |s| s.is_match(&rel)) {
-      continue;
-    }
-    files_total += 1;
+  let mut files = Vec::new();
+  for entry in walkdir::WalkDir::new(source_dir).follow_links(false).sort_by_file_name().into_iter()
+    .filter_entry(|e| e.file_name() != ".git" && (e.depth() != 1 || e.file_name() != crate::consts::PATCH_ARCHIVE_DIR)) {
+    let entry = entry?;
+    let rel = entry.path().strip_prefix(source_dir)?;
+    if rel.as_os_str().is_empty() || crate::service::install::reserved(rel) { continue; }
+    // A prepared folder may carry an already finalized settings fragment.
+    let fragment = rel.parent() == Some(crate::utils::patch_markers::patches_dir(Path::new("")).as_path())
+      && rel.to_string_lossy().ends_with(crate::consts::FE_PATCH_FRAGMENT_SUFFIX);
+    if !fragment && excluded(exclude_set, rel) { continue; }
+    if crate::utils::paths::linked_metadata(&entry.metadata()?) { bail!("Linked patch path: {:?}", rel); }
+    if entry.file_type().is_file() { files.push(rel.to_owned()); }
   }
-
+  let files_total = files.len() as u32;
   let mut copied: u32 = 0;
   let last_copy_emit = std::cell::Cell::new(std::time::Instant::now());
-  for entry in walkdir::WalkDir::new(source_dir).follow_links(false).into_iter().filter_entry(|e| e.file_name() != ".git") {
-    let Ok(entry) = entry else { continue };
-    if !entry.file_type().is_file() {
-      continue;
-    }
-    let rel = match entry.path().strip_prefix(source_dir) {
-      Ok(p) => p.to_path_buf(),
-      Err(_) => continue,
-    };
-    if exclude_set.map_or(false, |s| s.is_match(&rel)) {
-      continue;
-    }
-
+  for rel in files {
     note_save_breaking(save_breaking_set, &to_rel_slash(&rel), &mut result.save_breaking_files);
 
     let dest = patch_dir.join(&rel);
     if let Some(parent) = dest.parent() {
       fs::create_dir_all(parent).with_context(|| format!("create {:?}", parent))?;
     }
-    fs::copy(entry.path(), &dest).with_context(|| format!("copy {:?}", entry.path()))?;
+    fs::copy(source_dir.join(&rel), &dest).with_context(|| format!("copy {:?}", rel))?;
 
     copied += 1;
     if last_copy_emit.get().elapsed().as_millis() >= COLLECT_COPY_PROGRESS_THROTTLE_MS {
@@ -708,6 +740,10 @@ fn diff_fe_default_config(repo: &git2::Repository, delta: &git2::DiffDelta<'_>) 
   Ok(faction_patch::diff_configs(&old_text, &new_text))
 }
 
+fn excluded(set: Option<&GlobSet>, rel: &Path) -> bool {
+  crate::service::install::reserved(rel) || set.is_some_and(|s| rel.ancestors().any(|p| s.is_match(p)))
+}
+
 /// Collects tag..HEAD changes of a single repository into the patch folder.
 /// Files matching `exclude_set` (relative to `source_dir`) are silently skipped.
 ///
@@ -719,6 +755,7 @@ fn collect_repo(
   source_dir: &Path,
   patch_dir: &Path,
   deleted_files: &mut Vec<String>,
+  commits: &mut BTreeMap<String, String>,
   exclude_set: Option<&GlobSet>,
   fe_fragment: &mut Option<FePatchFragment>,
   save_breaking_set: &GlobSet,
@@ -758,9 +795,17 @@ fn collect_repo(
     }
   };
 
-  let Some((tag_name, base_commit)) = latest_reachable_tag(&repo, &head) else {
-    report.status = RepoPatchStatus::NoTags;
-    return (report, 0);
+  let (tag_name, base_commit) = match latest_reachable_tag(&repo, &head) {
+    Ok(Some(tag)) => tag,
+    Ok(None) => {
+      report.status = RepoPatchStatus::NoTags;
+      return (report, 0);
+    }
+    Err(e) => {
+      report.status = RepoPatchStatus::Error;
+      report.message = Some(format!("cannot resolve base tag: {}", e));
+      return (report, 0);
+    }
   };
   report.base_tag = tag_name.clone();
 
@@ -801,10 +846,11 @@ fn collect_repo(
 
     // Old side: deleted files and the old path of renames go to the delete list.
     if matches!(status, git2::Delta::Deleted | git2::Delta::Renamed) {
+      if delta.old_file().mode() == git2::FileMode::Commit { continue; }
       if let Some(old_path) = delta.old_file().path() {
         let rel = rel_prefix.join(old_path);
         // Skip files matching exclude patterns.
-        if exclude_set.map_or(false, |s| s.is_match(&rel)) {
+        if excluded(exclude_set, &rel) {
           continue;
         }
         // A deleted level/spawn file breaks saves exactly like a changed one.
@@ -826,6 +872,7 @@ fn collect_repo(
       if let Some(new_path) = delta.new_file().path() {
         let rel = rel_prefix.join(new_path);
 
+        if delta.new_file().mode() == git2::FileMode::Commit || excluded(exclude_set, &rel) { continue; }
         // The mod's reference faction-editor config additionally produces the
         // settings fragment. Only a Modified delta can: on Added there is no
         // previous version to diff against, and shipping the whole reference
@@ -846,21 +893,21 @@ fn collect_repo(
           }
         }
 
-        // Skip files matching exclude patterns.
-        if exclude_set.map_or(false, |s| s.is_match(&rel)) {
-          continue;
+        // Use the object from this exact diff. A dirty checkout (or a
+        // missing worktree file) must not change the package silently.
+        if delta.new_file().mode() == git2::FileMode::Link {
+          report.status = RepoPatchStatus::Error;
+          report.message = Some(format!("Linked patch file: {:?}", rel));
+          return (report, deltas_total);
         }
-
-        // Only files that actually ship can break saves — after the exclude
-        // filter and the on-disk check, same conditions as the copy below.
-        let src = repo_dir.join(new_path);
-        if !src.is_file() {
-          // Committed but missing on disk (e.g. sparse checkout) — skip with a note.
-          report
-            .message
-            .get_or_insert_with(|| "some files are missing on disk and were skipped".to_string());
-          continue;
-        }
+        let blob = match repo.find_blob(delta.new_file().id()) {
+          Ok(blob) => blob,
+          Err(e) => {
+            report.status = RepoPatchStatus::Error;
+            report.message = Some(format!("Cannot read {:?}: {}", rel, e));
+            return (report, deltas_total);
+          }
+        };
         note_save_breaking(save_breaking_set, &to_rel_slash(&rel), save_breaking_files);
 
         let dest = patch_dir.join(&rel);
@@ -871,9 +918,28 @@ fn collect_repo(
             return (report, deltas_total);
           }
         }
-        if let Err(e) = fs::copy(&src, &dest).context("copy patch file") {
+        let write_file = || -> Result<()> {
+          if blob.content().starts_with(b"version https://git-lfs.github.com/spec/v1\n") {
+            // A Git LFS pointer is not the game asset. Accept only the
+            // materialized bytes with the object id from this commit.
+            let oid = std::str::from_utf8(blob.content())?.lines().find_map(|s| s.strip_prefix("oid sha256:"))
+              .context("missing Git LFS object id")?;
+            crate::utils::paths::check_install_path(repo_dir, new_path)?;
+            fs::copy(repo_dir.join(new_path), &dest)?;
+            anyhow::ensure!(crate::utils::hash::sha256_file(&dest, None, None)? == oid, "Git LFS content missing or changed");
+          } else {
+            fs::write(&dest, blob.content())?;
+          }
+          #[cfg(unix)]
+          if delta.new_file().mode() == git2::FileMode::BlobExecutable {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&dest, fs::Permissions::from_mode(0o755))?;
+          }
+          Ok(())
+        };
+        if let Err(e) = write_file() {
           report.status = RepoPatchStatus::Error;
-          report.message = Some(format!("cannot copy {:?}: {}", src, e));
+          report.message = Some(format!("cannot collect {:?}: {}", rel, e));
           return (report, deltas_total);
         }
 
@@ -886,6 +952,8 @@ fn collect_repo(
   // Nothing changed after all (e.g. only mode changes) — treat as no changes.
   if report.changed == 0 && report.deleted == 0 {
     report.status = RepoPatchStatus::NoChanges;
+  } else {
+    commits.insert(to_rel_slash(&rel_prefix), head.id().to_string());
   }
 
   (report, deltas_total)
@@ -894,6 +962,42 @@ fn collect_repo(
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn git_collection_uses_the_nearest_tag_and_committed_content_after_restart() {
+    let root = temp_root("git_source");
+    scopeguard::defer! { let _ = fs::remove_dir_all(&root); };
+    let repo = git2::Repository::init(&root).unwrap();
+    let author = git2::Signature::new("Test", "test@example.org", &git2::Time::new(1_700_000_000, 0)).unwrap();
+    let commit = |name: &str, parent: Option<&git2::Commit>| {
+      let mut tree = repo.treebuilder(None).unwrap();
+      tree.insert(name, repo.blob(name.as_bytes()).unwrap(), 0o100644).unwrap();
+      let tree = repo.find_tree(tree.write().unwrap()).unwrap();
+      let id = repo.commit(Some("HEAD"), &author, &author, name, &tree, &parent.into_iter().collect::<Vec<_>>()).unwrap();
+      repo.find_commit(id).unwrap()
+    };
+    let first = commit("first.ltx", None);
+    repo.tag_lightweight("v1", first.as_object(), false).unwrap();
+    let base = commit("removed.ltx", Some(&first));
+    repo.tag("v2", base.as_object(), &author, "base", false).unwrap();
+    let head = commit("changed.ltx", Some(&base));
+    fs::write(root.join("changed.ltx"), b"dirty").unwrap();
+    let collected = collect_patch(root.clone(), vec![], &|_| {}).unwrap();
+    let dir = PathBuf::from(&collected.patch_dir);
+    scopeguard::defer! { let _ = fs::remove_dir_all(&dir); };
+    assert_eq!(fs::read(dir.join("changed.ltx")).unwrap(), b"changed.ltx");
+    let saved = PatchSource::load(&dir).unwrap().unwrap();
+    assert_eq!(saved.base_tag.as_deref(), Some("v2"));
+    assert_eq!(saved.deleted_files, ["removed.ltx"]);
+    assert_eq!(saved.commits[""], head.id().to_string());
+    let reopened = collect_patch(dir.clone(), vec![], &|_| {}).unwrap();
+    let copy = PathBuf::from(&reopened.patch_dir);
+    scopeguard::defer! { let _ = fs::remove_dir_all(&copy); };
+    assert_eq!(reopened.deleted_files, saved.deleted_files);
+    assert_eq!(reopened.base_tag, saved.base_tag);
+    assert_eq!(reopened.changed, 1);
+  }
+
 
   /// Item 71: exclusion masks must ignore letter case, otherwise `Logs/` and
   /// `_APPDATA_/` slip into the collected patch.

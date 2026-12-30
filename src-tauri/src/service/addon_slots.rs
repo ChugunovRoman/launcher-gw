@@ -401,6 +401,10 @@ struct FsAliases {
   entries: HashMap<String, (String, String)>,
 }
 
+pub(crate) fn app_data_dir(root: &Path) -> PathBuf {
+  FsAliases::load(&root.join(crate::consts::FSGAME_LTX), root).resolve("$app_data_root$", "appdata")
+}
+
 impl FsAliases {
   fn load(fsgame: &Path, game_root: &Path) -> Self {
     let mut entries = HashMap::new();

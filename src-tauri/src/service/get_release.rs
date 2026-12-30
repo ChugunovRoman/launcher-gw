@@ -33,7 +33,7 @@ const RELEASES_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(6
 /// Works for both providers: Gitlab names repos "main_1" (bare),
 /// while Github names them "<prefix>_main_1". Both forms match here.
 pub(crate) fn is_main_repo(name: &str) -> bool {
-  name.starts_with("main_1") || name.ends_with("main_1")
+  name == "main_1" || name.ends_with("_main_1")
 }
 
 fn get_platform_from_name(name: &str) -> ReleasePlatform {
@@ -46,14 +46,22 @@ fn get_platform_from_name(name: &str) -> ReleasePlatform {
   }
 }
 
-/// Build a lightweight ReleaseManifest from index entry fields (no network).
-/// Always returns `Some` — even when size fields are zero (old index format).
-/// This prevents an infinite spinner in the UI when the fallback manifest
-/// fetch also fails (e.g. rate limit).
-/// Build a ReleaseManifest from index entry fields (no network).
-/// Always returns `Some` — even when size fields are zero (old index format).
-/// This prevents an infinite spinner in the UI when the fallback manifest
-/// fetch also fails (e.g. rate limit).
+/// A published release can keep an old compressed_size after replacing
+/// individual parts (Global War Dev on GitLab). Never relax the check for
+/// a short list. Only raise the estimate for a fully described set of files.
+pub(crate) fn compressed_bytes(files: &[crate::handlers::dto::ReleaseManifestFile], declared: u64) -> u64 {
+  use crate::handlers::dto::ManifestFileKind;
+  let mut listed = files.iter().filter(|f| f.kind != ManifestFileKind::Manifest && f.name != MANIFEST_NAME);
+  let total = listed.try_fold(0u64, |sum, f| {
+    if f.size == 0 || !f.sha256.as_deref().is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())) {
+      return None;
+    }
+    sum.checked_add(f.size)
+  });
+  declared.max(total.unwrap_or(0))
+}
+
+/// Build a manifest without a network request if the index has the required fields.
 /// The per-file list comes from the index assets: without it the manifest is
 /// a stub (aggregate sizes only) and the download queue rows show
 /// "0 B / 0 B" for every file that is not currently being downloaded.
@@ -80,15 +88,92 @@ fn manifest_from_index_entry(entry: &ReleaseIndexEntry) -> Option<ReleaseManifes
   Some(ReleaseManifest {
     total_files_count: entry.total_files_count,
     total_size: entry.total_size,
-    compressed_size: entry.compressed_size,
+    compressed_size: compressed_bytes(&files, entry.compressed_size),
     files,
     exe_path: entry.exe_path.clone(),
+    engine: entry.engine.as_ref().map(|e| crate::handlers::dto::EnginePin { version: e.version.clone() }),
     // The official addons and their plugin hashes (11 §8.6): the launcher
     // writes `plugin_sha256` from the manifest of the installed release
     first_party_addons: entry.first_party_addons.clone(),
     first_party_plugins: entry.first_party_plugins.clone(),
     ..ReleaseManifest::default()
   })
+}
+
+/// Resolve payloads by name, never by position. The index is sometimes
+/// synthesized from the assets themselves, so check the independent total too.
+pub(crate) fn validated_assets(assets: &[ReleaseAssetGit], manifest: Option<&ReleaseManifest>) -> Result<Vec<ReleaseAssetGit>, String> {
+  use crate::handlers::dto::ManifestFileKind;
+  use crate::utils::paths::{safe_download_join, assert_relative_target};
+  let mut seen = std::collections::HashSet::new();
+  let mut raw_targets = std::collections::HashSet::new();
+  let mut result = Vec::new();
+  let mut bytes = 0u64;
+  let files = manifest.map(|m| m.files.as_slice()).unwrap_or_default();
+  for asset in assets {
+    let entry = files.iter().find(|f| f.name == asset.name);
+    if asset.name == MANIFEST_NAME || entry.is_some_and(|f| f.kind == ManifestFileKind::Manifest) {
+      continue;
+    }
+    safe_download_join(Path::new("."), &asset.name)?;
+    let key = asset.name.to_lowercase();
+    if !seen.insert(key.clone()) || !seen.insert(format!("{key}.part")) || !seen.insert(format!("{key}.asset")) {
+      return Err(format!("Duplicate release file: {}", asset.name));
+    }
+    let mut asset = asset.clone();
+    if let Some(f) = entry {
+      if f.size != 0 {
+        if asset.size != 0 && asset.size != f.size {
+          return Err(format!("Release size changed for {}", f.name));
+        }
+        asset.size = f.size;
+      }
+      if f.kind == ManifestFileKind::Raw {
+        let target = f.target.as_deref().filter(|s| !s.is_empty()).unwrap_or(&f.name).replace('\\', "/");
+        assert_relative_target(&target)?;
+        if !raw_targets.insert(target.to_lowercase()) {
+          return Err(format!("Duplicate release target: {}", target));
+        }
+        if crate::service::install::reserved(Path::new(&target)) {
+          return Err(format!("Reserved release target: {}", target));
+        }
+      }
+    } else if !files.is_empty() {
+      return Err(format!("Unexpected release file: {}", asset.name));
+    }
+    bytes = bytes.checked_add(asset.size).ok_or("release size overflow")?;
+    result.push(asset);
+  }
+  let expected: Vec<_> = files.iter().filter(|f| f.kind != ManifestFileKind::Manifest && f.name != MANIFEST_NAME).collect();
+  if (!files.is_empty() && (expected.len() != result.len() || expected.iter().any(|f| !result.iter().any(|a| a.name == f.name))))
+    || manifest.is_some_and(|m| m.compressed_size > 0 && bytes != compressed_bytes(&m.files, m.compressed_size)) {
+    return Err(ERR_RELEASE_ASSETS_SHRUNK.into());
+  }
+  if result.is_empty() && !manifest.is_some_and(|m| !m.deleted_files.is_empty() || m.engine.is_some()) {
+    return Err(ERR_RELEASE_NO_ASSETS.into());
+  }
+  Ok(result)
+}
+
+/// Reject an incomplete pack before changing the remote release or its manifest.
+pub(crate) fn validate_package(dir: &std::path::Path, manifest: &ReleaseManifest) -> Result<(), String> {
+  use crate::providers::dto::{ReleaseAssetGit, ReleasePlatform};
+  let mut assets = Vec::new();
+  for file in &manifest.files {
+    let path = crate::utils::paths::safe_download_join(dir, &file.name)?;
+    let meta = std::fs::symlink_metadata(&path).map_err(|e| format!("{}: {}", file.name, e))?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() != file.size || file.name.eq_ignore_ascii_case(MANIFEST_NAME)
+      || file.kind == crate::handlers::dto::ManifestFileKind::Manifest {
+      return Err(format!("Invalid local release file: {}", file.name));
+    }
+    assets.push(ReleaseAssetGit {
+      name: file.name.clone(), size: meta.len(), platform: ReleasePlatform::Windows, download_link: String::new(),
+    });
+  }
+  if crate::service::get_release::validated_assets(&assets, Some(manifest))?.is_empty() {
+    return Err(crate::consts::ERR_RELEASE_NO_ASSETS.into());
+  }
+  Ok(())
 }
 
 /// Infrastructure repositories that must never be shown as a game version.
@@ -345,7 +430,8 @@ impl ServiceGetRelease for Service {
             std::time::Duration::from_secs(crate::consts::CACHE_TTL_RAW_FILE_SECS),
         )
         .await?;
-        let manifest: ReleaseManifest = serde_json::from_slice(&cached.bytes)?;
+        let mut manifest: ReleaseManifest = serde_json::from_slice(&cached.bytes)?;
+        manifest.compressed_size = compressed_bytes(&manifest.files, manifest.compressed_size);
         return Ok(manifest);
       }
     }
@@ -364,7 +450,8 @@ impl ServiceGetRelease for Service {
       project.name.clone()
     };
     let bytes = api.get_file_raw(&project_id, MANIFEST_NAME).await?;
-    let manifest: ReleaseManifest = serde_json::from_slice(&bytes)?;
+    let mut manifest: ReleaseManifest = serde_json::from_slice(&bytes)?;
+    manifest.compressed_size = compressed_bytes(&manifest.files, manifest.compressed_size);
 
     Ok(manifest)
   }

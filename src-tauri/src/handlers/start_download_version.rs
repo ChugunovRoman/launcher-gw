@@ -43,6 +43,20 @@ impl CancelHandle {
     self.flag.load(std::sync::atomic::Ordering::SeqCst)
   }
 
+  /// Only wrap read-only network work. Dropping a pending request also
+  /// interrupts a rate-limit sleep, even before download workers start.
+  pub(crate) async fn wait_for<F: std::future::Future>(&self, read: F) -> Result<F::Output, String> {
+    let mut rx = self.subscribe();
+    if self.is_cancelled() {
+      return Err(crate::consts::ERR_USER_CANCELLED.into());
+    }
+    tokio::select! {
+      biased;
+      _ = rx.recv() => Err(crate::consts::ERR_USER_CANCELLED.into()),
+      result = read => Ok(result),
+    }
+  }
+
   pub fn subscribe(&self) -> broadcast::Receiver<()> {
     self.tx.subscribe()
   }
@@ -59,6 +73,11 @@ pub async fn cancel_download_version(channel_map: tauri::State<'_, CancelMap>, r
   let handle = crate::utils::locks::lock(&channel_map).get(&releaseName).cloned();
   if let Some(handle) = handle {
     handle.cancel();
+    // Stop removes files as soon as this command returns. Wait for the
+    // owner to finish its blocking work and release this exact session.
+    while crate::utils::locks::lock(&channel_map).get(&releaseName).is_some_and(|h| Arc::ptr_eq(&h.flag, &handle.flag)) {
+      tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
   }
 
   Ok(())
@@ -192,7 +211,7 @@ pub async fn start_download_version(
   // A reinstall over an installed version must not race its patch install,
   // verify or engine operation (a game session of another version is fine).
   if let Some(reason) =
-    crate::handlers::engine::version_busy_reason(&app, &versionName, &[crate::handlers::engine::BusyKind::Game]).await
+    crate::handlers::engine::version_busy_reason(&app, &versionName, &[crate::handlers::engine::BusyKind::OtherGames]).await
   {
     return Err(reason.to_string());
   }
@@ -209,9 +228,12 @@ pub async fn start_download_version(
   // to by the workers.
   let cancel = CancelHandle::new();
   let cancel_flag_for_guard = cancel.flag.clone();
-  let mut rx = cancel.subscribe();
   {
-    crate::utils::locks::lock(&channel_map).insert(versionName.clone(), cancel.clone());
+    let mut map = crate::utils::locks::lock(&channel_map);
+    if map.contains_key(&versionName) {
+      return Err(crate::consts::ERR_DOWNLOAD_ALREADY_RUNNING.into());
+    }
+    map.insert(versionName.clone(), cancel.clone());
   }
   // Удаляем запись после завершения (успешного или нет)
   scopeguard::defer! {
@@ -225,6 +247,9 @@ pub async fn start_download_version(
 
   let cfg = app_config.lock().await.clone();
 
+  if cfg.progress_download.contains_key(&versionName) {
+    return Err("DOWNLOAD_RESUME_REQUIRED".into());
+  }
   let selected_version = cfg
     .versions
     .iter()
@@ -253,6 +278,8 @@ pub async fn start_download_version(
   };
 
   let mut version = VersionProgress {
+    publishing: None,
+    repair: false,
     id: selected_version.id,
     name: selected_version.name.clone(),
     path: selected_version.path.clone(),
@@ -278,27 +305,22 @@ pub async fn start_download_version(
     },
   );
 
-  let download_dir = Path::new(&version.download_path);
-  std::fs::create_dir_all(&download_dir)
-    .with_context(|| format!("Failed to create output download directory: {:?}", download_dir))
-    .map_err(|e| {
-      log_full_error(&e);
-      e.to_string()
-    })?;
-
-  let release = {
-    let service_guard = service.lock().await;
-    service_guard
+  let metadata = cancel.wait_for(async { service.lock().await.for_install() }).await?;
+  let release = cancel.wait_for(async {
+    version.manifest = Some(metadata.get_release_manifest(&selected_version.name).await
+      .or_else(|e| version.manifest.clone().filter(|m| !m.files.is_empty()).ok_or(e))
+      .map_err(|e| e.to_string())?);
+    metadata
       .get_main_release(&selected_version.name)
       .await
       .context("Failed to get main release files")
       .map_err(|e| {
         log_full_error(&e);
         e.to_string()
-      })?
-  };
+      })
+  }).await??;
 
-  if rx.try_recv().is_ok() {
+  if cancel.is_cancelled() {
     log::info!("Download task '{}' was cancelled", &versionName);
     return Err(crate::consts::ERR_USER_CANCELLED.to_string());
   }
@@ -316,7 +338,7 @@ pub async fn start_download_version(
   // installed by the pipeline's engine stage once the game files are in
   // place (`download_worker::install_engine_stage`). The request is saved
   // with the progress, so a resume installs the same engine.
-  let engine_pin = selected_version
+  let engine_pin = version
     .manifest
     .as_ref()
     .and_then(|m| m.engine.as_ref())
@@ -324,15 +346,19 @@ pub async fn start_download_version(
     .or_else(|| release.engine.as_ref().map(|e| e.version.clone()))
     .filter(|s| !s.is_empty());
   let edition = engine_edition.unwrap_or_else(|| crate::utils::engine::edition_or_default(selected_version.engine_edition.as_deref()));
-  version.engine = plan_engine_install(service.inner(), &versionName, engine_pin, edition, engineSymbols.unwrap_or(false)).await?;
+  version.engine = cancel.wait_for(plan_engine_install(service.inner(), &versionName, engine_pin, edition, engineSymbols.unwrap_or(false))).await??;
   log::info!("start_download_version '{}': engine request {:?}", &versionName, &version.engine);
 
-  if rx.try_recv().is_ok() {
+  if cancel.is_cancelled() {
     log::info!("Download task '{}' was cancelled", &versionName);
     return Err(crate::consts::ERR_USER_CANCELLED.to_string());
   }
 
-  version.total_file_count = release.assets.len() as u32;
+  let assets = crate::service::get_release::validated_assets(&release.assets, version.manifest.as_ref())?;
+  if assets.is_empty() || assets.iter().any(|a| a.size == 0) {
+    return Err(crate::consts::ERR_RELEASE_NO_ASSETS.into());
+  }
+  version.total_file_count = assets.len() as u32;
 
   let _ = app.emit(
     "download-version",
@@ -346,7 +372,7 @@ pub async fn start_download_version(
     },
   );
 
-  for file in &release.assets {
+  for file in &assets {
     let mut fp = FileProgress {
       id: file.name.clone(),
       download_link: file.download_link.clone(),
@@ -358,6 +384,7 @@ pub async fn start_download_version(
       sha256: None,
       kind: ManifestFileKind::Zip,
       target: None,
+      repair_entries: None,
       net_retries: 0,
       verify_retries: 0,
       last_error: None,
@@ -366,15 +393,23 @@ pub async fn start_download_version(
     version.files.insert(file.name.clone(), fp);
   }
 
-  if rx.try_recv().is_ok() {
+  if cancel.is_cancelled() {
     log::info!("Download task '{}' was cancelled", &versionName);
     return Err(crate::consts::ERR_USER_CANCELLED.to_string());
   }
 
   {
     let mut config_guard = app_config.lock().await;
+    if config_guard.progress_download.contains_key(&version.name) {
+      return Err(crate::consts::ERR_DOWNLOAD_ALREADY_RUNNING.into());
+    }
+    let dir = crate::service::install::prepare(Path::new(&installPath), Path::new(&downloadPath), false)?;
+    version.download_path = dir.to_string_lossy().into_owned();
     config_guard.progress_download.insert(version.name.clone(), version.clone());
     config_guard.save().map_err(|e| {
+      config_guard.progress_download.remove(&version.name);
+      let _ = crate::service::install::cleanup_downloads(&version);
+      let _ = crate::service::install::cleanup_cancelled(&version);
       log_full_error(&e);
       e.to_string()
     })?;
@@ -384,6 +419,7 @@ pub async fn start_download_version(
     .files
     .values()
     .map(|f| DownlaodFileStat {
+      total_size: f.total_size,
       name: f.name.clone(),
       unpacked: false,
       size: Some(0),
@@ -407,10 +443,7 @@ pub async fn start_download_version(
   // The download queue is the full file list; nothing to post-process upfront.
   let files_to_download: Vec<FileProgress> = version.files.values().cloned().collect();
 
-  let api_client = {
-    let service_guard = service.lock().await;
-    service_guard.api_client.clone()
-  };
+  let api_client = metadata.api_client;
 
   crate::service::download_worker::run_version_pipeline(
     &app,

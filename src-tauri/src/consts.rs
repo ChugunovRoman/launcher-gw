@@ -133,8 +133,8 @@ pub const MAX_DOWNLOAD_RETRIES: u32 = 5;
 /// the resume point forward — which is what an unstable connection needs, but on its
 /// own it lets a server that hands over a byte and drops retry forever.
 pub const MAX_DOWNLOAD_ATTEMPTS_PER_FILE: u32 = 60;
-/// Size/hash mismatches of a completed download.
-pub const MAX_VERIFY_RETRIES: u32 = 3;
+/// Complete copies checked per file, including the first one.
+pub const MAX_VERIFY_ATTEMPTS: u32 = 3;
 /// Asset hash mismatches detected on the server after an upload.
 pub const MAX_UPLOAD_VERIFY_RETRIES: u32 = 3;
 
@@ -178,6 +178,7 @@ pub const ERR_EXPORT_NOT_LTX: &str = "EXPORT_NOT_LTX";
 // Per-file error codes carried by the `download-version-file-error` event.
 pub const FILE_ERR_HASH_MISMATCH: &str = "HASH_MISMATCH";
 pub const FILE_ERR_SIZE_MISMATCH: &str = "SIZE_MISMATCH";
+pub const FILE_ERR_WRITE: &str = "WRITE_FAILED";
 pub const FILE_ERR_NETWORK: &str = "NETWORK";
 pub const FILE_ERR_UNPACK_FAILED: &str = "UNPACK_FAILED";
 pub const FILE_ERR_COPY_FAILED: &str = "COPY_FAILED";

@@ -66,6 +66,7 @@ pub fn register_handlers(app: Builder<Wry>) -> Builder<Wry> {
     handlers::service::get_provider_ids,
     handlers::service::get_startup_state,
     handlers::service::check_available_disk_space,
+    handlers::service::download_space,
     handlers::service::remove_download_version,
     handlers::service::remove_install_dir,
     handlers::service::move_version,
@@ -99,6 +100,7 @@ pub fn register_handlers(app: Builder<Wry>) -> Builder<Wry> {
     handlers::release::get_release_assets_sha,
     handlers::upload_v2::upload_v2_release,
     handlers::upload_v2::cancel_upload,
+    handlers::upload_v2::discard_upload_progress,
     handlers::upload_v2::continue_upload_v2,
     // patches (developer: collect & upload)
     handlers::patches::collect_patch,
@@ -245,6 +247,7 @@ pub fn register_handlers(app: Builder<Wry>) -> Builder<Wry> {
     crate::service::pack_snapshot::pending_game_snapshots,
     crate::service::pack_snapshot::retry_game_snapshot,
     handlers::compress::extract_archive,
+    handlers::compress::unpack_package,
     // permissions
     handlers::permissions::allow_pack_mod,
     // updater

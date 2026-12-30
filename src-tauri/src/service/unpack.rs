@@ -2,6 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use zip::ZipArchive;
+use crate::service::archive_index::Extraction;
 
 use crate::consts::{UNPACK_EXTRACTED_LOG_LIMIT, UNPACK_SKIPPED_LOG_LIMIT};
 
@@ -60,7 +61,14 @@ impl ServiceUnpacker {
   ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let callback = self.callback.clone();
     let mut progress = |done: usize, total: usize| (callback)(release_name, file_name, done, total);
-    extract_archive(file_name, file_path, extract_to, skip_mod_files, &mut progress, None, None)
+    extract_archive(file_name, file_path, extract_to, skip_mod_files, &mut progress, None, None, None, None)
+  }
+
+  pub(crate) fn extract_download(
+    &self, release: &str, name: &str, path: &Path, dest: &Path, cancelled: Option<&std::sync::atomic::AtomicBool>, job: Extraction,
+  ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let mut progress = |done, total| (self.callback)(release, name, done, total);
+    extract_archive(name, path, dest, false, &mut progress, None, None, cancelled, Some(job))
   }
 
   /// [`Self::extract_zip`] of an archive the user picked (an addon from a `.zip`): the bytes actually unpacked are
@@ -77,7 +85,7 @@ impl ServiceUnpacker {
   ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let callback = self.callback.clone();
     let mut progress = |done: usize, total: usize| (callback)(release_name, file_name, done, total);
-    extract_archive(file_name, file_path, extract_to, false, &mut progress, None, Some(max_bytes))
+    extract_archive(file_name, file_path, extract_to, false, &mut progress, None, Some(max_bytes), None, None)
   }
 }
 
@@ -94,16 +102,23 @@ fn extract_archive(
   progress: &mut dyn FnMut(usize, usize),
   written: Option<&mut Vec<String>>,
   max_bytes: Option<u64>,
+  cancelled: Option<&std::sync::atomic::AtomicBool>,
+  job: Option<Extraction>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
   let mut extracted = ExtractedFiles::default();
-  let result = extract_archive_inner(file_name, file_path, extract_to, skip_mod_files, progress, written, &mut extracted, max_bytes);
+  let mut job = job;
+  let result = extract_archive_inner(file_name, file_path, extract_to, skip_mod_files, progress, written, &mut extracted, max_bytes, cancelled, job.as_mut());
 
   if let Err(ref e) = result {
     log::error!("Failed to extract {:?} into {:?}: {}", file_path, extract_to, e);
     log_extracted_files(extract_to, &extracted);
   }
 
-  result
+  result?;
+  if let Some(job) = job {
+    job.finish()?;
+  }
+  Ok(())
 }
 
 fn extract_archive_inner(
@@ -115,6 +130,8 @@ fn extract_archive_inner(
   mut written: Option<&mut Vec<String>>,
   extracted: &mut ExtractedFiles,
   max_bytes: Option<u64>,
+  cancelled: Option<&std::sync::atomic::AtomicBool>,
+  mut job: Option<&mut Extraction>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
   let file = fs::File::open(file_path)?;
   let mut archive = ZipArchive::new(file)?;
@@ -128,10 +145,8 @@ fn extract_archive_inner(
   // The bytes unpacked so far (`max_bytes`)
   let mut unpacked: u64 = 0;
 
-  // Empty archive — signal completion so the UI does not stay stuck at "unpacking".
   if total_files == 0 {
-    progress(1, 1);
-    return Ok(());
+    return Err(format!("empty archive: {}", file_name).into());
   }
 
   // ~2 Hz throttle, same policy as the download progress in `ServiceFiles`:
@@ -143,6 +158,9 @@ fn extract_archive_inner(
   let mut last_emit = std::time::Instant::now();
 
   for i in 0..total_files {
+    if cancelled.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
+      return Err(crate::consts::ERR_USER_CANCELLED.into());
+    }
     // Первый вызов — сразу (иначе прогресс стоит на нуле до 500 мс),
     // дальше не чаще PROGRESS_EMIT_INTERVAL.
     if i == 0 || last_emit.elapsed() >= PROGRESS_EMIT_INTERVAL {
@@ -151,12 +169,23 @@ fn extract_archive_inner(
     }
 
     let mut file = archive.by_index(i)?;
+    if file.is_symlink() || file.name().replace('\\', "/").split('/').any(|part| part == "..") {
+      return Err(format!("unsafe archive entry: {}", file.name()).into());
+    }
 
     // Plan §4.7: engine archives must never write over mod-owned files —
     // the mod ships its own `fsgame.ltx`, `patches/` and `utils/` content.
     // Only target-set (engine) zips get this denylist; game zips extract
     // into the install root unchanged.
-    if skip_mod_files && is_denied_engine_entry(file.name()) {
+    let normalized = file.name().replace('\\', "/");
+    let normalized = normalized.trim_start_matches("./");
+    if normalized.is_empty() && file.is_dir() {
+      continue;
+    }
+    if crate::service::install::reserved(Path::new(normalized)) {
+      return Err(format!("reserved archive entry: {}", file.name()).into());
+    }
+    if skip_mod_files && is_denied_engine_entry(normalized) {
       let name = file.name().to_string();
       log::warn!("Skipping mod-owned entry '{}' from engine archive '{}'", &name, file_name);
       skipped.push(name);
@@ -167,6 +196,7 @@ fn extract_archive_inner(
     let rel_name: String;
     let outpath = match file.enclosed_name() {
       Some(path) => {
+        let path = path.strip_prefix(".").unwrap_or(&path);
         // Validate each path component for Windows-illegal characters and
         // reserved device names (CON, NUL, COM1 …).
         if !is_safe_path(&path) {
@@ -176,14 +206,15 @@ fn extract_archive_inner(
           continue;
         }
         rel_name = path.to_string_lossy().replace('\\', "/");
+        if let Some(job) = job.as_deref_mut() {
+          if !job.select(&rel_name, file.is_dir()) {
+            continue;
+          }
+        }
+        crate::utils::paths::check_install_path(extract_to, &path)?;
         extract_to.join(path)
       }
-      None => {
-        let name = file.name().to_string();
-        log::warn!("Skipping suspicious archive entry: {}", &name);
-        skipped.push(name);
-        continue;
-      }
+      None => return Err(format!("invalid archive entry: {}", file.name()).into()),
     };
 
     // Используем встроенный метод is_dir() вместо проверки на '/'
@@ -197,35 +228,24 @@ fn extract_archive_inner(
         }
       }
 
-      // Remove read-only attribute so File::create does not fail midway
-      // through extraction (leaving a half-updated install).
-      if outpath.exists() {
-        let mut perms = fs::metadata(&outpath)?.permissions();
-        if perms.readonly() {
-          perms.set_readonly(false);
-          fs::set_permissions(&outpath, perms)?;
+      // Never truncate an existing game file before decompression and CRC
+      // validation succeed. Use a sibling so the final rename is on one volume.
+      // The private staging tree has exactly one post-process worker. Its
+      // scratch file must be reused after a crash, never published with the
+      // game. A legacy or repair destination can contain unrelated files.
+      let pending = if cancelled.is_some() && extract_to.file_name().and_then(|s| s.to_str())
+        .and_then(|s| s.strip_prefix(".gw-stage-")).is_some_and(|id| uuid::Uuid::parse_str(id).is_ok()) {
+        let path = extract_to.join(".gw-unpack.tmp");
+        if path.try_exists()? {
+          fs::remove_file(&path)?;
         }
-      }
-
-      // Retry file creation up to 3 times on transient permission errors
-      let mut outfile = None;
-      let mut last_err = None;
-      for attempt in 0..3u32 {
-        match fs::File::create(&outpath) {
-          Ok(f) => { outfile = Some(f); break; }
-          Err(e) => {
-            if attempt < 2 {
-              log::warn!("File::create attempt {} failed for {:?}: {}", attempt + 1, outpath, e);
-              std::thread::sleep(std::time::Duration::from_millis(100 * (attempt as u64 + 1)));
-            }
-            last_err = Some(e);
-          }
-        }
-      }
-      let mut outfile = outfile.ok_or_else(|| {
-        let e = last_err.unwrap();
-        format!("Failed to create {:?}: {}", outpath, e)
-      })?;
+        path
+      } else {
+        outpath.with_file_name(format!(".gw-{}.tmp", uuid::Uuid::new_v4()))
+      };
+      let _cleanup = scopeguard::guard(&pending, |p| { let _ = fs::remove_file(p); });
+      let mut outfile = fs::File::create_new(&pending)
+        .map_err(|e| format!("Failed to create {:?}: {}", outpath, e))?;
 
       // Name the file in the error: a bare `?` here reported only "disk full"
       // or "access denied" with no way to tell which entry died.
@@ -236,15 +256,23 @@ fn extract_archive_inner(
           let rest = cap.saturating_sub(unpacked);
           std::io::copy(&mut std::io::Read::take(&mut file, rest.saturating_add(1)), &mut outfile)
         }
-        None => std::io::copy(&mut file, &mut outfile),
+        None => match job.as_deref_mut() {
+          Some(job) => job.copy(&rel_name, &mut file, &mut outfile),
+          None => std::io::copy(&mut file, &mut outfile),
+        },
       }
       .map_err(|e| format!("Failed to write {:?} (archive entry '{}'): {}", outpath, entry_name, e))?;
       unpacked = unpacked.saturating_add(copied);
       if let Some(cap) = max_bytes.filter(|cap| unpacked > *cap) {
-        extracted.push(outpath.to_string_lossy().into_owned());
         return Err(format!("the archive unpacks to more than {} bytes (stopped at '{}')", cap, entry_name).into());
       }
 
+      if copied != file.size() {
+        return Err(format!("wrong size for '{}': {} of {} bytes", entry_name, copied, file.size()).into());
+      }
+      drop(outfile);
+      replace_file(&pending, &outpath)?;
+      scopeguard::ScopeGuard::into_inner(_cleanup);
       extracted.push(outpath.to_string_lossy().into_owned());
       if let Some(list) = written.as_deref_mut() {
         list.push(rel_name.clone());
@@ -256,7 +284,7 @@ fn extract_archive_inner(
     {
       use std::os::unix::fs::PermissionsExt;
       if let Some(mode) = file.unix_mode() {
-        fs::set_permissions(&outpath, fs::Permissions::from_mode(mode))?;
+        fs::set_permissions(&outpath, fs::Permissions::from_mode(mode & 0o777))?;
       }
     }
   }
@@ -280,6 +308,10 @@ fn extract_archive_inner(
     );
   }
 
+  if extracted.total == 0 && !skip_mod_files {
+    return Err(format!("no usable files in archive: {}", file_name).into());
+  }
+
   // Финальный вызов callback
   progress(total_files, total_files);
   log::info!(
@@ -288,6 +320,33 @@ fn extract_archive_inner(
   );
 
   Ok(())
+}
+
+pub(crate) fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
+  #[cfg(windows)]
+  let old = fs::symlink_metadata(to).ok().filter(|m| m.is_file() && m.permissions().readonly());
+  #[cfg(windows)]
+  if let Some(meta) = &old {
+    let mut perms = meta.permissions();
+    perms.set_readonly(false);
+    fs::set_permissions(to, perms)?;
+  }
+  for attempt in 0..3 {
+    match fs::rename(from, to) {
+      Ok(()) => return Ok(()),
+      Err(e) if attempt < 2 && e.kind() == std::io::ErrorKind::PermissionDenied => {
+        std::thread::sleep(std::time::Duration::from_millis(100 * (attempt + 1)));
+      }
+      Err(e) => {
+        #[cfg(windows)]
+        if let Some(meta) = old {
+          let _ = fs::set_permissions(to, meta.permissions());
+        }
+        return Err(std::io::Error::new(e.kind(), format!("replace {:?}: {}", to, e)));
+      }
+    }
+  }
+  unreachable!()
 }
 
 /// Dump what already landed on disk so a broken install can be cleaned up by
@@ -339,7 +398,7 @@ fn extract_engine_zips(zips: &[PathBuf], dest: &Path, progress: EngineExtractPro
   for zip in zips {
     let label = zip.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let mut on_progress = |done: usize, total: usize| progress(&label, done, total);
-    extract_archive(&label, zip, dest, true, &mut on_progress, Some(&mut written), None)
+    extract_archive(&label, zip, dest, true, &mut on_progress, Some(&mut written), None, None, None)
       .map_err(|e| anyhow::anyhow!("extract '{}': {}", label, e))?;
   }
   written.sort();
@@ -391,7 +450,7 @@ pub(crate) fn install_engine_dir_atomic(
     }
     state.symbols = extract_engine_zips(symbols_zips, &staging, progress)?;
     if !staging.join(crate::utils::resources::game_exe()).is_file() {
-      log::warn!("Engine archives of {:?} carry no {}", engine_dir, crate::utils::resources::game_exe());
+      anyhow::bail!("Engine archives of {:?} carry no {}", engine_dir, crate::utils::resources::game_exe());
     }
     crate::utils::engine::write_engine_state(&staging, state)
   })();
@@ -569,6 +628,38 @@ mod tests {
   }
 
   #[test]
+  fn verified_zip_records_member_hashes_and_only_repairs_requested_files() {
+    use sha2::{Digest, Sha256};
+    let root = temp_root("repair");
+    let archive = make_zip(&root.join("data.zip"), &[("./gamedata/a", b"asset"), ("gamedata/b", b"base")]);
+    let index = root.join("index");
+    let dest = root.join(format!(".gw-stage-{}", uuid::Uuid::new_v4()));
+    fs::create_dir(&dest).unwrap();
+    fs::write(dest.join(".gw-unpack.tmp"), b"aborted").unwrap();
+    let sha = format!("{:x}", Sha256::digest(fs::read(&archive).unwrap()));
+    let svc = ServiceUnpacker::new(|_, _, _, _| {});
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let extract = |wanted| svc.extract_download("v", "data.zip", &archive, &dest, Some(&stop),
+      Extraction::new(Some(index.clone()), Some(&sha), wanted));
+    extract(None).unwrap();
+    assert!(!dest.join(".gw-unpack.tmp").exists());
+    let members = crate::service::archive_index::read(&index, &sha).unwrap();
+    assert_eq!(members.len(), 2);
+    assert_eq!(members[0].path, "gamedata/a");
+    assert_eq!(members[0].sha256, format!("{:x}", Sha256::digest(b"asset")));
+    fs::write(dest.join("gamedata/a"), b"broken").unwrap();
+    fs::write(dest.join("gamedata/b"), b"patched").unwrap();
+    extract(Some(vec!["gamedata/a".into()])).unwrap();
+    assert_eq!(fs::read(dest.join("gamedata/a")).unwrap(), b"asset");
+    assert_eq!(fs::read(dest.join("gamedata/b")).unwrap(), b"patched");
+    assert_eq!(crate::service::archive_index::read(&index, &sha).unwrap().len(), 2);
+    assert!(extract(Some(vec!["missing".into()])).is_err());
+    assert!(extract(Some(Vec::new())).is_err());
+    assert_eq!(fs::read(dest.join("gamedata/b")).unwrap(), b"patched");
+    let _ = fs::remove_dir_all(&root);
+  }
+
+  #[test]
   fn a_capped_extraction_counts_the_bytes_written() {
     let root = temp_root("capped");
     let zip = make_zip(&root.join("addon.zip"), &[("addon.ltx", &[b'a'; 60]), ("gamedata/x.ltx", &[b'b'; 40])]);
@@ -604,26 +695,76 @@ mod tests {
   }
 
   #[test]
+  fn archive_accepts_dot_prefix_but_rejects_launcher_state() {
+    let root = temp_root("prefix");
+    let svc = ServiceUnpacker::new(|_, _, _, _| {});
+    let zip = make_zip(&root.join("data.zip"), &[("././bin/library.dll", b"one"), ("./fsgame.ltx", b"mod")]);
+    svc.extract_zip("v", "data.zip", &zip, &root, true).unwrap();
+    assert_eq!(fs::read(root.join("bin/library.dll")).unwrap(), b"one");
+    assert!(!root.join("fsgame.ltx").exists());
+    let zip = make_zip(&root.join("state.zip"), &[("./.gw-install", b"replace")]);
+    assert!(svc.extract_zip("v", "state.zip", &zip, &root, false).is_err());
+    assert!(!root.join(".gw-install").exists());
+    fs::remove_dir_all(root).unwrap();
+  }
+
+  #[test]
+  fn a_crc_failure_preserves_the_previous_file() {
+    use std::io::Write;
+    let root = temp_root("crc");
+    let zip = root.join("data.zip");
+    let mut z = zip::ZipWriter::new(fs::File::create(&zip).unwrap());
+    z.start_file("level.bin", zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored)).unwrap();
+    z.write_all(b"payload").unwrap();
+    z.finish().unwrap();
+    let mut bytes = fs::read(&zip).unwrap();
+    let pos = bytes.windows(7).position(|w| w == b"payload").unwrap();
+    bytes[pos] ^= 1;
+    fs::write(&zip, bytes).unwrap();
+    fs::write(root.join("level.bin"), b"original").unwrap();
+    let svc = ServiceUnpacker::new(|_, _, _, _| {});
+    assert!(svc.extract_zip("v", "data.zip", &zip, &root, false).is_err());
+    assert_eq!(fs::read(root.join("level.bin")).unwrap(), b"original");
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
+    fs::remove_dir_all(root).unwrap();
+  }
+
+  #[test]
+  fn missing_executable_keeps_old_engine() {
+    let root = temp_root("no-exe");
+    let dir = root.join("engine");
+    fs::create_dir(&dir).unwrap();
+    let exe = dir.join(crate::utils::resources::game_exe());
+    fs::write(&exe, b"old").unwrap();
+    let zip = make_zip(&root.join("engine.zip"), &[("library", b"x")]);
+    let mut state = crate::utils::engine::EngineDirState::new("2", "debug", None);
+    assert!(install_engine_dir_atomic(&dir, &[zip], &[], &mut state, &mut no_progress()).is_err());
+    assert_eq!(fs::read(exe).unwrap(), b"old");
+    fs::remove_dir_all(root).unwrap();
+  }
+
+  #[test]
   fn engine_dir_install_replaces_the_old_build_atomically() {
     use crate::utils::engine::{EngineDirState, read_engine_state};
+    let exe = crate::utils::resources::game_exe();
     let root = temp_root("atomic");
     let dir = root.join("bin").join("linux_amd64_debug");
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("old_only.so"), b"old").unwrap();
-    fs::write(dir.join("xr_3da"), b"old").unwrap();
+    fs::write(dir.join(exe.as_str()), b"old").unwrap();
 
-    let engine = make_zip(&root.join("engine.zip"), &[("xr_3da", b"new"), ("libxrCore.so", b"core"), ("fsgame.ltx", b"mod")]);
+    let engine = make_zip(&root.join("engine.zip"), &[(exe.as_str(), b"new"), ("libxrCore.so", b"core"), ("fsgame.ltx", b"mod")]);
     let symbols = make_zip(&root.join("symbols.zip"), &[("xr_3da.debug", b"dbg")]);
     let mut state = EngineDirState::new("1.2.3", "debug", Some("ubuntu".into()));
     install_engine_dir_atomic(&dir, &[engine], &[symbols], &mut state, &mut no_progress()).unwrap();
 
     // New build only: files of the previous one do not survive.
-    assert_eq!(fs::read(dir.join("xr_3da")).unwrap(), b"new");
+    assert_eq!(fs::read(dir.join(exe.as_str())).unwrap(), b"new");
     assert!(!dir.join("old_only.so").exists());
     // The denylist still applies.
     assert!(!dir.join("fsgame.ltx").exists());
-    assert_eq!(state.files.keys().collect::<Vec<_>>(), ["libxrCore.so", "xr_3da"]);
-    assert_eq!(state.files["xr_3da"], crate::utils::hash::sha256_file(&dir.join("xr_3da"), None, None).unwrap());
+    assert_eq!(state.files.keys().collect::<Vec<_>>(), ["libxrCore.so", exe.as_str()]);
+    assert_eq!(state.files[exe.as_str()], crate::utils::hash::sha256_file(&dir.join(exe.as_str()), None, None).unwrap());
     assert_eq!(state.symbols, ["xr_3da.debug"]);
     assert_eq!(read_engine_state(&dir), Some(state));
     // No work dirs left behind.

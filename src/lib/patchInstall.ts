@@ -11,6 +11,7 @@ import {
   patchSaveWarningProceed,
   showDlgPatchSaveWarning,
 } from "../store/main";
+import { selectedVersion } from "../store/upload";
 import { createMapStore } from "../store/helpers";
 import { engineProgress, isVersionBusy, versionTasks, type VersionTask } from "../store/engine";
 import { showDlgFactionPatchApply, factionPatchContext } from "../store/factionSettings";
@@ -79,7 +80,7 @@ export function initPatchInstall() {
     if (ctx.version !== pendingWarning.version || ctx.patchName !== pendingWarning.patchName) return;
     pendingWarning = null;
     patchSaveWarningProceed.set(null);
-    void runInstall(ctx.version, ctx.patchName);
+    void runInstall(ctx.version, ctx.patchName, true);
   });
   showDlgPatchSaveWarning.subscribe((open) => {
     // Closed without "continue": forget it on the next tick (continue sets the signal right after closing).
@@ -125,9 +126,10 @@ export async function updateAndPlay(versionName: string): Promise<void> {
 
 async function startChain(versionName: string, launch: boolean) {
   // A chain waiting on nothing (lost dialog etc.) must not block a new one.
-  if (chain && (get(installingPatch) || pendingWarning)) return;
+  if (get(installingPatch) || pendingWarning) return;
   if (get(isVersionBusy)(versionName)) return;
   if (!get(patchChecks).get(versionName)?.result) await checkVersionPatches(versionName);
+  if (get(installingPatch) || pendingWarning) return;
   chain = { version: versionName, launch };
   await continueChain(versionName);
 }
@@ -149,12 +151,13 @@ async function continueChain(versionName: string) {
   if (launch) {
     // Dynamic import: launch.ts pulls the version stores this module is imported with.
     const { launchApp } = await import("./launch");
-    await launchApp();
+    if (get(selectedVersion) === versionName) await launchApp();
   }
 }
 
 /** Install a patch; a save-breaking one asks PatchSaveWarning first. */
 export async function requestInstallPatch(versionName: string, patchName: string): Promise<void> {
+  if (get(installingPatch) || pendingWarning) return;
   const info = get(patchChecks)
     .get(versionName)
     ?.result?.patches.find((p) => p.name === patchName);
@@ -168,14 +171,15 @@ export async function requestInstallPatch(versionName: string, patchName: string
   await runInstall(versionName, patchName);
 }
 
-async function runInstall(versionName: string, patchName: string) {
+async function runInstall(versionName: string, patchName: string, savesConfirmed = false) {
   if (!get(localVersions).get(versionName)) {
     patchInstallErrors.setItem(versionName, t("app.patches.installVersionGone"));
     if (chain?.version === versionName) chain = null;
     return;
   }
   lastInstallOk = false;
-  const started = await installPatch(versionName, patchName);
+  const started = await installPatch(versionName, patchName, savesConfirmed);
+  if (pendingWarning) return;
   // The chain goes on only after the version task is released (isVersionBusy).
   if (chain?.version !== versionName) return;
   if (started && lastInstallOk) await continueChain(versionName);
@@ -186,12 +190,13 @@ async function runInstall(versionName: string, patchName: string) {
 let lastInstallOk = false;
 
 /** Install a patch right away (no save warning). Returns false when the version is busy. */
-export function installPatch(versionName: string, patchName: string): Promise<boolean> {
+export function installPatch(versionName: string, patchName: string, savesConfirmed = false): Promise<boolean> {
+  if (get(installingPatch)) return Promise.resolve(false);
   initPatchInstall();
-  return withVersionTask(versionName, "patch", () => doInstall(versionName, patchName));
+  return withVersionTask(versionName, "patch", () => doInstall(versionName, patchName, savesConfirmed));
 }
 
-async function doInstall(name: string, patchName: string) {
+async function doInstall(name: string, patchName: string, savesConfirmed: boolean) {
   installingPatch.set({ version: name, patch: patchName });
   patchInstallErrors.delItem(name);
   // Fresh 0% bar right away instead of the stale "done" of a previous install.
@@ -199,7 +204,7 @@ async function doInstall(name: string, patchName: string) {
   patchDownloadInfo.set(null);
 
   try {
-    const result = await invoke<PatchInstallResult>("start_install_patch", { versionName: name, patchName });
+    const result = await invoke<PatchInstallResult>("start_install_patch", { versionName: name, patchName, savesConfirmed });
     // The patch is installed even when its engine step failed (the engine block offers "Update engine").
     if (result?.engine_error) {
       patchInstallErrors.setItem(
@@ -216,6 +221,12 @@ async function doInstall(name: string, patchName: string) {
     // A pause that came too late to stop the download (unpacking, verifying) still stops the chain.
     lastInstallOk = !result?.engine_error && !pausing.has(name);
   } catch (e) {
+    if (String(e).includes("PATCH_SAVE_CONFIRMATION_REQUIRED")) {
+      pendingWarning = { version: name, patchName };
+      patchSaveWarningContext.set(pendingWarning);
+      showDlgPatchSaveWarning.set(true);
+      return;
+    }
     // A pause is a cancel that keeps the downloaded files: no error, the next install resumes.
     if (!(pausing.has(name) && String(e).includes("USER_CANCELLED"))) patchInstallErrors.setItem(name, translateBackendError(e, get(_)));
   } finally {

@@ -51,8 +51,4 @@
   p {
     padding-bottom: 10px;
   }
-
-  footer {
-    justify-content: space-between;
-  }
 </style>

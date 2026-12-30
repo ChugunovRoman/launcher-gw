@@ -3,7 +3,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use base64::{Engine as _, engine::general_purpose};
 use bytes::Bytes;
-use futures_util::{Stream, StreamExt};
+use futures_util::Stream;
 use std::collections::HashMap;
 
 use crate::{
@@ -44,65 +44,7 @@ pub async fn __get_blob_direct_url(s: &Github, project_id: &str, file_path: &str
 pub async fn __get_blob_by_url_stream(s: &Github, url: &str, seek: &Option<u64>) -> Result<BlobStreamWithOffset> {
   crate::utils::paths::assert_download_url_allowed(url)?;
 
-  // Only ask for a Range when there is a real resume offset.
-  let resume_from = seek.filter(|bytes| *bytes > 0);
-
-  // Lift the client's 120 s TOTAL deadline for this request: it covers the
-  // response body, so it cut every game-file download off at two minutes no
-  // matter how healthy the connection was. Stalls are caught by the client's
-  // read timeout (gap between chunks); this ceiling is only a backstop.
-  let download_timeout = std::time::Duration::from_secs(crate::consts::DOWNLOAD_TOTAL_TIMEOUT_SECS);
-
-  let response = match resume_from {
-    Some(bytes) => s
-      .get(url)
-      .timeout(download_timeout)
-      .header("Range", format!("bytes={}-", bytes))
-      .send()
-      .await
-      .context("Failed to send blob download request")?,
-    None => s
-      .get(url)
-      .timeout(download_timeout)
-      .send()
-      .await
-      .context("Failed to send blob download request")?,
-  };
-
-  crate::utils::paths::assert_download_url_allowed(response.url().as_str())?;
-
-  if !response.status().is_success() {
-    let status = response.status();
-    let body = response.text().await.unwrap_or_else(|_| "<failed to read response body>".to_string());
-    bail!("__get_blob_by_url_stream, Error API Github: {} – {}", status, body);
-  }
-
-  // A server may ignore the Range header and answer 200 with the FULL body.
-  // Appending that body at the resume offset would corrupt the file, so report
-  // the real stream start and let the caller restart from scratch when needed.
-  let stream_start = if let Some(bytes) = resume_from {
-    if response.status() == reqwest::StatusCode::PARTIAL_CONTENT {
-      response
-        .headers()
-        .get(reqwest::header::CONTENT_RANGE)
-        .and_then(|v| v.to_str().ok())
-        .and_then(crate::utils::parse_strings::parse_content_range_start)
-        .unwrap_or(bytes)
-    } else {
-      log::warn!(
-        "__get_blob_by_url_stream: server ignored Range (status {}), stream starts at 0",
-        response.status()
-      );
-      0
-    }
-  } else {
-    0
-  };
-
-  Ok((
-    Box::new(response.bytes_stream().map(|res| res.context("Error reading chunk from response stream"))),
-    stream_start,
-  ))
+  crate::providers::open_blob(s.get(url), *seek).await
 }
 
 pub async fn __tree(s: &Github, repo_id: &str, search_params: HashMap<String, String>) -> Result<Vec<TreeItem>> {

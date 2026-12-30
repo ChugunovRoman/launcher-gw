@@ -45,7 +45,7 @@
       "unpack": {
         "headNote": "Распаковка split-архива data1…dataN.zip",
         "sourceTitle": "Архив и папка назначения",
-        "hint": "В папке с архивом ищутся data1.zip, data2.zip… по порядку, если их нет — game.zip.",
+        "hint": "Лаунчер проверит файлы по manifest.json и распакует комплект. Без манифеста нужны все части data1.zip…dataN.zip или один game.zip.",
         "done": "Распаковано"
       },
       "tokens": {

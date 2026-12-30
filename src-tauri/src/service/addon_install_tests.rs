@@ -756,6 +756,7 @@ async fn a_bad_archive_leaves_the_installed_version() {
   http.set(&url, Some(b"not the archive of the index"));
   let e = install(&g, &http, &c, "my_addon", None, false).await.unwrap_err();
   assert_eq!(e.code, ERR_CHECKSUM);
+  assert_eq!(http.count("my_addon-1.1.0.zip"), 2, "one clean retry, even if the only source stays corrupt");
   assert_eq!(installed_version(&g, "my_addon").as_deref(), Some("1.0.0"));
   assert!(!g.ctx.paths.addons_dir.join(STAGING_DIR).exists());
   assert!(!g.ctx.cache_dir.join("my_addon").join("1.1.0").join("my_addon-1.1.0.zip").exists());
@@ -1142,6 +1143,58 @@ async fn net_downloads_stop_over_the_size_of_the_index() {
   assert_eq!(NetHttp.get(&format!("{}/history.json", base), 3000).await.unwrap().map(|b| b.len()), Some(3000));
   assert_eq!(NetHttp.get(&format!("{}/missing.json", base), 3000).await.unwrap(), None);
   let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn addon_resume_rejects_misaligned_ranges_and_accepts_a_full_restart() {
+  use tokio::io::{AsyncReadExt, AsyncWriteExt};
+  let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let url = format!("http://{}/pack.zip", listener.local_addr().unwrap());
+  let task = tokio::spawn(async move {
+    let mut requests = Vec::new();
+    for response in [
+      "206 Partial Content\r\nContent-Range: bytes 2-5/6\r\nContent-Length: 4\r\nConnection: close\r\n\r\ncdef",
+      "200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nabcdef",
+    ] {
+      let (mut socket, _) = listener.accept().await.unwrap();
+      let mut headers = Vec::new();
+      while !headers.ends_with(b"\r\n\r\n") {
+        headers.push(socket.read_u8().await.unwrap());
+      }
+      requests.push(String::from_utf8(headers).unwrap().to_ascii_lowercase());
+      socket.write_all(format!("HTTP/1.1 {}", response).as_bytes()).await.unwrap();
+    }
+    requests
+  });
+  let dir = std::env::temp_dir().join(format!("gw_addon_resume_{}", uuid::Uuid::new_v4()));
+  std::fs::create_dir(&dir).unwrap();
+  scopeguard::defer! { let _ = std::fs::remove_dir_all(&dir); };
+  let dest = dir.join("pack.zip");
+  std::fs::write(part_path(&dest), b"abc").unwrap();
+  NetHttp.download(&url, &dest, 6 + DOWNLOAD_SLACK_BYTES, &|_, _| {}).await.unwrap();
+  assert_eq!(std::fs::read(&dest).unwrap(), b"abcdef");
+  let requests = task.await.unwrap();
+  assert!(requests[0].contains("range: bytes=3-"));
+  assert!(!requests[1].contains("range:"));
+  assert!(requests.iter().all(|h| h.contains("accept-encoding: identity")));
+  assert!(!part_path(&dest).exists());
+}
+
+#[tokio::test]
+async fn complete_addon_part_is_verified_before_another_request() {
+  let g = game("finished_part");
+  let http = FakeHttp::default();
+  let c = load(&http).await;
+  let addon = c.index.find("my_lib").unwrap();
+  let version = addon.latest.iter().find(|v| v.v == "1.1.0").unwrap();
+  let asset = &version.assets[0];
+  let path = archive_path(&g.ctx, "my_lib", &version.v, &asset.name);
+  std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+  let url = cat::asset_urls(&c.index, addon, version, asset).into_iter().next().unwrap();
+  std::fs::write(part_path(&path), http.body(&url).unwrap()).unwrap();
+  install(&g, &http, &c, "my_lib", None, false).await.unwrap();
+  assert!(http.download_caps.lock().unwrap().is_empty());
+  assert!(path.exists() && !part_path(&path).exists());
 }
 
 #[tokio::test]
