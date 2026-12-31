@@ -360,19 +360,56 @@ fn asset_upload_template(upload_url: &str) -> String {
 /// state right after an upload / before a re-upload.
 async fn fetch_release_by_tag(s: &Github, project_id: &str, tag_name: &str) -> Result<ReleaseGithub> {
   let url = format!("{}/repos/{}/{}/releases/tags/{}", s.host, GITHUB_ORG, project_id, tag_name);
-  let resp = s
-    .get(&url)
-    .send()
-    .await
-    .context("Failed to send request to Github (fetch_release_by_tag)")?;
+  read_release(s, &url, Duration::from_secs(2)).await
+}
 
-  if !resp.status().is_success() {
-    let status = resp.status();
-    let body = resp.text().await.unwrap_or_else(|_| "No body".to_string());
-    bail!("fetch_release_by_tag, Github API error {}: {} url: {}", status, body, url);
+// Retry only the idempotent metadata GET. A failed POST may already have
+// created a release or asset and must be reconciled separately.
+async fn read_release(s: &Github, url: &str, delay: Duration) -> Result<ReleaseGithub> {
+  for attempt in 0..=3 {
+    let result = async {
+      let response = s.get(url).send().await?.error_for_status()?;
+      response.bytes().await
+    }.await;
+    match result {
+      Ok(bytes) => return serde_json::from_slice(&bytes).context("Failed to parse Github release-by-tag response"),
+      Err(e) => {
+        let transient = match e.status() {
+          Some(status) => status.is_server_error() || status.as_u16() == 408,
+          None => e.is_timeout() || e.is_connect() || e.is_body() || e.is_request() || e.is_decode(),
+        };
+        let reason = format!("Github fetch_release_by_tag: {:#}", anyhow::Error::from(e.without_url()));
+        if !transient || attempt == 3 {
+          bail!("{}", reason);
+        }
+        log::warn!("{}; retry {}/3", reason, attempt + 1);
+        tokio::time::sleep(delay * (1 << attempt)).await;
+      }
+    }
   }
+  unreachable!()
+}
 
-  resp.json().await.context("Failed to parse Github release-by-tag response")
+#[tokio::test]
+async fn release_lookup_recovers_after_disconnect_and_gateway_error() {
+  use std::io::{Read, Write};
+  let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+  let url = format!("http://{}/release", listener.local_addr().unwrap());
+  let server = std::thread::spawn(move || {
+    for status in ["", "502 Bad Gateway", "200 OK", "404 Not Found"] {
+      let (mut socket, _) = listener.accept().unwrap();
+      let mut buf = [0; 4096];
+      assert!(socket.read(&mut buf).unwrap() > 0);
+      if !status.is_empty() {
+        let body = r#"{"id":1,"tag_name":"dev","name":"Dev","assets":[]}"#;
+        write!(socket, "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+      }
+    }
+  });
+  let gh = Github::new(&url, false, std::sync::Arc::new(|_| {})).unwrap();
+  assert_eq!(read_release(&gh, &url, Duration::ZERO).await.unwrap().tag_name, "dev");
+  assert!(read_release(&gh, &url, Duration::ZERO).await.unwrap_err().to_string().contains("404"));
+  server.join().unwrap();
 }
 
 /// Upload URL template of a release that already exists (the engine publish
