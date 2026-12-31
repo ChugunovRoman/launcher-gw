@@ -15,6 +15,22 @@ worker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(worker)
 
 
+class CredentialTests(unittest.TestCase):
+    def test_only_gh_receives_token_and_errors_are_redacted(self):
+        failed = SimpleNamespace(returncode=1, stderr=b"denied: fake-token")
+        with patch.object(worker, "_github_token", "fake-token"), patch.object(worker.subprocess, "run", return_value=failed) as run:
+            with self.assertRaisesRegex(RuntimeError, r"^denied: \[redacted\]$"):
+                worker.gh("api", "user")
+            self.assertEqual(run.call_args.kwargs["env"]["GH_TOKEN"], "fake-token")
+            self.assertNotIn("fake-token", str(run.call_args.args))
+
+    def test_fallback_preserves_cli_login(self):
+        ok = SimpleNamespace(returncode=0, stdout=b"ok")
+        with patch.dict(worker.os.environ, {"GH_TOKEN": "cli-token"}), patch.object(worker.subprocess, "run", return_value=ok) as run:
+            self.assertEqual(worker.gh("api", "user"), b"ok")
+            self.assertEqual(run.call_args.kwargs["env"]["GH_TOKEN"], "cli-token")
+
+
 class PublishTests(unittest.TestCase):
     tag = "0.5.5-patch6"
 

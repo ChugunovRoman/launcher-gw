@@ -751,10 +751,9 @@ pub async fn get_release_assets_sha(
     svc.api_client.clone()
   };
   let api = api_client.current_provider().map_err(|e| e.to_string())?;
-  let provider_id = api.id().to_string();
 
   // 1. The index is the source of truth for tag + the manifest's own URL.
-  let index = crate::service::index::load_index(&provider_id)
+  let index = crate::service::index::load_dev_index(api)
     .await
     .map_err(|e| format!("Cannot load release index: {}", e))?;
   let entry = index

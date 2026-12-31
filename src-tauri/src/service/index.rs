@@ -279,8 +279,16 @@ pub async fn load_index(provider_id: &str) -> Result<ReleaseIndex> {
 /// launcher sees an index published from another machine within seconds.
 pub async fn load_index_with_ttl(provider_id: &str, ttl: Duration) -> Result<ReleaseIndex> {
   let url = index_raw_url(provider_id)?;
+  read_index(provider_id, &crate::utils::http_cache::SHARED_CLIENT, &url, ttl).await
+}
 
-  let cached = crate::utils::http_cache::fetch(&crate::utils::http_cache::SHARED_CLIENT, &url, ttl).await?;
+pub(crate) async fn load_dev_index(api: &(dyn crate::providers::ApiProvider::ApiProvider + Send + Sync)) -> Result<ReleaseIndex> {
+  let url = index_raw_url(api.id())?;
+  read_index(api.id(), &crate::providers::dev_http(api, &url), &url, Duration::ZERO).await
+}
+
+async fn read_index(provider_id: &str, client: &reqwest::Client, url: &str, ttl: Duration) -> Result<ReleaseIndex> {
+  let cached = crate::utils::http_cache::fetch(client, url, ttl).await?;
 
   let index: ReleaseIndex = serde_json::from_slice(&cached.bytes)?;
 

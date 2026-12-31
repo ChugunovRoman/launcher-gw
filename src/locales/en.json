@@ -317,7 +317,7 @@
       "engineVersion": "Engine version (xray-16)",
       "engineVersionHint": "Empty — detected from bin/xrCore.dll",
       "snapshot": "Publish a game snapshot for addon validation",
-      "snapshotHint": "After the game upload, the launcher publishes the file list, hashes, scripts and configuration texts on GitHub. Requires Python 3.10+ and an authenticated GitHub CLI (gh).",
+      "snapshotHint": "After the game upload, the launcher publishes the file list, hashes, scripts and configuration texts on GitHub. Requires Python 3.10+ and GitHub CLI (gh). Set a GitHub token in Development → Tokens or sign in with gh.",
       "rolling": "The launcher groups Git changes, creates a full Dev build and an addon snapshot, and publishes to GitHub and GitLab. Existing Dev installs download changes only.",
       "snapshotVersion": "Game version for the snapshot and gw_release.ltx",
       "patchHint": "The patch name sets the snapshot version. Select the full game to overlay with the changed and deleted files.",

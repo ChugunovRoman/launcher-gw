@@ -1,7 +1,7 @@
 //! Patch collection from game git repositories, with a folder fallback.
 //!
 //! Port of the reference script `patch/_collect_gw_diff.py` with improvements:
-//! walks every git repository (main repo + nested repos/submodules) under the
+//! walks the root and its registered submodules recursively under the
 //! selected game folder, diffs the latest tag reachable from HEAD against HEAD
 //! (committed changes only, workdir/staged changes are ignored) and:
 //!   - Added / Modified / Renamed(new side) / Copied / Typechange files are
@@ -14,8 +14,7 @@
 //! release (tag of the full release) and subsequent patches (tag created by
 //! the launcher when the previous patch was uploaded).
 //!
-//! When the selected folder contains no git repository at all (no root repo
-//! and no nested checkout), collection switches to **folder mode** and copies
+//! When the selected folder has no root repository, collection switches to **folder mode** and copies
 //! every file under the folder instead — for prepared patch trees such as
 //! `patch/0.5.5-patch5/`. Exclude patterns and save-breaking markers still
 //! apply; `deleted_files`, `base_tag` and the faction-editor fragment stay
@@ -64,9 +63,9 @@ use crate::service::faction_patch::{self, FePatchFragment};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CollectMode {
-  /// At least one git repository was found under the source dir.
+  /// The source directory is a Git checkout.
   Git,
-  /// No git repository at all — every file under the source dir is copied.
+  /// Prepared tree, excluding nested checkouts.
   Folder,
 }
 
@@ -126,33 +125,29 @@ pub struct PatchCollectResult {
   pub save_breaking_files: Vec<String>,
 }
 
-/// Collect mode implied by the source folder: git when any repository root
-/// exists under it (including nested checkouts), folder otherwise.
+/// A prepared folder may contain unrelated checkouts. They cannot establish
+/// a Git baseline for the selected folder.
 pub fn detect_collect_mode(source_dir: &Path) -> CollectMode {
-  if find_git_roots(source_dir).is_ok_and(|roots| roots.is_empty()) {
-    CollectMode::Folder
-  } else {
-    CollectMode::Git
-  }
+  if source_dir.join(".git").exists() { CollectMode::Git } else { CollectMode::Folder }
 }
 
-/// Finds all git repository roots under `base` (including `base` itself).
-/// A repo is a directory containing a `.git` entry (dir for normal repos,
-/// file for submodules). `.git` directories are never descended into.
+/// Follow only initialized submodules declared by the immediate parent
+/// with a gitlink in HEAD. Never discover repositories by scanning game files.
 fn find_git_roots(base: &Path) -> Result<Vec<PathBuf>> {
-  let mut roots: Vec<PathBuf> = Vec::new();
-
-  for entry in walkdir::WalkDir::new(base)
-    .follow_links(false)
-    .into_iter()
-    .filter_entry(|e| e.file_name() != ".git")
-  {
-    let entry = entry?;
-    if !entry.file_type().is_dir() {
-      continue;
-    }
-    if entry.path().join(".git").try_exists()? {
-      roots.push(entry.path().to_path_buf());
+  if !base.join(".git").try_exists()? { return Ok(Vec::new()); }
+  let mut roots = vec![base.to_path_buf()];
+  let mut i = 0;
+  while i < roots.len() {
+    let dir = roots[i].clone();
+    i += 1;
+    let repo = git2::Repository::open(&dir)?;
+    if repo.is_empty()? { continue; }
+    for module in repo.submodules()? {
+      if module.head_id().is_none() || module.url().is_none() { continue; }
+      let rel = module.path();
+      crate::utils::paths::check_install_path(&dir, rel)?;
+      let child = dir.join(rel);
+      if child.join(".git").try_exists()? { roots.push(child); }
     }
   }
 
@@ -266,6 +261,14 @@ pub struct RepoTagReport {
 /// (live progress for the UI); it runs on the calling thread.
 pub(crate) fn tag_game_repos(source_dir: &Path, tag_name: &str, commits: &BTreeMap<String, String>, on_repo: &dyn Fn(&RepoTagReport)) -> Vec<RepoTagReport> {
   let mut reports = Vec::new();
+  // Older .gw-patch-source.json files can still list removed level packs.
+  let roots = match find_git_roots(source_dir) {
+    Ok(roots) => roots.into_iter().collect::<std::collections::HashSet<_>>(),
+    Err(e) => {
+      log::error!("Cannot check registered patch repositories: {e}");
+      return reports;
+    }
+  };
 
   for (rel, commit) in commits {
     let repo_dir = if rel.is_empty() {
@@ -279,6 +282,10 @@ pub(crate) fn tag_game_repos(source_dir: &Path, tag_name: &str, commits: &BTreeM
       }
       source_dir.join(rel)
     };
+    if !roots.contains(&repo_dir) {
+      log::warn!("Skipping unregistered patch repository: {rel}");
+      continue;
+    }
     let report = tag_game_repo(&repo_dir, source_dir, tag_name, commit);
     on_repo(&report);
     reports.push(report);
@@ -582,7 +589,7 @@ fn collect_from(
 
   let repo_dirs = find_git_roots(&source_dir)?;
   if repo_dirs.is_empty() {
-    // No git anywhere under the source dir — treat it as a prepared patch tree.
+    // No root checkout: this is a prepared patch tree.
     result.collect_mode = CollectMode::Folder;
     collect_folder_patch(
       &source_dir,
@@ -775,7 +782,9 @@ fn collect_folder_patch(
 
   let mut files = Vec::new();
   for entry in walkdir::WalkDir::new(source_dir).follow_links(false).sort_by_file_name().into_iter()
-    .filter_entry(|e| e.file_name() != ".git" && (e.depth() != 1 || e.file_name() != crate::consts::PATCH_ARCHIVE_DIR)) {
+    .filter_entry(|e| e.file_name() != ".git"
+      && (e.depth() == 0 || !e.file_type().is_dir() || !e.path().join(".git").exists())
+      && (e.depth() != 1 || e.file_name() != crate::consts::PATCH_ARCHIVE_DIR)) {
     let entry = entry?;
     let rel = entry.path().strip_prefix(source_dir)?;
     if rel.as_os_str().is_empty() || crate::service::install::reserved(rel) { continue; }
@@ -1149,6 +1158,38 @@ mod tests {
   use super::*;
 
   #[test]
+  fn patch_walks_registered_children_only_and_rechecks_saved_paths_before_tagging() {
+    fn checkout(dir: &Path, child: Option<&str>) -> git2::Oid {
+      let repo = git2::Repository::init(dir).unwrap();
+      let author = git2::Signature::now("Test", "test@example.org").unwrap();
+      let mut index = repo.index().unwrap();
+      fs::write(dir.join("data.txt"), "test").unwrap();
+      index.add_path(Path::new("data.txt")).unwrap();
+      if let Some(path) = child {
+        fs::write(dir.join(".gitmodules"), format!("[submodule \"child\"]\n path = {path}\n url = ../child.git\n")).unwrap();
+        index.add_path(Path::new(".gitmodules")).unwrap();
+        index.add_path(Path::new(path)).unwrap();
+      }
+      index.write().unwrap();
+      let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+      repo.commit(Some("HEAD"), &author, &author, "init", &tree, &[]).unwrap()
+    }
+    let root = temp_root("registered");
+    scopeguard::defer! { let _ = fs::remove_dir_all(&root); };
+    let data = root.join("gamedata");
+    let level = data.join("levels/l06_rostok");
+    let foreign = data.join("levels/rostok");
+    let old = checkout(&foreign, None);
+    checkout(&level, None);
+    checkout(&data, Some("levels/l06_rostok"));
+    checkout(&root, Some("gamedata"));
+    assert_eq!(find_git_roots(&root).unwrap(), [root.clone(), data, level]);
+    let saved = BTreeMap::from([("gamedata/levels/rostok".to_string(), old.to_string())]);
+    assert!(tag_game_repos(&root, "test-tag", &saved, &|_| panic!()).is_empty());
+    assert!(git2::Repository::open(foreign).unwrap().find_reference("refs/tags/test-tag").is_err());
+  }
+
+  #[test]
   fn git_collection_uses_the_nearest_tag_and_committed_content_after_restart() {
     let root = temp_root("git_source");
     scopeguard::defer! { let _ = fs::remove_dir_all(&root); };
@@ -1294,11 +1335,8 @@ mod tests {
     root
   }
 
-  /// Folder mode engages only when no git root exists under the source dir;
-  /// a nested checkout keeps git mode even if the selected folder itself
-  /// is not a repository.
   #[test]
-  fn detect_collect_mode_switches_only_without_any_git_root() {
+  fn nested_checkout_does_not_turn_a_prepared_folder_into_git_mode() {
     let plain = temp_root("plain");
     fs::create_dir_all(plain.join("gamedata/scripts")).unwrap();
     assert!(matches!(detect_collect_mode(&plain), CollectMode::Folder));
@@ -1306,7 +1344,14 @@ mod tests {
     let nested = temp_root("nested");
     fs::create_dir_all(nested.join("gamedata")).unwrap();
     fs::create_dir_all(nested.join("gamedata/.git")).unwrap();
-    assert!(matches!(detect_collect_mode(&nested), CollectMode::Git));
+    assert!(matches!(detect_collect_mode(&nested), CollectMode::Folder));
+    fs::write(nested.join("gamedata/foreign.ltx"), "skip").unwrap();
+    fs::write(nested.join("keep.ltx"), "keep").unwrap();
+    let result = collect_patch(nested.clone(), vec![], &|_| {}).unwrap();
+    let out = PathBuf::from(&result.patch_dir);
+    assert!(out.join("keep.ltx").is_file());
+    assert!(!out.join("gamedata/foreign.ltx").exists());
+    fs::remove_dir_all(out).unwrap();
 
     let _ = fs::remove_dir_all(&plain);
     let _ = fs::remove_dir_all(&nested);

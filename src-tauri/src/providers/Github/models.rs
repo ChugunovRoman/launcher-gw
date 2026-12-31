@@ -39,6 +39,8 @@ pub struct CreateRepoResponseGithub {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReleaseAssetGithub {
+  #[serde(default)]
+  pub state: String,
   pub id: u32,
   pub size: u64,
   pub name: String,

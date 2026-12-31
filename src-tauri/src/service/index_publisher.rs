@@ -31,9 +31,9 @@ static PUBLISH_LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> = std::sync::La
 
 /// Collect the release index JSON from live API data (no commit).
 /// Used for preview in the UI before the dev confirms the commit.
-pub async fn collect_index(api: &(dyn ApiProvider + Send + Sync)) -> Result<String> {
+pub async fn collect_index(github: &(dyn ApiProvider + Send + Sync), api: &(dyn ApiProvider + Send + Sync)) -> Result<String> {
   ensure_previous_index_readable(api).await?;
-  let index = collect_release_index(api).await?;
+  let index = collect_release_index(github, api).await?;
   let index = merge_existing_dev_managed_fields(api, index).await?;
   serde_json::to_string_pretty(&index).context("index: serialize")
 }
@@ -48,7 +48,7 @@ pub async fn collect_index(api: &(dyn ApiProvider + Send + Sync)) -> Result<Stri
 /// The very first publish (no index.json yet) legitimately has nothing to read —
 /// use the forced re-publish for that one-off bootstrap.
 async fn ensure_previous_index_readable(api: &(dyn ApiProvider + Send + Sync)) -> Result<()> {
-  crate::service::index::load_index(api.id()).await.map(|_| ()).map_err(|e| {
+  crate::service::index::load_dev_index(api).await.map(|_| ()).map_err(|e| {
     anyhow::anyhow!(
       "index: refusing to publish — the currently published index could not be read ({}). Publishing now would wipe the hand-edited presets/users and skip the safety checks. Retry when the index is reachable, or use the forced re-publish if there is no index yet.",
       e
@@ -91,7 +91,7 @@ async fn commit_index_json_inner(api: &(dyn ApiProvider + Send + Sync), json: &s
   // index would disappear (same guard as publish_index). Skipped on a forced
   // re-publish — that path exists precisely to drop a deleted release.
   if !force {
-    if let Ok(old_index) = crate::service::index::load_index(api.id()).await {
+    if let Ok(old_index) = crate::service::index::load_dev_index(api).await {
       let new_names: std::collections::HashSet<String> =
         parsed.releases.iter().map(|r| normalize_release_name(&r.name)).collect();
       let lost: Vec<&str> = old_index
@@ -168,7 +168,7 @@ fn url_file_name(url: &str) -> Option<&str> {
 }
 
 /// Collect the release index from live API data (no network commit).
-async fn collect_release_index(api: &(dyn ApiProvider + Send + Sync)) -> Result<ReleaseIndex> {
+async fn collect_release_index(github: &(dyn ApiProvider + Send + Sync), api: &(dyn ApiProvider + Send + Sync)) -> Result<ReleaseIndex> {
   // Providers' release listings (and the patch manifests read below) are
   // cached on disk for CACHE_TTL_RELEASE_SECS. The index is published right
   // after a release is created, so building it from a listing minutes old
@@ -180,7 +180,7 @@ async fn collect_release_index(api: &(dyn ApiProvider + Send + Sync)) -> Result<
 
   // Load the existing published index so we can carry over entries that fail
   // to collect this time (C5: don't lose releases on transient errors).
-  let old_index: Option<ReleaseIndex> = crate::service::index::load_index(api.id()).await.ok();
+  let old_index: Option<ReleaseIndex> = crate::service::index::load_dev_index(api).await.ok();
   let old_entries_by_name: std::collections::HashMap<String, ReleaseIndexEntry> = old_index
     .as_ref()
     .map(|idx| idx.releases.iter().map(|e| (normalize_release_name(&e.name), e.clone())).collect())
@@ -199,7 +199,7 @@ async fn collect_release_index(api: &(dyn ApiProvider + Send + Sync)) -> Result<
     .await
     .context("index: get_launcher_latest_release")?;
 
-  let bg_etag = fetch_bg_etag(&api.launcher_bg_url()).await;
+  let bg_etag = fetch_bg_etag(api, &api.launcher_bg_url()).await;
 
   // Server-side SHA-256 of the launcher binaries: the self-update replaces the
   // RUNNING executable, so the player must be able to verify the bytes, not
@@ -309,7 +309,7 @@ async fn collect_release_index(api: &(dyn ApiProvider + Send + Sync)) -> Result<
     }
 
     // Extract size fields + exe_path from the release manifest (CDN, not rate-limited).
-    let mut manifest_info = extract_manifest_info(&manifest_url).await;
+    let mut manifest_info = extract_manifest_info(api, &manifest_url).await;
     if rolling && manifest_info.as_ref().and_then(|m| m.snapshot_tag.as_ref()) != Some(&latest.version) {
       manifest_info = None;
     }
@@ -477,7 +477,7 @@ async fn collect_release_index(api: &(dyn ApiProvider + Send + Sync)) -> Result<
           },
           _ => None,
         };
-        let engine = with_api_version(engine, old_patch_engine, &mut api_by_engine).await;
+        let engine = with_api_version(github, engine, old_patch_engine, &mut api_by_engine).await;
 
         // Publish date of the patch (stage 9 A2); an empty date from the API
         // keeps the published one.
@@ -569,7 +569,7 @@ async fn collect_release_index(api: &(dyn ApiProvider + Send + Sync)) -> Result<
       // The manifest pins no engine (legacy release).
       Some(_) => None,
     };
-    let engine = with_api_version(engine, old_engine, &mut api_by_engine).await;
+    let engine = with_api_version(github, engine, old_engine, &mut api_by_engine).await;
     // Official addons of the release (E6): from the manifest; an unreadable
     // manifest keeps what was published.
     let old_release = old_entries_by_name.get(&normalize_release_name(&release.name));
@@ -632,7 +632,7 @@ async fn collect_release_index(api: &(dyn ApiProvider + Send + Sync)) -> Result<
 }
 
 async fn merge_existing_dev_managed_fields(api: &(dyn ApiProvider + Send + Sync), index: ReleaseIndex) -> Result<ReleaseIndex> {
-  let existing = crate::service::index::load_index(api.id()).await.ok();
+  let existing = crate::service::index::load_dev_index(api).await.ok();
   Ok(apply_dev_managed_fields(index, existing))
 }
 
@@ -659,14 +659,14 @@ fn apply_dev_managed_fields(mut index: ReleaseIndex, existing: Option<ReleaseInd
 /// than the previous one (prevents a transient API outage from wiping
 /// releases).  When `force` is true, the check is skipped — required after
 /// deleting a release, otherwise the old entry would block publishing forever.
-pub async fn publish_index(api: &(dyn ApiProvider + Send + Sync), force: bool) -> Result<()> {
-  publish_checked(api, force, None).await
+pub async fn publish_index(github: &(dyn ApiProvider + Send + Sync), api: &(dyn ApiProvider + Send + Sync), force: bool) -> Result<()> {
+  publish_checked(github, api, force, None).await
 }
 
 pub(crate) async fn publish_checked(
-  api: &(dyn ApiProvider + Send + Sync), force: bool, expected: Option<(&str, &str, &ReleaseManifest)>,
+  github: &(dyn ApiProvider + Send + Sync), api: &(dyn ApiProvider + Send + Sync), force: bool, expected: Option<(&str, &str, &ReleaseManifest)>,
 ) -> Result<()> {
-  publish_with_validation(api, force, |index| {
+  publish_with_validation(github, api, force, |index| {
     if let Some((name, tag, manifest)) = expected {
       let entry = index.releases.iter().find(|r| r.name == name && r.rolling_tag().unwrap_or(&r.tag) == tag)
         .context("uploaded release not found in the rebuilt index")?;
@@ -684,9 +684,9 @@ pub(crate) async fn publish_checked(
 }
 
 pub(crate) async fn publish_dev_patch(
-  api: &(dyn ApiProvider + Send + Sync), name: &str, base: &str, tag: &str, sha: &str,
+  github: &(dyn ApiProvider + Send + Sync), api: &(dyn ApiProvider + Send + Sync), name: &str, base: &str, tag: &str, sha: &str,
 ) -> Result<()> {
-  publish_with_validation(api, false, |index| validate_dev_patch(index, name, base, tag, sha)).await
+  publish_with_validation(github, api, false, |index| validate_dev_patch(index, name, base, tag, sha)).await
 }
 
 fn validate_dev_patch(index: &ReleaseIndex, name: &str, base: &str, tag: &str, sha: &str) -> Result<()> {
@@ -704,14 +704,14 @@ fn validate_dev_patch(index: &ReleaseIndex, name: &str, base: &str, tag: &str, s
 }
 
 async fn publish_with_validation(
-  api: &(dyn ApiProvider + Send + Sync), force: bool, validate: impl FnOnce(&ReleaseIndex) -> Result<()> + Send,
+  github: &(dyn ApiProvider + Send + Sync), api: &(dyn ApiProvider + Send + Sync), force: bool, validate: impl FnOnce(&ReleaseIndex) -> Result<()> + Send,
 ) -> Result<()> {
   let _guard = PUBLISH_LOCK.lock().await;
   log::info!("Publishing release index (provider: {}, force={})...", api.id(), force);
   if !force {
     ensure_previous_index_readable(api).await?;
   }
-  let index = collect_release_index(api).await?;
+  let index = collect_release_index(github, api).await?;
   validate(&index)?;
 
   // Safety check: refuse to publish if any release of the previously published
@@ -719,7 +719,7 @@ async fn publish_with_validation(
   // deletion).  Compares NAME SETS, not counts: dropping release A while a new
   // release B appears keeps the count equal and would slip through.
   if !force {
-    if let Ok(old_index) = crate::service::index::load_index(api.id()).await {
+    if let Ok(old_index) = crate::service::index::load_dev_index(api).await {
       let new_names: std::collections::HashSet<String> =
         index.releases.iter().map(|r| normalize_release_name(&r.name)).collect();
       let lost: Vec<&str> = old_index
@@ -793,7 +793,7 @@ pub(crate) async fn checked_patch(
     assets.iter().map(|a| AssetSha256 { name: a.name.clone(), size: a.size, sha256: a.sha256.clone() }).collect()
   };
   let reference = remote.iter().find(|a| a.name == MANIFEST_NAME).context("missing uploaded manifest")?;
-  let body = crate::utils::http_cache::fetch_force(&crate::utils::http_cache::SHARED_CLIENT, &manifest.download_link).await?;
+  let body = crate::utils::http_cache::fetch_force(&crate::providers::dev_http(api, &manifest.download_link), &manifest.download_link).await?;
   anyhow::ensure!(!matches!(body.source, crate::utils::http_cache::CacheSource::StaleFallback), "stale patch manifest");
   let size = body.bytes.len() as u64;
   let digest = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(&body.bytes));
@@ -902,13 +902,13 @@ fn gwp_api_header_url(engine_version: &str) -> String {
 /// `gwp_api.h` at the tag (K1/E1, plans/addons_api_support/11-catalog-distribution.md
 /// §6), once per build and run. None — no header at that tag (an engine before
 /// the addon host) or not reachable.
-async fn engine_api_version(engine_version: &str, cache: &mut HashMap<String, Option<String>>) -> Option<String> {
+async fn engine_api_version(github: &(dyn ApiProvider + Send + Sync), engine_version: &str, cache: &mut HashMap<String, Option<String>>) -> Option<String> {
   if let Some(known) = cache.get(engine_version) {
     return known.clone();
   }
   let url = gwp_api_header_url(engine_version);
   let found = match crate::utils::http_cache::fetch(
-    &crate::utils::http_cache::SHARED_CLIENT,
+    &crate::providers::dev_http(github, &url),
     &url,
     std::time::Duration::from_secs(CACHE_TTL_RAW_FILE_SECS),
   )
@@ -930,13 +930,14 @@ async fn engine_api_version(engine_version: &str, cache: &mut HashMap<String, Op
 /// `engine` with its `api_version` (K1): read from the header, else what was
 /// published for the same build.
 async fn with_api_version(
+  github: &(dyn ApiProvider + Send + Sync),
   engine: Option<EngineIndex>,
   old: Option<&EngineIndex>,
   cache: &mut HashMap<String, Option<String>>,
 ) -> Option<EngineIndex> {
   let mut engine = engine?;
   if engine.api_version.is_none() {
-    engine.api_version = match engine_api_version(&engine.version, cache).await {
+    engine.api_version = match engine_api_version(github, &engine.version, cache).await {
       Some(api) => Some(api),
       None => old.filter(|o| o.version == engine.version).and_then(|o| o.api_version.clone()),
     };
@@ -1007,17 +1008,17 @@ fn carry_over_engine(old: Option<&EngineIndex>, expected_version: Option<&str>) 
 
 /// Download a release manifest (raw URL) and extract size fields + exe_path.
 /// On error the publisher keeps the previous verified release entry.
-async fn extract_manifest_info(manifest_url: &str) -> Option<ReleaseManifest> {
+async fn extract_manifest_info(api: &(dyn ApiProvider + Send + Sync), manifest_url: &str) -> Option<ReleaseManifest> {
   // Always revalidate (ETag, usually a 304): the main manifest carries the
   // engine pin, and a pin changed minutes ago must reach the index.
-  let cached = crate::utils::http_cache::fetch_force(&crate::utils::http_cache::SHARED_CLIENT, manifest_url).await.ok()?;
+  let cached = crate::utils::http_cache::fetch_force(&crate::providers::dev_http(api, manifest_url), manifest_url).await.ok()?;
   if matches!(cached.source, crate::utils::http_cache::CacheSource::StaleFallback) { return None; }
   serde_json::from_slice(&cached.bytes).ok()
 }
 
 /// HEAD the launcher bg URL to capture its current ETag for the index.
-async fn fetch_bg_etag(bg_url: &str) -> Option<String> {
-  let resp = crate::utils::http_cache::SHARED_CLIENT.head(bg_url).send().await.ok()?;
+async fn fetch_bg_etag(api: &(dyn ApiProvider + Send + Sync), bg_url: &str) -> Option<String> {
+  let resp = crate::providers::dev_http(api, bg_url).head(bg_url).send().await.ok()?;
   resp
     .headers()
     .get(reqwest::header::ETAG)

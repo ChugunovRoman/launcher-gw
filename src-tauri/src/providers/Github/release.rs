@@ -448,3 +448,14 @@ async fn __get_release_assets_sha256_detail(s: &Github, project_id: &str, tag_na
   let release = fetch_release_by_tag(s, project_id, tag_name).await?;
   Ok(release.assets)
 }
+
+pub async fn __clear_upload_starters(s: &Github, project: &str, tag: &str, names: &[&str]) -> Result<()> {
+  for asset in fetch_release_by_tag(s, project, tag).await?.assets {
+    if asset.state == "starter" && asset.size == 0 && names.contains(&asset.name.as_str()) {
+      let url = format!("{}/repos/{}/{}/releases/assets/{}", s.host, GITHUB_ORG, project, asset.id);
+      let response = s.delete(&url).send().await?;
+      if response.status() != reqwest::StatusCode::NOT_FOUND { response.error_for_status()?; }
+    }
+  }
+  Ok(())
+}

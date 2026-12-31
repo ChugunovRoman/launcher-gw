@@ -580,7 +580,9 @@ async fn step_finalize(
   // Best-effort: re-publish the static release index so players see the
   // new release without hitting the API.  Errors are non-fatal but visible
   // to the developer so they know the release may not appear for players.
-  if let Err(e) = crate::service::index_publisher::publish_checked(api, false, Some((&ctx.name, &ctx.tag_name, &ctx.manifest_release))).await {
+  let api_client = service.lock().await.api_client.clone();
+  let github = api_client.get_provider(crate::consts::GITHUB_PID).map_err(|e| e.to_string())?;
+  if let Err(e) = crate::service::index_publisher::publish_checked(github, api, false, Some((&ctx.name, &ctx.tag_name, &ctx.manifest_release))).await {
     log::warn!("Failed to publish release index after upload: {}", e);
     upload_log(&ctx.app, format!("WARNING: Failed to publish release index: {}. The release may not appear for players until the index is re-published manually.", e));
   }
@@ -808,7 +810,7 @@ async fn upload_dev_release(
       return Err("USER_CANCELLED".into());
     }
     mirror.api.set_release_visibility(&mirror.release_id, true).await.map_err(|e| format!("{}: {e}", mirror.api.id()))?;
-    crate::service::index_publisher::publish_checked(mirror.api, false, Some((&mirror.name, tag, &manifest)))
+    crate::service::index_publisher::publish_checked(mirrors[0].api, mirror.api, false, Some((&mirror.name, tag, &manifest)))
       .await.map_err(|e| format!("{} index: {e}", mirror.api.id()))?;
   }
   if let Err(e) = snapshot::tag_dev_base(app, snapshot_id.as_deref()).await {

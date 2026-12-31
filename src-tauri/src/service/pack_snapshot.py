@@ -35,7 +35,11 @@ def load_builder(cache):
     tool = cache / (TOOL + ".pyz")
     if not tool.is_file() or digest(tool) != TOOL_SHA:
         url = f"https://github.com/{INDEX}/releases/download/{TOOL}/gw_addon_tool.pyz"
-        with urllib.request.urlopen(url, timeout=60) as response:
+        req = urllib.request.Request(url)
+        if _github_token:
+            # GitHub redirects the download to a signed CDN URL.
+            req.add_unredirected_header("Authorization", "Bearer " + _github_token)
+        with urllib.request.urlopen(req, timeout=60) as response:
             data = response.read(4 * 1024 * 1024)
         if hashlib.sha256(data).hexdigest() != TOOL_SHA:
             raise ValueError("Unexpected gw_addon_tool download")
@@ -131,11 +135,19 @@ def read_meta(job):
     return meta
 
 
+_github_token = ""
+
+
 def gh(*args, missing=False):
+    env = {**os.environ, "GH_PROMPT_DISABLED": "1", "GH_HOST": "github.com"}
+    if _github_token:
+        env["GH_TOKEN"] = _github_token
     p = subprocess.run(["gh", *args], stdin=subprocess.DEVNULL, capture_output=True,
-                       timeout=600, env={**os.environ, "GH_PROMPT_DISABLED": "1", "GH_HOST": "github.com"})
+                       timeout=600, env=env)
     if p.returncode:
         err = p.stderr.decode("utf-8", "replace")
+        if _github_token:
+            err = err.replace(_github_token, "[redacted]")
         if missing and "HTTP 404" in err:
             return None
         raise RuntimeError(err.strip()[-900:] or f"gh {args[0]} failed")
@@ -206,6 +218,7 @@ if __name__ == "__main__":
         if sys.version_info < (3, 10):
             raise RuntimeError("SNAPSHOT_PYTHON_REQUIRED")
         request = json.load(sys.stdin.buffer)
+        _github_token = request.pop("github_token", "").strip()
         root = Path(request["root"])
         if request["action"] == "check":
             load_builder(root)

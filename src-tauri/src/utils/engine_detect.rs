@@ -180,11 +180,11 @@ fn tags_cache() -> &'static StdMutex<Option<(Instant, Vec<XrayTag>)>> {
 }
 
 /// Every tag of xray-16 (paginated, through the engine publish GitHub client).
-async fn fetch_xray16_tags() -> Result<Vec<XrayTag>> {
+async fn fetch_xray16_tags(github: &(dyn ApiProvider + Send + Sync)) -> Result<Vec<XrayTag>> {
   let mut tags: Vec<XrayTag> = Vec::new();
   for page in 1..=TAGS_MAX_PAGES {
     let url = xray16_api_url(&format!("/tags?per_page={}&page={}", TAGS_PER_PAGE, page));
-    let chunk: Vec<XrayTag> = github_get_json(&url).await.context("list xray-16 tags")?;
+    let chunk: Vec<XrayTag> = github_get_json(github, &url).await.context("list xray-16 tags")?;
     let len = chunk.len();
     tags.extend(chunk);
     if len < TAGS_PER_PAGE {
@@ -197,7 +197,7 @@ async fn fetch_xray16_tags() -> Result<Vec<XrayTag>> {
 
 /// xray-16 tag of one of `candidates`: the cached listing first, on a miss
 /// (or an expired cache) a fresh one.
-async fn find_xray16_tag(candidates: &[String]) -> Result<Option<XrayTag>> {
+async fn find_xray16_tag(github: &(dyn ApiProvider + Send + Sync), candidates: &[String]) -> Result<Option<XrayTag>> {
   if candidates.is_empty() {
     return Ok(None);
   }
@@ -210,7 +210,7 @@ async fn find_xray16_tag(candidates: &[String]) -> Result<Option<XrayTag>> {
       }
     }
   }
-  let tags = fetch_xray16_tags().await?;
+  let tags = fetch_xray16_tags(github).await?;
   let found = match_tag(&tags, candidates).cloned();
   *crate::utils::locks::lock(tags_cache()) = Some((Instant::now(), tags));
   Ok(found)
@@ -252,7 +252,9 @@ pub(crate) async fn detect_engine_build(service: &Arc<Mutex<Service>>, core: &Pa
   log::info!("engine detect: {} commit candidate(s) in {:?}", candidates.len(), core);
 
   let mut detection = EngineDetection::default();
-  match find_xray16_tag(&candidates).await? {
+  let api_client = service.lock().await.api_client.clone();
+  let github = api_client.get_provider(crate::consts::GITHUB_PID)?;
+  match find_xray16_tag(github, &candidates).await? {
     Some(tag) => {
       detection.commit = Some(tag.commit.sha.to_ascii_lowercase());
       detection.version = Some(tag.name);
@@ -262,10 +264,6 @@ pub(crate) async fn detect_engine_build(service: &Arc<Mutex<Service>>, core: &Pa
   }
 
   if let (Some(version), Some(release_name)) = (detection.version.as_deref(), release_name.filter(|s| !s.is_empty())) {
-    let api_client = {
-      let svc = service.lock().await;
-      svc.api_client.clone()
-    };
     let api = api_client.current_provider()?;
     detection.published = is_engine_published(api, release_name, version).await?;
     detection.published_checked = true;

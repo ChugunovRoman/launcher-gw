@@ -516,7 +516,7 @@ pub async fn preview_index(app: tauri::AppHandle) -> Result<String, String> {
   };
   let api = api_client.current_provider().map_err(|e| e.to_string())?;
 
-  crate::service::index_publisher::collect_index(api)
+  crate::service::index_publisher::collect_index(api_client.get_provider(crate::consts::GITHUB_PID).map_err(|e| e.to_string())?, api)
     .await
     .map_err(|e| {
       log::error!("preview_index failed: {:?}", e);
@@ -564,7 +564,7 @@ pub async fn republish_index_force(app: tauri::AppHandle) -> Result<(), String> 
   };
   let api = api_client.current_provider().map_err(|e| e.to_string())?;
 
-  crate::service::index_publisher::publish_index(api, true)
+  crate::service::index_publisher::publish_index(api_client.get_provider(crate::consts::GITHUB_PID).map_err(|e| e.to_string())?, api, true)
     .await
     .map_err(|e| {
       log::error!("republish_index_force failed: {:?}", e);
@@ -602,7 +602,7 @@ pub async fn get_unpublished_releases(app: tauri::AppHandle) -> Result<Vec<Strin
   // "Global War Dev".
   let normalize = |s: &str| s.replace('-', " ").to_lowercase();
 
-  let indexed: std::collections::HashSet<String> = match crate::service::index::load_index(api.id()).await {
+  let indexed: std::collections::HashSet<String> = match crate::service::index::load_dev_index(api).await {
     Ok(index) => index.releases.iter().map(|r| normalize(&r.name)).collect(),
     Err(e) => {
       // No index at all — reporting every release as unpublished would be

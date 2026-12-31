@@ -132,7 +132,7 @@ impl Plan {
     }
   }
 
-  pub fn build(self, root: &Path, manifest: &str) -> Result<(), String> {
+  pub fn build(self, root: &Path, manifest: &str, token: &str) -> Result<(), String> {
     if !self.files.contains_key("configs/system.ltx") || !self.files.keys().any(|k| k.starts_with("scripts/")) {
       return Err("SNAPSHOT_FULL_GAME_REQUIRED".into());
     }
@@ -141,7 +141,7 @@ impl Plan {
     worker(
       root,
       &serde_json::json!({
-        "action": "build", "id": job_id(manifest), "root": root,
+        "action": "build", "github_token": token, "id": job_id(manifest), "root": root,
         "tag": self.tag, "gamedata": self.gamedata, "marker": marker, "files": files
       }),
     )
@@ -172,8 +172,16 @@ pub fn root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
   Ok(app.path().app_local_data_dir().map_err(|e| e.to_string())?.join("pack-snapshots"))
 }
 
-pub fn check_setup(root: &Path) -> Result<(), String> {
-  worker(root, &serde_json::json!({"action": "check", "root": root}))
+// Both callers run inside spawn_blocking. Release the service guard before
+// starting Python, which can run for the duration of a complete upload.
+pub(crate) fn github_token_blocking(app: &tauri::AppHandle) -> String {
+  app.try_state::<std::sync::Arc<tokio::sync::Mutex<crate::service::main::Service>>>()
+    .and_then(|state| state.blocking_lock().api_client.get_provider(crate::consts::GITHUB_PID).ok().map(|api| api.get_token()))
+    .unwrap_or_default()
+}
+
+pub fn check_setup(root: &Path, token: &str) -> Result<(), String> {
+  worker(root, &serde_json::json!({"action": "check", "root": root, "github_token": token}))
 }
 
 fn worker(root: &Path, request: &serde_json::Value) -> Result<(), String> {
@@ -314,7 +322,10 @@ pub fn retry_game_snapshot(app: tauri::AppHandle, id: String) -> Result<(), Stri
   }
   let _ = app.emit(STATUS, ());
   tauri::async_runtime::spawn_blocking(move || {
-    let request = serde_json::json!({"action": "publish", "root": path, "id": id});
+    // Read the current credential on every retry. Only the private stdin
+    // pipe carries it to the worker, never the job files or command line.
+    let token = github_token_blocking(&app);
+    let request = serde_json::json!({"action": "publish", "root": path, "id": id, "github_token": token});
     let result = worker(&path, &request).and_then(|_| fs::remove_file(dir.join("pending")).map_err(|e| e.to_string()));
     if let Err(e) = result {
       log::error!("Game snapshot {id}: {e}");

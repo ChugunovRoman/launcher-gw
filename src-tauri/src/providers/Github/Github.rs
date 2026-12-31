@@ -109,6 +109,8 @@ impl ApiProvider for Github {
     let mut headers = HeaderMap::new();
     if !token.is_empty() {
       let auth_value = HeaderValue::from_str(&format!("Bearer {}", token)).or_else(|_| HeaderValue::from_str(&format!("Authorization: {}", token)))?;
+      let mut auth_value = auth_value;
+      auth_value.set_sensitive(true);
       headers.insert(AUTHORIZATION, auth_value);
     }
     headers.insert("User-Agent", HeaderValue::from_str(&user_agent)?);
@@ -117,6 +119,10 @@ impl ApiProvider for Github {
 
     Ok(())
   }
+  fn provider_http(&self) -> Client {
+    self.get_client()
+  }
+
   fn get_token(&self) -> String {
     crate::utils::locks::lock(&self.token).clone()
   }
@@ -265,6 +271,10 @@ impl ApiProvider for Github {
   async fn ensure_release_asset_links(&self, _project_id: &str, _tag_name: &str, _assets: &[CreateReleaseAsset]) -> Result<()> {
     // Uploaded assets are attached to the GitHub release by the upload itself.
     Ok(())
+  }
+
+  async fn clear_upload_starters(&self, project: &str, tag: &str, names: &[&str]) -> Result<()> {
+    __clear_upload_starters(self, project, tag, names).await
   }
 
   async fn get_release_assets_sha256(&self, project_id: &str, tag_name: &str) -> Result<Vec<AssetSha256>> {

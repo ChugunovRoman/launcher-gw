@@ -105,6 +105,8 @@ impl ApiProvider for Gitlab {
     headers.insert(reqwest::header::USER_AGENT, HeaderValue::from_str(&ua)?);
     if !token.is_empty() {
       let auth_value = HeaderValue::from_str(&format!("Bearer {}", token)).or_else(|_| HeaderValue::from_str(&format!("PRIVATE-TOKEN {}", token)))?;
+      let mut auth_value = auth_value;
+      auth_value.set_sensitive(true);
       headers.insert(AUTHORIZATION, auth_value);
     }
 
@@ -112,6 +114,10 @@ impl ApiProvider for Gitlab {
 
     Ok(())
   }
+  fn provider_http(&self) -> Client {
+    self.get_client()
+  }
+
   fn get_token(&self) -> String {
     crate::utils::locks::lock(&self.token).clone()
   }

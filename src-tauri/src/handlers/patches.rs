@@ -363,9 +363,9 @@ impl DevIndexHead {
   }
 }
 
-async fn dev_index_head(exclude: Option<&str>) -> anyhow::Result<DevIndexHead> {
+async fn dev_index_head(client: &ApiClient, exclude: Option<&str>) -> anyhow::Result<DevIndexHead> {
   let load = async |id| -> anyhow::Result<_> {
-    let index = crate::service::index::load_index_with_ttl(id, std::time::Duration::ZERO).await?;
+    let index = crate::service::index::load_dev_index(client.get_provider(id)?).await?;
     let entry = index.releases.into_iter().find(|r| dev_channel(&r.tag) || dev_channel(&r.name) || dev_channel(&r.path))
       .ok_or_else(|| anyhow::anyhow!("Global War Dev not found on {id}"))?;
     let rolling = entry.rolling_tag();
@@ -403,6 +403,7 @@ pub fn dev_patch_tag(patch_dir: String) -> Result<String, String> {
 /// Progress goes out as `patch-collect-progress`.
 #[tauri::command]
 pub async fn collect_patch(
+  service: tauri::State<'_, Arc<Mutex<Service>>>,
   app: tauri::AppHandle,
   source_dir: String,
   exclude_patterns: Vec<String>,
@@ -412,7 +413,8 @@ pub async fn collect_patch(
 
   let is_dev = release_name.as_deref().is_some_and(dev_channel);
   let (expected, offline) = if is_dev {
-    match tokio::time::timeout(std::time::Duration::from_secs(3), dev_index_head(None)).await {
+    let client = service.lock().await.api_client.clone();
+    match tokio::time::timeout(std::time::Duration::from_secs(3), dev_index_head(&client, None)).await {
       Ok(Ok(head)) if dev_build(head.expected_git_tag()) || head.expected_git_tag() == "0.5.5-patch5" => {
         (Some(head.expected_git_tag().to_owned()), false)
       }
@@ -670,6 +672,16 @@ fn read_receipt(dir: &Path) -> anyhow::Result<Option<PublishedPatch>> {
   Ok(Some(serde_json::from_slice(&fs::read(path)?)?))
 }
 
+fn verified_receipt(
+  dir: &Path, tag: &str, prior: Option<&crate::handlers::dto::ReleaseManifest>,
+) -> anyhow::Result<Option<PublishedPatch>> {
+  let Some(receipt) = read_receipt(dir)?.filter(|r| r.tag == tag) else { return Ok(None) };
+  let manifest = prior.ok_or_else(|| anyhow::anyhow!("UPLOAD_MANIFEST_CHANGED"))?;
+  let json = serde_json::to_string_pretty(manifest)?;
+  anyhow::ensure!(receipt.manifest_sha256 == crate::service::pack_snapshot::job_id(&json), "UPLOAD_MANIFEST_CHANGED");
+  Ok(Some(receipt))
+}
+
 fn can_resume(dir: &Path, tag: &str, provider: &str, project: &str) -> anyhow::Result<bool> {
   Ok(read_receipt(dir)?.is_some_and(|receipt| {
     receipt.tag == tag && receipt.pending.iter().chain(&receipt.mirrors).any(|(p, id)| p == provider && id == project)
@@ -753,6 +765,31 @@ async fn dev_updates_project(client: &ApiClient, id: &str, name: &str) -> anyhow
   Ok(if api.is_suppot_subgroups() { created.id.to_string() } else { created.name })
 }
 
+async fn retry_asset<F: std::future::Future<Output = Result<bool, String>> + Send>(
+  stop: &mut broadcast::Receiver<()>, delay: std::time::Duration,
+  mut send: impl FnMut(bool) -> F,
+  mut report: impl FnMut(u32, &str),
+) -> Result<bool, String> {
+  for attempt in 0..=3 {
+    let result = tokio::select! {
+      biased;
+      _ = stop.recv() => return Err(crate::consts::ERR_USER_CANCELLED.into()),
+      result = send(attempt > 0) => result,
+    };
+    match result {
+      Err(e) if attempt < 3 && e != crate::consts::ERR_USER_CANCELLED => {
+        report(attempt + 1, &e);
+        tokio::select! {
+          _ = stop.recv() => return Err(crate::consts::ERR_USER_CANCELLED.into()),
+          _ = tokio::time::sleep(delay * (1 << attempt)) => {}
+        }
+      }
+      result => return result,
+    }
+  }
+  unreachable!()
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn publish_patch_assets(
   reporter: &StageReporter<PatchUploadStage>, api: &(dyn ApiProvider + Send + Sync),
@@ -781,6 +818,9 @@ async fn publish_patch_assets(
 
   let mut uploaded = std::collections::HashSet::new();
   let upload_template = if already_exists {
+    let names: Vec<_> = files.iter().map(|f| f.name.as_str()).collect();
+    api.clear_upload_starters(project_id, tag_name, &names).await
+      .map_err(|e| reporter.fail(Stage::CreateRelease, e.to_string(), None))?;
     let remote = api.get_release_assets_sha256(project_id, tag_name).await
       .map_err(|e| reporter.fail(Stage::CreateRelease, e.to_string(), None))?;
     uploaded = matching_uploads(files, &remote)
@@ -840,38 +880,33 @@ async fn publish_patch_assets(
         ));
       }
 
-      emit_file_status(&reporter.target, &display, UploadFileStatus::Uploading);
-      let actually_uploaded = upload_patch_asset_stream(
-        &reporter.target,
-        api,
-        &file_path,
-        display.clone(),
-        asset_url.clone(),
-        total_size,
-        uploaded_before,
-        grand_total,
-        cancel_tx.subscribe(),
-      )
-      .await
-      .map_err(|e| {
-        if e == crate::consts::ERR_USER_CANCELLED {
-          reporter.fail(
-            Stage::Upload,
-            format!("Patch upload cancelled during file: {}", &asset_name),
-            Some(crate::consts::ERR_USER_CANCELLED),
-          )
-        } else {
-          reporter.fail(Stage::Upload, e, None)
+      let send = |retry: bool| {
+        let (asset_name, display, file_path, asset_url) = (&asset_name, &display, &file_path, &asset_url);
+        async move {
+          if retry {
+            // A lost response can mean the entire file is already on the server.
+            api.clear_upload_starters(project_id, tag_name, &[asset_name.as_str()]).await.map_err(|e| e.to_string())?;
+            let remote = api.get_release_assets_sha256(project_id, tag_name).await.map_err(|e| e.to_string())?;
+            let matches = matching_uploads(files, &remote).map_err(|e| e.to_string())?;
+            if matches.contains(asset_name) { return Ok(true); }
+          }
+          emit_file_status(&reporter.target, display, UploadFileStatus::Uploading);
+          let sent = upload_patch_asset_stream(
+            &reporter.target, api, file_path, display.clone(), asset_url.clone(),
+            total_size, uploaded_before, grand_total, cancel_tx.subscribe(),
+          ).await?;
+          if sent != total_size { return Err(format!("Interrupted upload: {sent}/{total_size}")); }
+          Ok(false)
         }
+      };
+      let result = retry_asset(cancel_rx, std::time::Duration::from_secs(2), send, |attempt, error| {
+        emit_file_status(&reporter.target, &display, UploadFileStatus::Retrying);
+        reporter.log(format!("{display}: {error}. Retry {attempt}/3"));
+      }).await.map_err(|e| {
+        let code = (e == crate::consts::ERR_USER_CANCELLED).then_some(crate::consts::ERR_USER_CANCELLED);
+        reporter.fail(Stage::Upload, format!("{display}: {e}"), code)
       })?;
-
-      if actually_uploaded < total_size {
-        return Err(reporter.fail(
-          Stage::Upload,
-          format!("Upload of '{}' was interrupted ({} of {} bytes)", &asset_name, actually_uploaded, total_size),
-          Some(crate::consts::ERR_USER_CANCELLED),
-        ));
-      }
+      if result { break; }
 
       let Some(expected) = file.sha256.as_deref().filter(|s| !s.is_empty()) else {
         break;
@@ -948,6 +983,13 @@ async fn run_upload_patch(
   let app = &reporter.target.app;
   let tag_name = reporter.target.patch_tag.clone();
   let dev = dev_channel(name);
+  // Reopening a collected patch after restart loses the collector form.
+  // The full game selected for Dev snapshots also anchors the Git tags.
+  let game_source_dir = if dev && game_source_dir.as_deref().is_none_or(|p| p.trim().is_empty() || Path::new(p) == Path::new(patch_dir)) {
+    snapshot_source_dir.clone()
+  } else {
+    game_source_dir
+  };
 
   // ------------------------------------------------------------------
   // 1. Prepare: validate, find the updates repo, detect base_patch.
@@ -1000,10 +1042,6 @@ async fn run_upload_patch(
     .map_err(|e| reporter.fail(Stage::Prepare, e.to_string(), None))?.unwrap_or_default();
   let prior = previous_patch(Path::new(patch_dir), &tag_name)
     .map_err(|e| reporter.fail(Stage::Prepare, e.to_string(), None))?;
-  if let Some(base) = &snapshot_source_dir {
-    crate::service::pack_snapshot::Plan::new(tag_name.clone(), Path::new(base))
-      .map_err(|e| reporter.fail(Stage::Prepare, e, None))?;
-  }
   // A hand-typed pin becomes a tag lookup and a cache dir name on the
   // player's side: reject anything that cannot be one.
   let prior_pin = prior.as_ref().and_then(|m| m.engine.as_ref()).map(|e| e.version.as_str());
@@ -1026,7 +1064,7 @@ async fn run_upload_patch(
     if !dev_build(&tag_name) || snapshot_source_dir.is_none() || game_source_dir.as_deref().is_none_or(str::is_empty) || saved.commits.is_empty() {
       return Err(reporter.fail(Stage::Prepare, "DEV_PATCH_SOURCE_REQUIRED", Some("DEV_PATCH_SOURCE_REQUIRED".into())));
     }
-    let head = dev_index_head(Some(&tag_name)).await.map_err(|e| reporter.fail(Stage::Prepare, e.to_string(), None))?;
+    let head = dev_index_head(&api_client, Some(&tag_name)).await.map_err(|e| reporter.fail(Stage::Prepare, e.to_string(), None))?;
     let expected = head.expected_git_tag();
     if saved.base_tag.as_deref() != Some(expected) || tag_name.as_str() <= expected {
       return Err(reporter.fail(Stage::Prepare, "STALE_DEV_BUILD", Some("STALE_DEV_BUILD".into())));
@@ -1101,163 +1139,197 @@ async fn run_upload_patch(
   if let Some(head) = dev_head {
     base_release_tag = Some(head.base);
   }
-  let (selected_provider, _) = &projects[0];
-  let api = api_client.get_provider(selected_provider).map_err(|e| reporter.fail(Stage::Prepare, e.to_string(), None))?;
   if let Some(bp) = &base_patch {
     reporter.log(format!("Base patch: {}", bp));
   } else {
     reporter.log("First patch after full release".to_string());
   }
 
-  // Engine pin (fixes plan §1.2): a patch that changes engine binaries
-  // (`bin/*.dll|exe`) is checked against the xray-16 tags — xrCore of the
-  // patch (else of the game source folder) carries its commit. Detected and
-  // no pin passed → the detected build is the pin; a pin passed by hand is
-  // kept and only compared.
-  let engine_version = {
-    let touches_engine = engine_detect::has_engine_binaries(Path::new(patch_dir));
-    let game_source = game_source_dir.as_deref().filter(|s| !s.is_empty()).map(Path::new);
-    let mut sources: Vec<&Path> = vec![Path::new(patch_dir)];
-    sources.extend(game_source);
-    let outcome = engine_detect::detect_for_upload(service, &sources, touches_engine, Some(name)).await;
-    if let engine_detect::DetectOutcome::Detected(d) = &outcome {
-      reporter.log(format!(
-        "Engine build detected: {} (commit {}, published in engine_1: {})",
-        d.version.as_deref().unwrap_or("not an xray-16 release"),
-        d.commit.as_deref().unwrap_or("unknown"),
-        if d.published_checked { if d.published { "yes" } else { "no" } } else { "not checked" }
-      ));
-    }
-    let (pin, warnings) = engine_detect::decide_engine_pin(manual_engine_pin.as_deref(), &outcome);
-    for w in warnings {
-      reporter.warn(Stage::Prepare, w.message, Some(w.code));
-    }
-    match (&pin, &manual_engine_pin) {
-      (Some(p), None) => reporter.log(format!("Engine pin (detected): {}", p)),
-      (Some(p), Some(_)) => reporter.log(format!("Engine pin: {}", p)),
-      _ => {}
-    }
-    pin
-  };
-  reporter.done(Stage::Prepare);
-
-  // ------------------------------------------------------------------
-  // 2. Faction editor settings fragment.
-  // ------------------------------------------------------------------
-  // Name the faction-editor fragment after the patch and drop the props the
-  // developer unticked. The collector could not do this: the patch tag only
-  // exists here. Invalid settings must not be silently dropped.
-  reporter.start(Stage::FeFragment);
-  let fe_updated_fields = match selected_fragment(Path::new(patch_dir), &tag_name, updated_fields.as_deref()).map(|fragment| fragment.fields) {
-    Ok(fields) => {
-      if !fields.is_empty() {
-        reporter.log(format!("Faction editor settings in this patch: {}", fields.join(", ")));
-        reporter.done(Stage::FeFragment);
-      } else if fe_fragment_staged(Path::new(patch_dir)) {
-        // Only reachable now when the developer unticked every prop, since an
-        // absent selection ships everything. Still worth saying out loud.
-        reporter.skipped(
-          Stage::FeFragment,
-          "A faction editor settings fragment is staged in this folder, but every prop was unticked — the patch ships without settings.".to_string(),
-          None,
-        );
-      } else {
-        reporter.skipped(Stage::FeFragment, "No faction editor settings in this patch".to_string(), None);
-      }
-      fields
-    }
-    Err(e) => {
-      return Err(reporter.fail(Stage::FeFragment, e.to_string(), None));
-    }
-  };
-
-  // ------------------------------------------------------------------
-  // 3. Save-breaking scan.
-  // ------------------------------------------------------------------
-  // Source of truth for the save-breaking flag: re-scan the actual folder and
-  // the delete list. `upload_patch` receives a folder the collector may have
-  // built in an earlier session (or that was touched by hand), so the collect
-  // result cannot be trusted here. The walk is cheap — the packer reads the
-  // same files right after.
-  reporter.start(Stage::SaveBreakScan);
-  let save_breaking_files = patch_collect::scan_save_breaking(Path::new(patch_dir), &deleted_files);
-  let breaks_saves = !save_breaking_files.is_empty();
-  if breaks_saves {
-    let shown = save_breaking_files.iter().take(20).cloned().collect::<Vec<_>>().join(", ");
-    reporter.warn(
-      Stage::SaveBreakScan,
-      format!(
-        "This patch breaks existing save games, marker files ({}): {}",
-        save_breaking_files.len(),
-        shown
-      ),
-      Some(crate::consts::WARN_SAVE_BREAKING),
-    );
-  }
-  reporter.done(Stage::SaveBreakScan);
-
-  // ------------------------------------------------------------------
-  // 4. Pack the patch folder into split archives + patch manifest.
-  // ------------------------------------------------------------------
-  reporter.start(Stage::Packing);
-  // Next to the patch, not in %TEMP%: a failed or partial upload then leaves
-  // a ready archive the developer can re-upload by hand.
   let pack_dir_str = pack_dir.to_string_lossy().into_owned();
+  let resume = verified_receipt(&pack_dir, &tag_name, prior.as_ref())
+    .map_err(|e| reporter.fail(Stage::Prepare, e.to_string(), None))?;
+  let mut manifest = if let Some(receipt) = &resume {
+    let packaged = prior.as_ref().cloned().ok_or_else(|| reporter.fail(Stage::Prepare, "UPLOAD_MANIFEST_CHANGED", None))?;
+    if packaged.snapshot_tag.is_some() {
+      deleted_files.retain(|p| !p.replace('\\', "/").eq_ignore_ascii_case(crate::service::pack_snapshot::MARKER));
+    }
+    for path in &mut deleted_files { *path = path.replace('\\', "/"); }
+    deleted_files.sort();
+    if (dev && (receipt.mirrors != projects || packaged.snapshot_tag.as_deref() != Some(&tag_name)))
+      || manual_engine_pin.as_deref() != prior_pin
+      || updated_fields.as_ref().is_some_and(|fields| fields != &packaged.updated_fields)
+      || deleted_files != packaged.deleted_files
+      || base_release_tag != packaged.base_release_tag
+    {
+      return Err(reporter.fail(Stage::Prepare, "UPLOAD_MANIFEST_CHANGED", None));
+    }
+    reporter.done(Stage::Prepare);
+    for stage in [Stage::FeFragment, Stage::SaveBreakScan] {
+      reporter.skipped(stage, format!("Reusing packaged patch {tag_name}"), None);
+    }
+    if packaged.breaks_saves {
+      reporter.warn(Stage::SaveBreakScan, "This patch breaks existing save games".to_string(), Some(crate::consts::WARN_SAVE_BREAKING));
+    }
+    reporter.start(Stage::Packing);
+    reporter.log(format!("Checking existing patch archives: {pack_dir_str}"));
+    packaged
+  } else {
+    if let Some(base) = &snapshot_source_dir {
+      crate::service::pack_snapshot::Plan::new(tag_name.clone(), Path::new(base))
+        .map_err(|e| reporter.fail(Stage::Prepare, e, None))?;
+    }
+    // Engine pin (fixes plan §1.2): a patch that changes engine binaries
+    // (`bin/*.dll|exe`) is checked against the xray-16 tags — xrCore of the
+    // patch (else of the game source folder) carries its commit. Detected and
+    // no pin passed → the detected build is the pin; a pin passed by hand is
+    // kept and only compared.
+    let engine_version = {
+      let touches_engine = engine_detect::has_engine_binaries(Path::new(patch_dir));
+      let game_source = game_source_dir.as_deref().filter(|s| !s.is_empty()).map(Path::new);
+      let mut sources: Vec<&Path> = vec![Path::new(patch_dir)];
+      sources.extend(game_source);
+      let outcome = engine_detect::detect_for_upload(service, &sources, touches_engine, Some(name)).await;
+      if let engine_detect::DetectOutcome::Detected(d) = &outcome {
+        reporter.log(format!(
+          "Engine build detected: {} (commit {}, published in engine_1: {})",
+          d.version.as_deref().unwrap_or("not an xray-16 release"),
+          d.commit.as_deref().unwrap_or("unknown"),
+          if d.published_checked { if d.published { "yes" } else { "no" } } else { "not checked" }
+        ));
+      }
+      let (pin, warnings) = engine_detect::decide_engine_pin(manual_engine_pin.as_deref(), &outcome);
+      for w in warnings {
+        reporter.warn(Stage::Prepare, w.message, Some(w.code));
+      }
+      match (&pin, &manual_engine_pin) {
+        (Some(p), None) => reporter.log(format!("Engine pin (detected): {}", p)),
+        (Some(p), Some(_)) => reporter.log(format!("Engine pin: {}", p)),
+        _ => {}
+      }
+      pin
+    };
+    reporter.done(Stage::Prepare);
 
-  let patch_meta = PatchMeta {
-    patch_name: tag_name.clone(),
-    base_patch: base_patch.clone(),
-    base_release_tag: base_release_tag.filter(|s| !s.is_empty()),
-    deleted_files,
-    updated_fields: fe_updated_fields,
-    breaks_saves,
-    engine_version: engine_version.filter(|s| !s.is_empty()),
-  };
+    // ------------------------------------------------------------------
+    // 2. Faction editor settings fragment.
+    // ------------------------------------------------------------------
+    // Name the faction-editor fragment after the patch and drop the props the
+    // developer unticked. The collector could not do this: the patch tag only
+    // exists here. Invalid settings must not be silently dropped.
+    reporter.start(Stage::FeFragment);
+    let fe_updated_fields = match selected_fragment(Path::new(patch_dir), &tag_name, updated_fields.as_deref()).map(|fragment| fragment.fields) {
+      Ok(fields) => {
+        if !fields.is_empty() {
+          reporter.log(format!("Faction editor settings in this patch: {}", fields.join(", ")));
+          reporter.done(Stage::FeFragment);
+        } else if fe_fragment_staged(Path::new(patch_dir)) {
+          // Only reachable now when the developer unticked every prop, since an
+          // absent selection ships everything. Still worth saying out loud.
+          reporter.skipped(
+            Stage::FeFragment,
+            "A faction editor settings fragment is staged in this folder, but every prop was unticked — the patch ships without settings.".to_string(),
+            None,
+          );
+        } else {
+          reporter.skipped(Stage::FeFragment, "No faction editor settings in this patch".to_string(), None);
+        }
+        fields
+      }
+      Err(e) => {
+        return Err(reporter.fail(Stage::FeFragment, e.to_string(), None));
+      }
+    };
 
-  reporter.log("Packing patch archives ...".to_string());
-  let (mut manifest, skipped_files, addon_warnings) = pack_split_archives_reported(
-    app,
-    PackProgress {
-      event: crate::consts::EVT_PATCH_PACK_PROGRESS,
-      tag: Some(PackProgressTag {
-        patch_tag: reporter.target.patch_tag.clone(),
-        release_name: reporter.target.release_name.clone(),
+    // ------------------------------------------------------------------
+    // 3. Save-breaking scan.
+    // ------------------------------------------------------------------
+    // Source of truth for the save-breaking flag: re-scan the actual folder and
+    // the delete list. `upload_patch` receives a folder the collector may have
+    // built in an earlier session (or that was touched by hand), so the collect
+    // result cannot be trusted here. The walk is cheap — the packer reads the
+    // same files right after.
+    reporter.start(Stage::SaveBreakScan);
+    let save_breaking_files = patch_collect::scan_save_breaking(Path::new(patch_dir), &deleted_files);
+    let breaks_saves = !save_breaking_files.is_empty();
+    if breaks_saves {
+      let shown = save_breaking_files.iter().take(20).cloned().collect::<Vec<_>>().join(", ");
+      reporter.warn(
+        Stage::SaveBreakScan,
+        format!(
+          "This patch breaks existing save games, marker files ({}): {}",
+          save_breaking_files.len(),
+          shown
+        ),
+        Some(crate::consts::WARN_SAVE_BREAKING),
+      );
+    }
+    reporter.done(Stage::SaveBreakScan);
+
+    // ------------------------------------------------------------------
+    // 4. Pack the patch folder into split archives + patch manifest.
+    // ------------------------------------------------------------------
+    reporter.start(Stage::Packing);
+    // Next to the patch, not in %TEMP%: a failed or partial upload then leaves
+    // a ready archive the developer can re-upload by hand.
+
+
+    let patch_meta = PatchMeta {
+      patch_name: tag_name.clone(),
+      base_patch: base_patch.clone(),
+      base_release_tag: base_release_tag.filter(|s| !s.is_empty()),
+      deleted_files,
+      updated_fields: fe_updated_fields,
+      breaks_saves,
+      engine_version: engine_version.filter(|s| !s.is_empty()),
+    };
+
+    reporter.log("Packing patch archives ...".to_string());
+    let (manifest, skipped_files, addon_warnings) = pack_split_archives_reported(
+      app,
+      PackProgress {
+        event: crate::consts::EVT_PATCH_PACK_PROGRESS,
+        tag: Some(PackProgressTag {
+          patch_tag: reporter.target.patch_tag.clone(),
+          release_name: reporter.target.release_name.clone(),
+        }),
+        hash_progress: true,
+      },
+      patch_dir.to_string(),
+      pack_dir_str.clone(),
+      PATCH_CHUNK_SIZE_MB,
+      patch_pack_excludes(),
+      None,
+      None,
+      Some(patch_meta),
+      Vec::new(),
+      // A patch never ships the addons the launcher installed (decision 59/3)
+      false,
+      snapshot_source_dir.map(|dir| crate::service::pack_snapshot::Request {
+        tag: tag_name.clone(),
+        base: Some(dir.into()),
       }),
-      hash_progress: true,
-    },
-    patch_dir.to_string(),
-    pack_dir_str.clone(),
-    PATCH_CHUNK_SIZE_MB,
-    patch_pack_excludes(),
-    None,
-    None,
-    Some(patch_meta),
-    Vec::new(),
-    // A patch never ships the addons the launcher installed (decision 59/3)
-    false,
-    snapshot_source_dir.map(|dir| crate::service::pack_snapshot::Request {
-      tag: tag_name.clone(),
-      base: Some(dir.into()),
-    }),
-  )
-  .await
-  .map_err(|e| reporter.fail(Stage::Packing, e, None))?;
+    )
+    .await
+    .map_err(|e| reporter.fail(Stage::Packing, e, None))?;
 
-  if !skipped_files.is_empty() {
-    reporter.warn(
-      Stage::Packing,
-      format!(
-        "{} unreadable file(s) were left out of the patch: {}",
-        skipped_files.len(),
-        skipped_files.join(", ")
-      ),
-      Some(crate::consts::WARN_PACK_SKIPPED_FILES),
-    );
-  }
-  // Linked folders of development left out, unreadable markers (packed): the log of the upload only
-  for w in &addon_warnings {
-    reporter.log(format!("Pack: {} '{}': {}", w.code, w.folder, w.detail));
-  }
+    if !skipped_files.is_empty() {
+      reporter.warn(
+        Stage::Packing,
+        format!(
+          "{} unreadable file(s) were left out of the patch: {}",
+          skipped_files.len(),
+          skipped_files.join(", ")
+        ),
+        Some(crate::consts::WARN_PACK_SKIPPED_FILES),
+      );
+    }
+    // Linked folders of development left out, unreadable markers (packed): the log of the upload only
+    for w in &addon_warnings {
+      reporter.log(format!("Pack: {} '{}': {}", w.code, w.folder, w.detail));
+    }
+
+    manifest
+  };
 
   let snapshot_id = if manifest.snapshot_tag.is_some() {
     let json = fs::read_to_string(pack_dir.join(MANIFEST_NAME))
@@ -1300,8 +1372,8 @@ async fn run_upload_patch(
   );
   reporter.done(Stage::Packing);
 
-  if dev {
-    save_receipt(&pack_dir, &tag_name, &json, None, projects.clone())
+  if resume.is_none() {
+    save_receipt(&pack_dir, &tag_name, &json, None, if dev { projects.clone() } else { Vec::new() })
       .map_err(|e| reporter.fail(Stage::CreateRelease, e.to_string(), None))?;
   }
   let done = std::sync::atomic::AtomicU32::new(0);
@@ -1318,7 +1390,10 @@ async fn run_upload_patch(
       &cancel_tx, &mut stop, already_exists_on[i], base_patch.is_none(), dev, &done).await
   };
   if dev {
-    tokio::try_join!(publish(0), publish(1))?;
+    // A failure on one provider must never drop the other in-flight body.
+    let (github, gitlab) = tokio::join!(publish(0), publish(1));
+    github?;
+    gitlab?;
   } else {
     publish(0).await?;
   }
@@ -1337,12 +1412,13 @@ async fn run_upload_patch(
     let base = manifest.base_release_tag.as_deref().ok_or_else(|| reporter.fail(Stage::PublishIndex, "Missing Dev base", None))?;
     let digest = crate::service::pack_snapshot::job_id(std::str::from_utf8(&json)
       .map_err(|e| reporter.fail(Stage::PublishIndex, e.to_string(), None))?);
+    let github = api_client.get_provider(crate::consts::GITHUB_PID).map_err(|e| reporter.fail(Stage::PublishIndex, e.to_string(), None))?;
     for (provider, project_id) in &projects {
       let api = api_client.get_provider(provider).map_err(|e| reporter.fail(Stage::PublishIndex, e.to_string(), None))?;
       if !api.is_repo_public(project_id).await.map_err(|e| reporter.fail(Stage::PublishIndex, e.to_string(), None))? {
         api.set_repo_public(project_id, true).await.map_err(|e| reporter.fail(Stage::PublishIndex, e.to_string(), None))?;
       }
-      crate::service::index_publisher::publish_dev_patch(api, name, base, &tag_name, &digest).await
+      crate::service::index_publisher::publish_dev_patch(github, api, name, base, &tag_name, &digest).await
         .map_err(|e| reporter.fail(Stage::PublishIndex, format!("{}: {e}", api.id()), None))?;
     }
     reporter.done(Stage::PublishIndex);
@@ -1436,6 +1512,45 @@ async fn run_upload_patch(
 mod tests {
   use super::*;
 
+  #[tokio::test]
+  async fn only_interrupted_mirror_retries_and_cancel_stops_backoff() {
+    use std::time::Duration;
+    let (tx, mut github) = broadcast::channel(1);
+    let mut gitlab = tx.subscribe();
+    let calls = std::sync::atomic::AtomicU32::new(0);
+    let other = std::sync::atomic::AtomicU32::new(0);
+    let (failed, ok) = tokio::join!(
+      retry_asset(&mut github, Duration::ZERO, |_| async {
+        calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Err("offline".into())
+      }, |_, _| {}),
+      retry_asset(&mut gitlab, Duration::ZERO, |_| async {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        other.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(false)
+      }, |_, _| panic!()),
+    );
+    assert!(failed.is_err() && ok.is_ok());
+    assert_eq!((calls.into_inner(), other.into_inner()), (4, 1));
+    let cancelled = retry_asset(&mut github, Duration::from_secs(60), |_| async {
+      Err("reset".into())
+    }, |_, _| { tx.send(()).unwrap(); }).await;
+    assert_eq!(cancelled.unwrap_err(), crate::consts::ERR_USER_CANCELLED);
+  }
+
+  #[tokio::test]
+  async fn lost_response_checks_remote_before_resending() {
+    let (_tx, mut stop) = broadcast::channel(1);
+    let sent = std::sync::atomic::AtomicU32::new(0);
+    let sent = &sent;
+    let verified = retry_asset(&mut stop, std::time::Duration::ZERO, |retry| async move {
+      if retry { return Ok(true); }
+      sent.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+      Err("lost response".into())
+    }, |_, _| {}).await.unwrap();
+    assert!(verified && sent.load(std::sync::atomic::Ordering::Relaxed) == 1);
+  }
+
   #[test]
   fn choose_base_by_dependencies_even_if_a_release_was_recreated() {
     let link = |a: &str, b: &str| (a.to_string(), Some(b.to_string()));
@@ -1486,6 +1601,43 @@ mod tests {
     assert!(can_resume(&archive, &tag, "gitlab", "42").unwrap());
     assert!(!can_resume(&archive, &tag, "gitlab", "43").unwrap());
     assert!(check_published(&archive, &tag, "[]").is_err());
+  }
+
+  #[tokio::test]
+  async fn reuse_verified_patch_without_sources_and_reject_corruption() {
+    use crate::handlers::dto::{ManifestFileKind, ReleaseManifest};
+    let dir = staged_dir("cached-upload");
+    scopeguard::defer! { let _ = fs::remove_dir_all(&dir); };
+    let archive = dir.join(crate::consts::PATCH_ARCHIVE_DIR);
+    fs::create_dir_all(&archive).unwrap();
+    let data = archive.join("data1.zip");
+    let mut writer = zip::ZipWriter::new(fs::File::create(&data).unwrap());
+    writer.start_file("game.txt", zip::write::SimpleFileOptions::default()).unwrap();
+    std::io::Write::write_all(&mut writer, b"abc").unwrap();
+    drop(writer.finish().unwrap());
+    let size = fs::metadata(&data).unwrap().len();
+    let mut manifest = ReleaseManifest {
+      patch_name: Some("v2".into()), total_files_count: 1, total_size: 3, compressed_size: size,
+      files: vec![ReleaseManifestFile {
+        name: "data1.zip".into(), size, kind: ManifestFileKind::Zip, target: None,
+        sha256: Some(crate::utils::hash::sha256_file(&data, None, None).unwrap()),
+      }],
+      ..Default::default()
+    };
+    let json = serde_json::to_vec_pretty(&manifest).unwrap();
+    fs::write(archive.join(MANIFEST_NAME), &json).unwrap();
+    save_receipt(&archive, "v2", &json, None, vec![]).unwrap();
+    let old = previous_patch(&dir, "v2").unwrap();
+    assert!(verified_receipt(&archive, "v2", old.as_ref()).unwrap().is_some());
+    assert!(verified_receipt(&archive, "v3", None).unwrap().is_none());
+    manifest.breaks_saves = true;
+    assert!(verified_receipt(&archive, "v2", Some(&manifest)).is_err());
+    let old = old.unwrap();
+    super::super::upload_v2::preflight(&archive, &old, true).await.unwrap();
+    fs::write(&data, vec![0; size as usize]).unwrap();
+    assert!(super::super::upload_v2::preflight(&archive, &old, true).await.is_err());
+    fs::remove_file(data).unwrap();
+    assert!(super::super::upload_v2::preflight(&archive, &old, true).await.is_err());
   }
 
   #[test]

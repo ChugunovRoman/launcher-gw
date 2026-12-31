@@ -248,9 +248,12 @@ impl PackProgress {
 trait PackRuntime {
   fn report(&self, progress: &PackProgress, payload: CompressProgressPayload);
   fn snapshot_root(&self) -> Result<PathBuf, String>;
+  fn snapshot_token(&self) -> String { String::new() }
 }
 
 impl PackRuntime for tauri::AppHandle {
+  fn snapshot_token(&self) -> String { pack_snapshot::github_token_blocking(self) }
+
   fn snapshot_root(&self) -> Result<PathBuf, String> {
     pack_snapshot::root(self)
   }
@@ -688,7 +691,7 @@ fn pack_split_archives_blocking(
   if plan.is_some() {
     // Resolve Python and verify the pinned builder before replacing a previous
     // pack or spending time compressing a full game.
-    pack_snapshot::check_setup(&app.snapshot_root()?)?;
+    pack_snapshot::check_setup(&app.snapshot_root()?, &app.snapshot_token())?;
   }
 
   fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
@@ -1008,7 +1011,7 @@ fn pack_split_archives_blocking(
       status: 3, current_file: String::new(), total_size, processed_size, percentage: 100.0,
     });
     let private = app.snapshot_root()?;
-    plan.build(&private, &json)?;
+    plan.build(&private, &json, &app.snapshot_token())?;
     if incremental && !dev_commits.is_empty() {
       let source = fs::canonicalize(src_dir).map_err(|e| e.to_string())?;
       let data = serde_json::to_vec(&(source, dev_commits)).map_err(|e| e.to_string())?;

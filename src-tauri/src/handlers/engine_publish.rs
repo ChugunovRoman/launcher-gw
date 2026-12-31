@@ -182,7 +182,7 @@ fn emit_progress(app: &tauri::AppHandle, release_name: &str, phase: EnginePublis
 }
 
 // ---------------------------------------------------------------------------
-// xray-16 release listing (public GitHub API, no token, no disk cache)
+// xray-16 release listing (GitHub provider, independent of the destination mirror)
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Deserialize)]
@@ -206,6 +206,8 @@ impl GithubAsset {
 
 #[derive(Debug, Clone, Deserialize)]
 struct GithubRelease {
+  #[serde(default)]
+  draft: bool,
   id: u64,
   tag_name: String,
   #[serde(default)]
@@ -228,8 +230,8 @@ pub(crate) fn xray16_api_url(path: &str) -> String {
 /// GET + parse a GitHub API JSON document. Deliberately bypasses the disk
 /// cache: a release listing embeds hundreds of assets (beyond the cache's
 /// per-entry limit) and the dev flow needs the current state.
-pub(crate) async fn github_get_json<T: DeserializeOwned>(url: &str) -> Result<T> {
-  let resp = crate::utils::http_cache::SHARED_CLIENT
+pub(crate) async fn github_get_json<T: DeserializeOwned>(github: &(dyn ApiProvider + Send + Sync), url: &str) -> Result<T> {
+  let resp = crate::providers::dev_http(github, url)
     .get(url)
     .header(reqwest::header::ACCEPT, "application/vnd.github+json")
     .send()
@@ -245,19 +247,20 @@ pub(crate) async fn github_get_json<T: DeserializeOwned>(url: &str) -> Result<T>
 }
 
 /// Newest xray-16 releases for the dialog (one short page).
-async fn fetch_xray16_release_page() -> Result<Vec<GithubRelease>> {
-  github_get_json(&xray16_api_url(&format!("/releases?per_page={}", SOURCE_LIST_PER_PAGE)))
+async fn fetch_xray16_release_page(github: &(dyn ApiProvider + Send + Sync)) -> Result<Vec<GithubRelease>> {
+  github_get_json(github, &xray16_api_url(&format!("/releases?per_page={}", SOURCE_LIST_PER_PAGE)))
     .await
     .context("fetch xray-16 releases")
 }
 
 /// One xray-16 release by tag with its COMPLETE asset list (the embedded
 /// list of a release document is not guaranteed to be complete).
-async fn fetch_xray16_release(tag: &str) -> Result<GithubRelease> {
-  let mut release: GithubRelease = github_get_json(&xray16_api_url(&format!("/releases/tags/{}", urlencoding::encode(tag))))
+async fn fetch_xray16_release(github: &(dyn ApiProvider + Send + Sync), tag: &str) -> Result<GithubRelease> {
+  let mut release: GithubRelease = github_get_json(github, &xray16_api_url(&format!("/releases/tags/{}", urlencoding::encode(tag))))
     .await
     .with_context(|| format!("xray-16 release '{}' not found", tag))?;
 
+  anyhow::ensure!(!release.draft, "Cannot publish a draft engine release");
   let mut assets: Vec<GithubAsset> = Vec::new();
   let mut page: u32 = 1;
   loop {
@@ -266,7 +269,7 @@ async fn fetch_xray16_release(tag: &str) -> Result<GithubRelease> {
       break;
     }
     let url = xray16_api_url(&format!("/releases/{}/assets?per_page={}&page={}", release.id, ASSETS_PER_PAGE, page));
-    let chunk: Vec<GithubAsset> = github_get_json(&url).await.with_context(|| format!("list assets of xray-16 release '{}'", tag))?;
+    let chunk: Vec<GithubAsset> = github_get_json(github, &url).await.with_context(|| format!("list assets of xray-16 release '{}'", tag))?;
     let len = chunk.len();
     assets.extend(chunk);
     if len < ASSETS_PER_PAGE {
@@ -314,6 +317,7 @@ fn canonical_assets(assets: &[GithubAsset]) -> (Vec<SourceAsset>, Vec<String>) {
 }
 
 fn to_source_version(release: &GithubRelease) -> Option<EngineSourceVersion> {
+  if release.draft { return None; }
   let (assets, _) = canonical_assets(&release.assets);
   // Keep only releases that carry engine binaries — a symbols-only release
   // has nothing to install.
@@ -340,14 +344,16 @@ fn to_source_version(release: &GithubRelease) -> Option<EngineSourceVersion> {
 /// with the canonical artifacts that would be published. Kept in memory for
 /// a few minutes; `force` re-reads it.
 #[tauri::command]
-pub async fn list_engine_source_versions(force: Option<bool>) -> Result<Vec<EngineSourceVersion>, String> {
-  list_engine_source_versions_inner(force.unwrap_or(false)).await.map_err(|e| {
+pub async fn list_engine_source_versions(service: tauri::State<'_, Arc<Mutex<Service>>>, force: Option<bool>) -> Result<Vec<EngineSourceVersion>, String> {
+  let client = service.lock().await.api_client.clone();
+  let github = client.get_provider(crate::consts::GITHUB_PID).map_err(|e| e.to_string())?;
+  list_engine_source_versions_inner(github, force.unwrap_or(false)).await.map_err(|e| {
     log_full_error(&e);
     format!("{:#}", e)
   })
 }
 
-async fn list_engine_source_versions_inner(force: bool) -> Result<Vec<EngineSourceVersion>> {
+async fn list_engine_source_versions_inner(github: &(dyn ApiProvider + Send + Sync), force: bool) -> Result<Vec<EngineSourceVersion>> {
   let mut cache = SOURCE_LIST_CACHE.lock().await;
   if !force {
     if let Some((at, list)) = cache.as_ref() {
@@ -356,7 +362,7 @@ async fn list_engine_source_versions_inner(force: bool) -> Result<Vec<EngineSour
       }
     }
   }
-  let releases = fetch_xray16_release_page().await?;
+  let releases = fetch_xray16_release_page(github).await?;
   let list: Vec<EngineSourceVersion> = releases.iter().filter_map(to_source_version).collect();
   *cache = Some((Instant::now(), list.clone()));
   Ok(list)
@@ -468,7 +474,8 @@ async fn publish_engine_assets_inner(
   let api = api_client.current_provider()?;
 
   // ---- Source: canonical artifacts of the selected xray-16 release ----
-  let release = fetch_xray16_release(engine_version).await?;
+  let github = api_client.get_provider(crate::consts::GITHUB_PID)?;
+  let release = fetch_xray16_release(github, engine_version).await?;
   let (assets, dropped) = canonical_assets(&release.assets);
   for name in &dropped {
     publish_log(app, version_name, format!("Skipping '{}': duplicates another artifact of the same platform", name));
@@ -545,7 +552,7 @@ async fn publish_engine_assets_inner(
     } else {
       publish_log(app, version_name, format!("Downloading {} as {} ({} bytes) ...", asset.source.name, asset.canonical, size));
     }
-    download_asset(app, version_name, asset, &dest, i as u32, total).await?;
+    download_asset(github, app, version_name, asset, &dest, i as u32, total).await?;
     publish_log(app, version_name, format!("File {} downloaded", asset.canonical));
   }
 
@@ -638,7 +645,7 @@ async fn publish_engine_assets_inner(
   // players (same as upload_v2::step_finalize). A failure does not undo the
   // publish, but the developer must see it to re-publish by hand.
   publish_log(app, version_name, "Re-publishing the release index ...".to_string());
-  let result = match crate::service::index_publisher::publish_index(api, false).await {
+  let result = match crate::service::index_publisher::publish_index(github, api, false).await {
     Ok(()) => {
       publish_log(app, version_name, "Release index re-published".to_string());
       EnginePublishResult { index_republished: true, index_error: None }
@@ -797,11 +804,11 @@ async fn cache_entry_valid(path: &Path, source: &GithubAsset) -> bool {
 
 /// Download one asset into the cache with retries, a size check and a digest
 /// check; emits byte-level `engine-publish-progress` events (phase `download`).
-async fn download_asset(app: &tauri::AppHandle, release_name: &str, asset: &SourceAsset, dest: &Path, done_before: u32, total: u32) -> Result<()> {
+async fn download_asset(github: &(dyn ApiProvider + Send + Sync), app: &tauri::AppHandle, release_name: &str, asset: &SourceAsset, dest: &Path, done_before: u32, total: u32) -> Result<()> {
   let max_attempts = MAX_DOWNLOAD_RETRIES + 1;
   let mut attempt: u32 = 1;
   loop {
-    match download_asset_once(app, release_name, asset, dest, done_before, total).await {
+    match download_asset_once(github, app, release_name, asset, dest, done_before, total).await {
       Ok(()) => return Ok(()),
       Err(e) if attempt >= max_attempts => {
         return Err(e.context(format!("Download of '{}' failed after {} attempts", asset.source.name, attempt)));
@@ -815,13 +822,13 @@ async fn download_asset(app: &tauri::AppHandle, release_name: &str, asset: &Sour
   }
 }
 
-async fn download_asset_once(app: &tauri::AppHandle, release_name: &str, asset: &SourceAsset, dest: &Path, done_before: u32, total: u32) -> Result<()> {
+async fn download_asset_once(github: &(dyn ApiProvider + Send + Sync), app: &tauri::AppHandle, release_name: &str, asset: &SourceAsset, dest: &Path, done_before: u32, total: u32) -> Result<()> {
   let source = &asset.source;
   crate::utils::paths::assert_download_url_allowed(&source.browser_download_url)?;
 
   // The client's stall (read) timeout bounds a dead connection; the total
   // deadline is only a backstop for multi-hundred-MB archives.
-  let response = crate::utils::http_cache::SHARED_CLIENT
+  let response = crate::providers::dev_http(github, &source.browser_download_url)
     .get(&source.browser_download_url)
     .timeout(Duration::from_secs(crate::consts::DOWNLOAD_TOTAL_TIMEOUT_SECS))
     .send()
@@ -1085,6 +1092,7 @@ mod tests {
   #[test]
   fn source_version_requires_engine_binaries() {
     let release = GithubRelease {
+      draft: false,
       id: 1,
       tag_name: "1.6.02".to_string(),
       assets: vec![asset("symbols-windows-amd64-release.zip", 1)],

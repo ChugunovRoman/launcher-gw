@@ -268,16 +268,6 @@ pub async fn __upload_release_file(
   content_length: u64,
   stream: Box<dyn Stream<Item = std::io::Result<Bytes>> + Send + Unpin>,
 ) -> Result<()> {
-  let response = s
-    .put(url)
-    .body(reqwest::Body::wrap_stream(stream))
-    .header("Content-Length", content_length.to_string())
-    .send()
-    .await?;
-
-  if response.status().is_success() {
-    Ok(())
-  } else {
-    Err(anyhow::anyhow!("Upload failed, url: {}: {}", url, response.status()))
-  }
+  use crate::providers::ApiProvider::ApiProvider;
+  crate::providers::send_asset(reqwest::Method::PUT, url, &s.get_token(), content_length, stream).await
 }

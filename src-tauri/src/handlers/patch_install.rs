@@ -123,6 +123,24 @@ fn check_cancelled(rx: &mut broadcast::Receiver<()>) -> Result<()> {
   Ok(())
 }
 
+fn bad_request(error: &anyhow::Error) -> bool {
+  error.downcast_ref::<reqwest::Error>().and_then(reqwest::Error::status) == Some(reqwest::StatusCode::BAD_REQUEST)
+}
+
+// A different mirror is safe only when its index identifies the same bytes.
+// Never send provider credentials to a URL belonging to another service.
+fn alternate_patch_url(
+  entry: &crate::service::index::ReleaseIndexEntry, provider: &str, tag: &str,
+  file: &str, size: u64, hash: &str,
+) -> Option<String> {
+  if !crate::service::addon_catalog::is_sha256(hash) { return None; }
+  let patch = entry.patches.iter().find(|p| p.tag == tag)?;
+  let release = indexed_patch(patch)?;
+  release.assets.into_iter().find(|a| a.name == file && a.size == Some(size)
+    && a.sha256.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(hash))
+    && crate::providers::owns_provider_url(provider, &a.download_link)).map(|a| a.download_link)
+}
+
 /// Download one asset with retries and manifest verification
 /// (size + sha256 when present). Returns the actual file size.
 /// Resumes (stage 9 A12): a paused or interrupted install leaves its files in `.patches/<patch>`, so a complete file is
@@ -132,6 +150,7 @@ pub(crate) async fn download_patch_asset_verified(
   service_files: &Arc<ServiceFiles>,
   api_client: &ApiClient,
   version_name: &str,
+  patch_tag: &str,
   asset_link: &str,
   asset_name: &str,
   total_size: u64,
@@ -140,6 +159,7 @@ pub(crate) async fn download_patch_asset_verified(
   cancel_tx: &broadcast::Sender<()>,
   cancel_rx: &mut broadcast::Receiver<()>,
 ) -> Result<()> {
+  let mut alternate: Option<(ApiClient, String)> = None;
   let mut net_retries: u32 = 0;
   let mut verify_retries: u32 = 0;
   let mut furthest_offset = 0;
@@ -147,7 +167,8 @@ pub(crate) async fn download_patch_asset_verified(
 
   for _ in 0..crate::consts::MAX_DOWNLOAD_ATTEMPTS_PER_FILE {
     check_cancelled(cancel_rx)?;
-    let seek = match resume_point(file_path, total_size, expected_sha256, asset_link).await {
+    let (client, link) = alternate.as_ref().map(|(c, u)| (c, u.as_str())).unwrap_or((api_client, asset_link));
+    let seek = match resume_point(file_path, total_size, expected_sha256, link).await {
       ResumePoint::Done => {
         install_log(app, format!("'{}' is already downloaded — verified, skipping", asset_name));
         return Ok(());
@@ -163,9 +184,31 @@ pub(crate) async fn download_patch_asset_verified(
     let attempt_rx = cancel_tx.subscribe();
     check_cancelled(cancel_rx)?;
     match service_files
-      .download_blob_to_file(api_client, version_name, asset_link, &total_size, file_path, &seek, attempt_rx)
+      .download_blob_to_file(client, version_name, link, &total_size, file_path, &seek, attempt_rx)
       .await
     {
+      Err(e) if bad_request(&e) && alternate.is_none() && expected_sha256.is_some() => {
+        let current = api_client.current_provider()?.id();
+        let other = match current {
+          crate::consts::GITHUB_PID => crate::consts::GITLAB_PID,
+          crate::consts::GITLAB_PID => crate::consts::GITHUB_PID,
+          _ => return Err(e),
+        };
+        let index = tokio::select! {
+          _ = cancel_rx.recv() => bail!("USER_CANCELLED"),
+          result = crate::service::index::load_index(other) => result,
+        };
+        let url = index.ok().and_then(|idx| {
+          let entry = idx.releases.iter().find(|r| r.name == version_name || r.path == version_name)?;
+          alternate_patch_url(entry, other, patch_tag, asset_name, total_size, expected_sha256?)
+        });
+        let Some(url) = url else { return Err(e.context(format!("{current}: no matching archive on {other}"))); };
+        let mut fallback = api_client.clone();
+        fallback.set_current_provider(other)?;
+        install_log(app, format!("{current}: HTTP 400 for {asset_name} at byte {}. Retrying via {other}", seek.unwrap_or(0)));
+        alternate = Some((fallback, url));
+        net_retries = 0;
+      }
       Err(e) if e.is::<std::io::Error>() || e.is::<crate::providers::Gitlab::rate_limit::RateLimitExceeded>() => return Err(e),
       failure @ (Err(_) | Ok(DownloadOutcome::RestartRequired | DownloadOutcome::ShortRead)) => {
         let detail = failure.err().map(|e| e.to_string()).unwrap_or_else(|| "incomplete response".into());
@@ -1072,6 +1115,25 @@ fn indexed_patch(entry: &crate::service::index::IndexPatch) -> Option<RepoReleas
 }
 
 #[test]
+fn patch_mirror_requires_identical_content_and_matching_provider() {
+  let hash = "b".repeat(64);
+  let url = "https://gitlab.com/api/v4/projects/42/packages/generic/gw_releases/v2/data1.zip";
+  let entry = serde_json::from_value(serde_json::json!({
+    "name":"Global War Dev", "path":"dev", "manifest":"manifest.json", "tag":"Global-War-Dev", "total_files_count":1,
+    "patches":[{"tag":"v2","assets":[
+      {"name":"manifest.json","size":12,"url":"https://gitlab.com/api/v4/manifest.json","sha256":"a".repeat(64)},
+      {"name":"data1.zip","size":42,"url":url,"sha256":hash}
+    ]}]
+  })).unwrap();
+  let select = |provider, tag, size, digest| alternate_patch_url(&entry, provider, tag, "data1.zip", size, digest);
+  assert_eq!(select("gitlab", "v2", 42, &hash).as_deref(), Some(url));
+  assert!(select("github", "v2", 42, &hash).is_none());
+  assert!(select("gitlab", "v1", 42, &hash).is_none());
+  assert!(select("gitlab", "v2", 41, &hash).is_none());
+  assert!(select("gitlab", "v2", 42, &"c".repeat(64)).is_none());
+}
+
+#[test]
 fn patch_index_needs_a_trusted_manifest_and_unique_assets() {
   let mut patch: crate::service::index::IndexPatch = serde_json::from_value(serde_json::json!({
     "tag":"v-patch1","assets":[{"name":"manifest.json","size":12,"url":"https://gitlab.com/example/manifest.json"}]
@@ -1315,6 +1377,7 @@ async fn start_install_patch_inner(
       service_files.inner(),
       &api_client,
       version_name,
+      patch_name,
       &asset.download_link,
       &asset.name,
       actual_size,

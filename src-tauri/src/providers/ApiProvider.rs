@@ -30,6 +30,7 @@ pub trait ApiProvider: Send + Sync {
 
   fn set_token(&self, token: String) -> Result<()>;
   fn get_token(&self) -> String;
+  fn provider_http(&self) -> reqwest::Client;
 
   async fn load_manifest(&self) -> Result<()>;
   fn get_manifest(&self) -> Result<Manifest>;
@@ -81,6 +82,9 @@ pub trait ApiProvider: Send + Sync {
   /// Server-side SHA-256 of every asset of a released tag (no download).
   /// Used to verify uploads and by the "Get SHA" developer tool.
   async fn get_release_assets_sha256(&self, project_id: &str, tag_name: &str) -> Result<Vec<AssetSha256>>;
+
+  /// Remove only unfinished placeholders from an interrupted upload.
+  async fn clear_upload_starters(&self, _project: &str, _tag: &str, _names: &[&str]) -> Result<()> { Ok(()) }
 
   /// Server-side SHA-256 of a single uploaded asset; Ok(None) when the
   /// provider cannot report it (verification is then skipped with a warning).
