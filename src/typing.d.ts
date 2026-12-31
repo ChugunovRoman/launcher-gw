@@ -258,6 +258,7 @@ declare interface ReleaseManifestFile {
   target?: string | null;
 }
 declare interface ReleaseManifest {
+  snapshot_tag?: string;
   schema?: number;
   total_files_count: number;
   total_size: number;

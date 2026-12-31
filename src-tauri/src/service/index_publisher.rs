@@ -301,10 +301,18 @@ async fn collect_release_index(api: &(dyn ApiProvider + Send + Sync)) -> Result<
       }
     };
 
-    let manifest_url = manifest_url_for(api, main);
+    let rolling = super::pack_snapshot::dev_channel(&release.name) && super::pack_snapshot::dev_build(&latest.version);
+    let mut manifest_url = manifest_url_for(api, main);
+    if rolling {
+      manifest_url = manifest_url.replace("ref=master", &format!("ref={}", latest.version))
+        .replace("/raw/master/", &format!("/raw/{}/", latest.version));
+    }
 
     // Extract size fields + exe_path from the release manifest (CDN, not rate-limited).
     let mut manifest_info = extract_manifest_info(&manifest_url).await;
+    if rolling && manifest_info.as_ref().and_then(|m| m.snapshot_tag.as_ref()) != Some(&latest.version) {
+      manifest_info = None;
+    }
     if let Some(m) = &mut manifest_info {
       let checked = api.get_release_assets_sha256(&project_id, &latest.version).await
         .and_then(|remote| verify_assets(&mut m.files, &remote));
@@ -361,7 +369,8 @@ async fn collect_release_index(api: &(dyn ApiProvider + Send + Sync)) -> Result<
     // patches from every player, and the anti-collapse guard below only
     // counts releases, not patches.
     let mut patches_incomplete = false;
-    let updates_repos = match api.get_updates_repos_by_name(&updates_key).await {
+    let snapshot_tag = manifest_info.as_ref().and_then(|m| m.snapshot_tag.clone());
+    let updates_repos = match if rolling { Ok(Vec::new()) } else { api.get_updates_repos_by_name(&updates_key).await } {
       Ok(r) => r,
       Err(e) => {
         log::warn!("index: get_updates_repos_by_name('{}') failed, skipping patches: {}", &updates_key, e);
@@ -567,7 +576,7 @@ async fn collect_release_index(api: &(dyn ApiProvider + Send + Sync)) -> Result<
 
     // Release date (stage 9 A2): kept from the published entry while the tag
     // is the same, else read from the main repo releases (one API call).
-    let published_at = match old_release.filter(|old| old.tag == latest.version).and_then(|old| old.published_at.clone()) {
+    let published_at = match old_release.filter(|old| old.rolling_tag().unwrap_or(&old.tag) == latest.version).and_then(|old| old.published_at.clone()) {
       Some(date) => Some(date),
       None => match api.get_repo_releases(&project_id).await {
         Ok(list) => list
@@ -584,9 +593,10 @@ async fn collect_release_index(api: &(dyn ApiProvider + Send + Sync)) -> Result<
     };
 
     release_entries.push(ReleaseIndexEntry {
+      snapshot_tag,
       name: release.name.clone(),
       path: release.path.clone(),
-      tag: latest.version.clone(),
+      tag: if rolling { "Global-War-Dev".into() } else { latest.version.clone() },
       exe_path: manifest_info.as_ref().and_then(|m| m.exe_path.clone()),
       manifest: manifest_url,
       assets,
@@ -653,10 +663,10 @@ pub(crate) async fn publish_checked(
   }
   let index = collect_release_index(api).await?;
   if let Some((name, tag, manifest)) = expected {
-    let entry = index.releases.iter().find(|r| r.name == name && r.tag == tag)
+    let entry = index.releases.iter().find(|r| r.name == name && r.rolling_tag().unwrap_or(&r.tag) == tag)
       .context("uploaded release not found in the rebuilt index")?;
     anyhow::ensure!(
-      entry.total_files_count == manifest.total_files_count && entry.total_size == manifest.total_size
+      entry.snapshot_tag == manifest.snapshot_tag && entry.total_files_count == manifest.total_files_count && entry.total_size == manifest.total_size
         && entry.compressed_size == manifest.compressed_size && entry.exe_path == manifest.exe_path
         && entry.assets.len() == manifest.files.len() && manifest.files.iter().all(|f|
       entry.assets.iter().any(|a| a.name == f.name && a.size == f.size && a.kind == f.kind && a.target == f.target &&

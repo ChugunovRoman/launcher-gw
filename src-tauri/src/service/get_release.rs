@@ -65,7 +65,7 @@ pub(crate) fn compressed_bytes(files: &[crate::handlers::dto::ReleaseManifestFil
 /// The per-file list comes from the index assets: without it the manifest is
 /// a stub (aggregate sizes only) and the download queue rows show
 /// "0 B / 0 B" for every file that is not currently being downloaded.
-fn manifest_from_index_entry(entry: &ReleaseIndexEntry) -> Option<ReleaseManifest> {
+pub(crate) fn manifest_from_index_entry(entry: &ReleaseIndexEntry) -> Option<ReleaseManifest> {
   // When both aggregate sizes are zero the manifest was never fetched during
   // publishing — return None so the caller falls back to downloading the
   // manifest from its raw URL.
@@ -86,6 +86,7 @@ fn manifest_from_index_entry(entry: &ReleaseIndexEntry) -> Option<ReleaseManifes
     .collect();
 
   Some(ReleaseManifest {
+    snapshot_tag: entry.snapshot_tag.clone(),
     total_files_count: entry.total_files_count,
     total_size: entry.total_size,
     compressed_size: compressed_bytes(&files, entry.compressed_size),
@@ -475,7 +476,7 @@ impl ServiceGetRelease for Service {
           .collect();
         return Ok(ReleaseGit {
           name: entry.name.clone(),
-          version: entry.tag.clone(),
+          version: entry.rolling_tag().unwrap_or(&entry.tag).to_owned(),
           assets,
           engine: entry.engine.clone(),
         });

@@ -799,7 +799,7 @@ pub async fn get_release_assets_sha(
         .await
         .map_err(|e| format!("Cannot fetch release manifest: {}", e))?
     };
-    (pid, entry.tag.clone(), manifest)
+    (pid, entry.rolling_tag().unwrap_or(&entry.tag).to_owned(), manifest)
   };
 
   // 3. Ask the provider for server-side hashes, then fill them into the

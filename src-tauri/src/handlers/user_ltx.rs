@@ -266,7 +266,7 @@ pub async fn apply_run_params_to_ltx(ltx_path: &Path, run_params: &RunParams, pr
   ltx.set("r_font_legacy".to_string(), if run_params.font_legacy { "1" } else { "0" }.to_string());
   ltx.set("g_3d_scopes".to_string(), scope_type_to_ltx(run_params.scope_type));
 
-  ltx.save().map_err(|e| e.to_string())
+  ltx.save_for_launch().map_err(|e| e.to_string())
 }
 
 pub async fn apply_run_params_to_version_ltx(config: &AppConfig) -> Result<ApplyOutcome, String> {

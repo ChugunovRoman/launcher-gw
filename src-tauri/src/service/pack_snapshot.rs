@@ -32,6 +32,38 @@ fn relative(path: &Path) -> Option<String> {
   key.strip_prefix("gamedata/").map(str::to_owned)
 }
 
+pub fn dev_channel(name: &str) -> bool {
+  name.split_whitespace().collect::<Vec<_>>().join("-").eq_ignore_ascii_case("Global-War-Dev")
+}
+
+pub fn dev_build(tag: &str) -> bool {
+  tag.len() == 24 && chrono::NaiveDateTime::parse_from_str(tag, "%Y.%m.%d-Dev.%H%M%S%3f")
+    .is_ok_and(|dt| dt.format("%Y.%m.%d-Dev.%H%M%S%3f").to_string() == tag)
+}
+
+pub fn new_dev_build() -> String {
+  use std::sync::atomic::{AtomicI64, Ordering};
+  static LAST: AtomicI64 = AtomicI64::new(0);
+  let now = chrono::Utc::now().timestamp_millis();
+  let next = |last: i64| now.max(last + 1);
+  let last = LAST.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| Some(next(n))).unwrap();
+  chrono::DateTime::from_timestamp_millis(next(last)).unwrap().format("%Y.%m.%d-Dev.%H%M%S%3f").to_string()
+}
+
+pub fn installed_dev(root: &std::path::Path) -> Option<String> {
+  let text = std::fs::read_to_string(root.join(MARKER)).ok()?;
+  let mut release = false;
+  for line in text.lines().map(str::trim) {
+    if line.starts_with('[') { release = line == "[release]"; }
+    if release {
+      if let Some((key, value)) = line.split_once('=') {
+        if key.trim() == "tag" && dev_build(value.trim()) { return Some(value.trim().to_owned()); }
+      }
+    }
+  }
+  None
+}
+
 pub fn validate_tag(tag: &str) -> Result<(), String> {
   let re = regex::Regex::new(r"^[vV]?([0-9]+(?:\.[0-9]+)*)(?:-([A-Za-z0-9.]+))?$").unwrap();
   let ok = re.captures(tag).is_some_and(|m| {

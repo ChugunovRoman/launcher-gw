@@ -24,6 +24,7 @@ use zip::{CompressionMethod, ZipWriter};
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PackResult {
+  pub snapshot_tag: Option<String>,
   /// Source files (relative paths) left out of the pack because they could not
   /// be opened. Empty on a fully successful run.
   pub skipped_files: Vec<String>,
@@ -147,6 +148,9 @@ pub async fn create_split_archives(
   // The masks of every packing of the launcher stay, whatever the view sent with the pack
   let excludePatterns = crate::utils::exclude::game_patterns(&excludePatterns);
 
+  let snapshot_tag = if releaseName.as_deref().is_some_and(pack_snapshot::dev_channel) {
+    Some(pack_snapshot::new_dev_build())
+  } else { snapshot_tag };
   let manual_pin = engine_detect::normalize_manual_pin(engineVersion.as_deref()).map_err(str::to_string)?;
 
   // Engine pin (fixes plan §1.2): a source with an engine is checked against
@@ -191,6 +195,7 @@ pub async fn create_split_archives(
   .await?;
 
   Ok(PackResult {
+    snapshot_tag: manifest.snapshot_tag,
     skipped_files,
     total_files_count: manifest.total_files_count,
     engine_version,
@@ -533,7 +538,7 @@ fn pack_split_archives_blocking(
     },
   );
   log::debug!("Start compress. Searching files in: {}", &sourceDir);
-  let mut exclude = crate::utils::exclude::game_patterns(&excludePatterns);
+  let mut exclude = package_patterns(src_dir, &excludePatterns);
   // Never distribute installed patch markers, previous fragments or the
   // local collector state. A patch injects only its selected fragment below.
   exclude.push(format!("{}/{}", consts::APPDATA_DIR, consts::PATCHES_DIR_NAME));
@@ -562,7 +567,7 @@ fn pack_split_archives_blocking(
           return Err("SNAPSHOT_FULL_GAME_REQUIRED".into());
         }
         // Use the full game's filters; the delta's _archive mask has no meaning here.
-        let (base_files, _, _) = collect_pack_files(&base, &crate::utils::exclude::game_patterns(&[]), false)?;
+        let (base_files, _, _) = collect_pack_files(&base, &package_patterns(&base, &[]), false)?;
         for (src, rel, _) in base_files {
           if let PackSource::Disk(path) = src {
             plan.base_file(&rel, path)?;
@@ -1173,6 +1178,28 @@ pub async fn extract_archive(
 /// by `path` is never packed, whatever the masks and `include_catalog` say
 /// (noted in [`OfficialAddons::warnings`]).
 #[allow(clippy::type_complexity)]
+// The development checkout also contains a native plugin SDK and local
+// fsgame profiles. Do not treat arbitrary directories of a mod as SDK files.
+fn package_patterns(root: &Path, extra: &[String]) -> Vec<String> {
+  let mut masks = crate::utils::exclude::game_patterns(extra);
+  masks.extend([
+    "CLAUDE.md", "AGENTS.md", "hear*.ltx", "pr50gw.ltx", "ucl_tracy.ltx",
+    "appdata/addons", "appdata/addons_merged", "appdata/level_packs", "appdata/saves",
+    "appdata/hear*", "appdata/ucl_tracy",
+  ].map(str::to_owned));
+  let addons = root.join("addons");
+  if addons.join("CMakePresets.json").is_file() && addons.join("CMakeLists.txt").is_file() {
+    for name in ["ci", "cmake", "dist", "examples", "releases", "shared", "tests"] {
+      if !addons.join(name).join("addon.ltx").is_file() {
+        masks.push(format!("addons/{name}"));
+      }
+    }
+    masks.extend(["addons/CMakePresets.json", "addons/README.md",
+      "addons/*/src/*.cpp", "addons/*/src/*.h", "addons/*/src/*.hpp"].map(str::to_owned));
+  }
+  masks
+}
+
 fn collect_pack_files(src_dir: &Path, exclude: &[String], include_catalog: bool) -> Result<(Vec<(PackSource, PathBuf, u64)>, u64, OfficialAddons), String> {
   let mut builder = GlobSetBuilder::new();
   for pattern in exclude {
@@ -1761,6 +1788,119 @@ mod tests {
         assert_eq!(files[&key][1], format!("{:x}", Sha256::digest(&bytes)));
       }
     }
+  }
+
+  #[test]
+  #[ignore = "requires snapshot worker and GitHub CLI"]
+  fn rolling_pair() {
+    struct Local(PathBuf);
+    impl PackRuntime for Local {
+      fn report(&self, _: &PackProgress, _: CompressProgressPayload) {}
+      fn snapshot_root(&self) -> Result<PathBuf, String> { Ok(self.0.clone()) }
+    }
+    let root = temp_pack_dir("rolling");
+    let game = root.join("source");
+    let local = Local(root.join("private"));
+    fs::create_dir_all(game.join("gamedata/configs")).unwrap();
+    fs::create_dir_all(game.join("gamedata/scripts")).unwrap();
+    fs::write(game.join("gamedata/scripts/main.script"), "local a=1").unwrap();
+    let mut previous = String::new();
+    let live = root.join("live");
+    let cache = root.join("index");
+    let mut base = None;
+    let old = game.join("gamedata/scripts/obsolete.script");
+    fs::write(&old, "local obsolete=true").unwrap();
+    for n in 1..=2 {
+      if n == 2 { fs::remove_file(&old).unwrap(); }
+      let tag = pack_snapshot::new_dev_build();
+      assert!(pack_snapshot::dev_build(&tag) && tag > previous, "{tag}");
+      let out = root.join(n.to_string());
+      fs::create_dir_all(&out).unwrap();
+      fs::write(game.join("gamedata/configs/system.ltx"), format!("[main]\nx={n}\n")).unwrap();
+      let (manifest, skipped, _) = pack_split_archives_blocking(
+        &local, &PackProgress::pack_view(), game.display().to_string(), out.display().to_string(),
+        64, crate::utils::exclude::game_patterns(&[]), None, None, None, vec![], false,
+        Some(Request { tag: tag.clone(), base: None }),
+      ).unwrap();
+      assert!(skipped.is_empty());
+      assert_eq!(manifest.snapshot_tag.as_ref(), Some(&tag));
+      let raw = fs::read_to_string(out.join(MANIFEST_NAME)).unwrap();
+      let job = local.0.join(pack_snapshot::job_id(&raw));
+      let json = fs::File::open(job.join("base_snapshot.json.gz")).unwrap();
+      let data: serde_json::Value = serde_json::from_reader(flate2::read::GzDecoder::new(json)).unwrap();
+      assert_eq!(data["game"]["tag"], tag);
+      assert!(job.join("base_texts.tar.gz").is_file());
+      use crate::service::{addon_catalog as cat, addon_install as inst, addon_slots::AddonPaths};
+      use crate::utils::patch_markers::*;
+      let stage = root.join(format!("stage{n}"));
+      fs::create_dir_all(&stage).unwrap();
+      for asset in &manifest.files {
+        let zip = out.join(&asset.name);
+        assert_eq!(crate::utils::hash::sha256_file(&zip, None, None).unwrap(), *asset.sha256.as_ref().unwrap());
+        let job = crate::service::archive_index::Extraction::new(Some(cache.clone()), asset.sha256.as_deref(), None);
+        crate::service::unpack::ServiceUnpacker::new(|_,_,_,_| {})
+          .extract_download("Dev", &asset.name, &zip, &stage, None, job).unwrap();
+      }
+      let save = live.join("appdata/savedgames/test.sav");
+      let addon = live.join("addons/my_local/addon.ltx");
+      let list = live.join("appdata/addons.ltx");
+      let saved = live.join(".patches/legacy.manifest.json");
+      if n == 1 {
+        fs::rename(&stage, &live).unwrap();
+        fs::create_dir_all(save.parent().unwrap()).unwrap();
+        fs::write(&save, b"save").unwrap();
+        fs::create_dir_all(addon.parent().unwrap()).unwrap();
+        fs::write(&addon, "[addon]\nid = my_local\nversion = 1.0.0\ntype = ui\ngame = Global-War-Dev\napi_min = 0.1.0\n").unwrap();
+        fs::write(&list, "[addon.my_local]\nenabled = true\n").unwrap();
+        write_patch_marker(&live, &serde_json::from_str(r#"{"name":"legacy"}"#).unwrap()).unwrap();
+        fs::create_dir_all(saved.parent().unwrap()).unwrap();
+        fs::write(&saved, r#"{"files":[]}"#).unwrap();
+      } else {
+        assert!(super::super::patch_install::needs_build(&live, &tag));
+        crate::handlers::verify_install::apply_dev_build(&live, &stage, base.as_ref(), Some(&cache), &tag).unwrap();
+        assert!(!saved.exists() && read_installed_patches(&live).is_empty());
+        assert!(!live.join("gamedata/scripts/obsolete.script").exists());
+        assert!(!super::super::patch_install::needs_build(&live, &previous));
+      }
+      assert!(!super::super::patch_install::needs_build(&live, &tag));
+      assert_eq!(pack_snapshot::installed_dev(&live).as_ref(), Some(&tag));
+      assert_eq!(fs::read(&save).unwrap(), b"save");
+      assert_eq!(fs::read(live.join("gamedata/configs/system.ltx")).unwrap(), fs::read(game.join("gamedata/configs/system.ltx")).unwrap());
+      let entry = serde_json::from_value(serde_json::json!({"name":"Global War Dev","path":"global-war-dev",
+        "tag":"Global-War-Dev","snapshot_tag":tag,"manifest":"manifest.json"})).unwrap();
+      let ctx = inst::AddonsContext {
+        paths: AddonPaths { game_root: live.clone(), addons_dir: live.join("addons"), addons_ltx: list, addons_data: live.join("appdata/addons_data") },
+        layout: None, engine_api: cat::parse_api("0.1.0"), game_release: Some(inst::game_release_of(&entry, &[])),
+        first_party: None, dev_first_party: vec![], first_party_plugins: Default::default(), engine_algo: String::new(),
+        allow_beta: false, cache_dir: cache.clone(), catalog_cache_dir: cache.clone(), cache_limit_bytes: 0,
+      };
+      let scan = inst::scan(&ctx);
+      let item = scan.find("my_local").unwrap();
+      assert!(item.enabled && item.listed);
+      assert_eq!(inst::installed_compat(item, ctx.engine_api, ctx.game_release.as_ref(), false), cat::Compat::Compatible);
+      base = Some(manifest);
+      println!("{} {tag}", out.display());
+      previous = tag;
+    }
+    fs::remove_dir_all(root).unwrap();
+  }
+
+  #[test]
+  fn development_files_stay_out_of_the_game() {
+    let dir = temp_pack_dir("checkout");
+    scopeguard::defer! { let _ = fs::remove_dir_all(&dir); };
+    let assets = ["fsgame.ltx", "addons/tests/addon.ltx", "addons/demo/bin/demo.dll", "addons/demo/src/start.script"];
+    for name in assets.into_iter().chain(["addons/CMakeLists.txt", "addons/CMakePresets.json",
+      "addons/dist/debug.zip", "addons/examples/sample/addon.ltx", "addons/demo/src/demo.cpp",
+      "pr50gw.ltx", "appdata/addons_merged/stale.script", "CLAUDE.md"]) {
+      let p = dir.join(name);
+      fs::create_dir_all(p.parent().unwrap()).unwrap();
+      fs::write(p, b"").unwrap();
+    }
+    let (files, _, _) = collect_pack_files(&dir, &package_patterns(&dir, &[]), false).unwrap();
+    let names = pack_names(&files);
+    assert_eq!(names.len(), assets.len(), "{names:?}");
+    for name in assets { assert!(names.iter().any(|x| x.replace('\\', "/") == name)); }
   }
 
   fn temp_pack_dir(tag: &str) -> PathBuf {

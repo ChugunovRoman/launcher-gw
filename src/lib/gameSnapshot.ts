@@ -8,3 +8,7 @@ export function gameTag(name: string): string {
   if (patch && Number(patch[1]) > 4294967295) return "";
   return parts[1].split(".").every((n) => Number(n) <= 4294967295) ? tag : "";
 }
+
+export function isDevChannel(name: string): boolean {
+  return name.trim().replace(/\s+/g, "-").toLowerCase() === "global-war-dev";
+}

@@ -5,6 +5,7 @@
 
 /// Error codes of commands -> `app.backendErrors.<CODE>`.
 export const BACKEND_ERROR_CODES = [
+  "STALE_DEV_BUILD",
   "SNAPSHOT_INVALID_TAG",
   "SNAPSHOT_FULL_GAME_REQUIRED",
   "SNAPSHOT_INCOMPLETE",

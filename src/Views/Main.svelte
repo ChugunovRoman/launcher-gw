@@ -67,10 +67,10 @@
             <span>{$_("ui.home.hero.emptyStatus")}</span>
           {:else if v}
             {#if inst}
-              <span class="ui-value">{last?.name ?? $_("ui.home.dock.noPatches")} → {missing[missing.length - 1]?.name ?? inst.patch}</span>
+              <span class="ui-value">{last?.name ?? v?.manifest?.snapshot_tag ?? $_("ui.home.dock.noPatches")} → {missing[missing.length - 1]?.name ?? inst.patch}</span>
               <span class="dot">·</span><span class="amber-t">{$_("ui.home.hero.updating")}</span>
             {:else}
-              <span class="ui-value">{last?.name ?? $_("ui.home.dock.noPatches")}</span>
+              <span class="ui-value">{last?.name ?? v?.manifest?.snapshot_tag ?? $_("ui.home.dock.noPatches")}</span>
               <span class="dot">·</span><span>{$_("ui.home.hero.installed")}</span>
               {#if missing.length > 0}
                 <span class="dot">·</span><span class="red-t">{$_("ui.home.dock.missing", { values: { count: missing.length } })}</span>

@@ -94,11 +94,21 @@ impl GameConfig {
 
   /// Patch-save: rewrite only dirty/removed keys; keep comments, bare cmds, untouched cvars.
   pub fn save(&self) -> Result<()> {
+    self.save_impl(false)
+  }
+
+  /// Legacy engines persist "?" for unavailable devices and unset MP tokens.
+  /// Ignore only those invalid lines on launch, preserving any valid duplicate.
+  pub(crate) fn save_for_launch(&self) -> Result<()> {
+    self.save_impl(true)
+  }
+
+  fn save_impl(&self, launching: bool) -> Result<()> {
     if self.file_path.is_empty() {
       bail!("save() user.ltx read error ! file_path is not set ! Empty string !")
     }
 
-    let source_lines: Vec<(String, String)> = if !self.raw_lines.is_empty() {
+    let mut source_lines: Vec<(String, String)> = if !self.raw_lines.is_empty() {
       self.raw_lines.clone()
     } else if Path::new(&self.file_path).exists() {
       let content = read_cp1251_file(&self.file_path)
@@ -111,6 +121,14 @@ impl GameConfig {
     // Full rewrite fallback only when caller filled `data` without load/dirty
     // (legacy callers). Prefer dirty patch when dirty/removed are set OR raw exists.
     let use_patch = !self.dirty.is_empty() || !self.removed.is_empty() || !source_lines.is_empty();
+
+    if launching {
+      source_lines.retain(|(line, _)| {
+        let mut words = line.split_whitespace();
+        !(matches!(words.next(), Some("snd_device" | "sv_adm_menu_ban_time" | "sv_suspicious_actions_ban_time"))
+          && words.next() == Some("?") && words.next().is_none())
+      });
+    }
 
     if !use_patch {
       return self.save_full_from_data();
@@ -478,6 +496,16 @@ mod tests {
     assert_eq!(vid_count, 1, "vid_mode duplicated: {}", saved);
 
     let _ = std::fs::remove_file(&path);
+  }
+
+  #[test]
+  fn launch_drops_only_unresolved_engine_tokens() {
+    let keep = "snd_device My DAC\r\nsv_adm_menu_ban_time ui_mp_am_1_hour\r\nother ?\r\n; snd_device ?\r\n";
+    let path = write_ltx("legacy_tokens.ltx", &format!("{keep}snd_device ?\r\nsv_adm_menu_ban_time ?\r\nsv_suspicious_actions_ban_time ?\r\n"));
+    let mut cfg = GameConfig::new(&path);
+    cfg.load().unwrap();
+    cfg.save_for_launch().unwrap();
+    assert_eq!(std::fs::read_to_string(path).unwrap(), keep);
   }
 
   fn write_ltx(name: &str, content: &str) -> std::path::PathBuf {

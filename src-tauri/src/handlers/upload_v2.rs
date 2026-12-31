@@ -647,7 +647,11 @@ pub async fn upload_v2_release(
   let project = main_repos.iter().find(|p| crate::service::get_release::is_main_repo(&p.name)).ok_or_else(|| format!("No repositories found for release '{}'", &release.name))?;
   let project_id = if api.is_suppot_subgroups() { project.id.to_string() } else { project.name.clone() };
 
-  let tag_name = make_tag_name(&name);
+  // Immutable provider tags keep the previous index usable throughout an upload.
+  let tag_name = if crate::service::pack_snapshot::dev_channel(&name) {
+    manifest_release.snapshot_tag.clone().filter(|s| crate::service::pack_snapshot::dev_build(s))
+      .ok_or("SNAPSHOT_INVALID_TAG")?
+  } else { make_tag_name(&name) };
 
   // Do not replace master/manifest.json underneath an existing release.
   if existing_release(api, &project_id, &tag_name).await? {

@@ -151,6 +151,8 @@ pub struct IndexPatch {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct ReleaseIndexEntry {
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub snapshot_tag: Option<String>,
   pub name: String,
   pub path: String,
   pub tag: String,
@@ -187,6 +189,28 @@ pub struct ReleaseIndexEntry {
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub published_at: Option<String>,
 }
+
+impl ReleaseIndexEntry {
+  pub fn rolling_tag(&self) -> Option<&str> {
+    self.snapshot_tag.as_deref().filter(|s| super::pack_snapshot::dev_channel(&self.tag) && super::pack_snapshot::dev_build(s))
+  }
+}
+
+#[test]
+fn rolling_channel_and_provider_tags_are_distinct() {
+  let mut entry: ReleaseIndexEntry = serde_json::from_value(serde_json::json!({
+    "name": "Global War Dev", "path": "global-war-dev", "manifest": "manifest.json", "tag": "Global-War-Dev",
+    "total_files_count": 1
+  })).unwrap();
+  assert!(entry.rolling_tag().is_none());
+  let tag = super::pack_snapshot::new_dev_build();
+  entry.snapshot_tag = Some(tag.clone());
+  assert_eq!(entry.rolling_tag(), Some(tag.as_str()));
+  assert_eq!(super::get_release::manifest_from_index_entry(&entry).unwrap().snapshot_tag, Some(tag));
+  entry.tag = "0.6".into();
+  assert!(entry.rolling_tag().is_none());
+}
+
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

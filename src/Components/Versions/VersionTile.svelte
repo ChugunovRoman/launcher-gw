@@ -47,7 +47,7 @@
   let paused = $derived(!installed && !!version.isStoped && !errored);
   let progress = $derived(version.downloadProgress ?? 0);
 
-  let lastPatch = $derived(version.installed_updates?.length ? version.installed_updates[version.installed_updates.length - 1].name : null);
+  let lastPatch = $derived(version.installed_updates?.length ? version.installed_updates[version.installed_updates.length - 1].name : version.manifest?.snapshot_tag ?? null);
   let size = $derived(version.manifest?.total_size ? fmtBytes($_, version.manifest.total_size) : "");
   let dlSize = $derived(version.manifest?.compressed_size ? fmtBytes($_, version.manifest.compressed_size) : "");
   let subline = $derived(installed ? (manual ? version.installed_path : (lastPatch ?? version.engine_pin ?? "")) : size);

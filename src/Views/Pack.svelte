@@ -27,7 +27,7 @@
   import { DEFAULT_EXCLUDE_PATTERNS } from "../consts";
   import { UiButton, ProgressBar, Alert } from "../ui";
   import SnapshotQueue from "../Components/Dev/SnapshotQueue.svelte";
-  import { gameTag } from "../lib/gameSnapshot";
+  import { gameTag, isDevChannel } from "../lib/gameSnapshot";
   import DevHead from "../Components/Dev/DevHead.svelte";
   import Field from "../Components/Dev/Field.svelte";
   import { releasesFocus, devTabRequest } from "../Components/Dev/devState";
@@ -45,8 +45,9 @@
   let packReleaseName = $state("");
   let snapshotEnabled = $state(true);
   let snapshotVersion = $state("");
+  let rolling = $derived(isDevChannel(packReleaseName));
   let snapshotTag = $derived(gameTag(snapshotVersion.trim() || packReleaseName));
-  let snapshotInvalid = $derived(snapshotEnabled && !snapshotTag);
+  let snapshotInvalid = $derived(!rolling && snapshotEnabled && !snapshotTag);
   let engineDetecting = $state(false);
   let detectionRequest = 0;
   let automaticPin = "";
@@ -104,6 +105,7 @@
     await chooseFilePath((selected) => (exePath = selected));
   }
   type PackResult = {
+    snapshotTag?: string;
     skippedFiles: string[];
     totalFilesCount: number;
     engineVersion: string | null;
@@ -123,7 +125,7 @@
 
   async function startPack() {
     if (packPath === "" || targetPath === "" || $isInProcess || snapshotInvalid) return;
-    $packedSnapshot = snapshotEnabled ? snapshotTag : "";
+    $packedSnapshot = rolling ? "Global-War-Dev" : snapshotEnabled ? snapshotTag : "";
 
     // chunkSize must be a positive integer (MB)
     const chunkSizeInt = Math.floor(Number(chunkSize));
@@ -155,6 +157,7 @@
         includeCatalogAddons,
         snapshotTag: $packedSnapshot || null,
       });
+      $packedSnapshot = result.snapshotTag ?? "";
       packEngineVersion = result?.engineVersion ?? null;
       packEngineWarnings = result?.engineWarnings ?? [];
       packAddonWarnings = (result?.addonWarnings ?? []).filter((w) => PACK_ADDON_WARNING_CODES.includes(w.code));
@@ -233,12 +236,13 @@
   function createReleaseFromFolder() {
     if (!targetPath) return;
     releasePath.set(targetPath);
-    if (!$releaseName.trim()) releaseName.set(packReleaseName.trim() || $packedSnapshot);
+    if (/^\d{4}\.\d{2}\.\d{2}-Dev\.\d{9}$/.test($packedSnapshot)) releaseName.set("Global War Dev");
+    else if (!$releaseName.trim()) releaseName.set(packReleaseName.trim() || $packedSnapshot);
     releasesFocus.set("__add__");
     devTabRequest.set("releases");
   }
 
-  const STAGES = $derived(($isInProcess || $success ? $packedSnapshot : snapshotEnabled) ? [0, 1, 2, 3] : [0, 1, 2]);
+  const STAGES = $derived(($isInProcess || $success ? $packedSnapshot : rolling || snapshotEnabled) ? [0, 1, 2, 3] : [0, 1, 2]);
   function stageState(i: number): "done" | "running" | "pending" {
     if ($success) return "done";
     if (!$isInProcess) return "pending";
@@ -328,13 +332,15 @@
       {/if}
 
       <label class="ui-check addons">
-        <input type="checkbox" bind:checked={snapshotEnabled} disabled={$isInProcess} />
+        <input type="checkbox" checked={rolling || snapshotEnabled} onchange={(e) => snapshotEnabled = e.currentTarget.checked} disabled={$isInProcess || rolling} />
         <span>
           {$_("app.pack.snapshot")}
           <small>{$_("app.pack.snapshotHint")}</small>
         </span>
       </label>
-      {#if snapshotEnabled}
+      {#if rolling}
+        <small>{$_("app.pack.rolling")}</small>
+      {:else if snapshotEnabled}
         <Field label={$_("app.pack.snapshotVersion")}>
           <input type="text" bind:value={snapshotVersion} class="ui-input" maxlength="64"
             placeholder={gameTag(packReleaseName) || "0.5.6-Beta"} disabled={$isInProcess} aria-invalid={snapshotInvalid} />

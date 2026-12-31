@@ -73,7 +73,7 @@
         <span class="name"><b title={v.name}>{v.name}</b><ChevronDown size={compact ? 14 : 16} /></span>
         {#if compact}
           <span class="line">
-            <span class="ui-value">{last?.name ?? $_("ui.home.dock.noPatches")}</span>
+            <span class="ui-value">{last?.name ?? v?.manifest?.snapshot_tag ?? $_("ui.home.dock.noPatches")}</span>
             {#if inst}
               <span class="amber"><RefreshCw size={12} /> {Math.round(inst.progress)}%</span>
             {:else if missing > 0}
@@ -84,7 +84,7 @@
           </span>
         {:else}
           <span class="line">
-            <span class="ui-value">{last?.name ?? $_("ui.home.dock.noPatches")}</span>
+            <span class="ui-value">{last?.name ?? v?.manifest?.snapshot_tag ?? $_("ui.home.dock.noPatches")}</span>
             <span class="ui-dim path" title={v.installed_path}>· {v.installed_path}</span>
           </span>
           {#if inst}
@@ -118,7 +118,7 @@
             <Cover kind="cover" path={$mediaOf(item.name)?.cover} seed={item.name} class="mini" />
             <span class="opt-t">
               <b>{item.name}</b>
-              <span class="ui-dim">{lp?.name ?? $_("ui.home.dock.noPatches")}</span>
+              <span class="ui-dim">{lp?.name ?? item.manifest?.snapshot_tag ?? $_("ui.home.dock.noPatches")}</span>
             </span>
             {#if st.text}<span class="st {st.tone}">{st.text}</span>{/if}
           </button>

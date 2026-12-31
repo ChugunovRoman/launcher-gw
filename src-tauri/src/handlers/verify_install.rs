@@ -153,6 +153,47 @@ fn player_file(path: &str) -> bool {
   SETTINGS.is_match(&path)
 }
 
+/// Retire only known, unchanged shipped files. Never infer ownership from
+/// directory contents, especially when upgrading a legacy install without hashes.
+pub(crate) fn apply_dev_build(
+  root: &Path, stage: &Path, base: Option<&ReleaseManifest>, index: Option<&Path>, tag: &str,
+) -> anyhow::Result<()> {
+  use crate::service::pack_snapshot::{installed_dev, MARKER};
+  anyhow::ensure!(installed_dev(stage).as_deref() == Some(tag)
+    && installed_dev(root).is_none_or(|old| old.as_str() < tag), "STALE_DEV_BUILD");
+  let mut deleted = Vec::new();
+  for old in build_file_reference(base, root, index).values() {
+    let path = target(&old.file);
+    let rel = Path::new(&path);
+    crate::utils::paths::check_install_path(root, rel)?;
+    if stage.join(rel).try_exists()? || !root.join(rel).is_file() { continue; }
+    if let Some(hash) = &old.file.sha256 {
+      if crate::utils::hash::sha256_file(&root.join(rel), None, None)?.eq_ignore_ascii_case(hash) {
+        deleted.push(path);
+      }
+    }
+  }
+  preserve_player_settings(root, stage, base, index, &mut deleted)?;
+  let patches = crate::utils::patch_markers::read_installed_patches(root);
+  for patch in &patches {
+    let marker = crate::utils::patch_markers::marker_path(Path::new(""), &patch.name)?;
+    let fragment = crate::service::faction_patch::fragment_path(marker.parent().unwrap(), &patch.name);
+    if root.join(&fragment).is_file() { deleted.push(fragment.to_string_lossy().into_owned()); }
+    deleted.push(marker.to_string_lossy().into_owned());
+  }
+  let marker = Path::new(MARKER);
+  crate::service::install::apply_staged(root, stage, &deleted, marker, marker, true)?;
+  for patch in patches {
+    let rel = Path::new(".patches").join(format!("{}.manifest.json", patch.name));
+    if crate::utils::paths::check_install_path(root, &rel).is_ok() {
+      if let Err(e) = std::fs::remove_file(root.join(rel)) {
+        if e.kind() != std::io::ErrorKind::NotFound { log::warn!("old patch manifest: {e}"); }
+      }
+    }
+  }
+  Ok(())
+}
+
 fn build_file_reference(
   release_manifest: Option<&ReleaseManifest>, installed_path: &Path, dir: Option<&Path>,
 ) -> HashMap<String, FileReference> {

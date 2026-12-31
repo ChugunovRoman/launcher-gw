@@ -32,7 +32,7 @@
   import { UiButton, ProgressBar, Alert, Badge, EmptyState } from "../ui";
   import SnapshotQueue from "../Components/Dev/SnapshotQueue.svelte";
   import { translateBackendError } from "../lib/errorCodes";
-  import { gameTag } from "../lib/gameSnapshot";
+  import { gameTag, isDevChannel } from "../lib/gameSnapshot";
   import DevHead from "../Components/Dev/DevHead.svelte";
   import Field from "../Components/Dev/Field.svelte";
   import ReleaseList from "../Components/Dev/ReleaseList.svelte";
@@ -535,7 +535,9 @@
     });
 
     try {
-      await invoke<void>("create_release_repos", {
+      const channel = isDevChannel($releaseName) && $versions.find(v => isDevChannel(v.name));
+      if (channel) releaseName.set(channel.name);
+      else await invoke<void>("create_release_repos", {
         name: $releaseName,
         path: $releasePath,
       });
@@ -1012,7 +1014,9 @@
         {/if}
 
         <div class="stepbody">
-          {#if step === 1}
+          {#if isDevChannel(name) && step !== 3}
+            <Alert tone="info" text={$_("app.pack.rolling")} />
+          {:else if step === 1}
             <CollectStep
               sourcePath={patchSourcePath}
               sourceMode={patchSourceMode}

@@ -318,6 +318,7 @@
       "engineVersionHint": "Empty — detected from bin/xrCore.dll",
       "snapshot": "Publish a game snapshot for addon validation",
       "snapshotHint": "After the game upload, the launcher publishes the file list, hashes, scripts and configuration texts on GitHub. Requires Python 3.10+ and an authenticated GitHub CLI (gh).",
+      "rolling": "Dev uses full builds. The launcher assigns a UTC build number and creates an addon snapshot automatically.",
       "snapshotVersion": "Game version for the snapshot and gw_release.ltx",
       "patchHint": "The patch name sets the snapshot version. Select the full game to overlay with the changed and deleted files.",
       "fullGame": "Full game folder for the snapshot",
@@ -702,6 +703,7 @@
       "hint": "Downloaded artifacts are cached in the temp folder — switch the provider and repeat to publish the engine to the second one."
     },
     "backendErrors": {
+      "STALE_DEV_BUILD": "Dev build information is out of date. Refresh the version list and try again.",
       "SNAPSHOT_INVALID_TAG": "Enter a game version such as 0.5.6-Beta or 0.5.5-patch6.",
       "SNAPSHOT_FULL_GAME_REQUIRED": "Select the full game folder containing gamedata/configs/system.ltx and gamedata/scripts.",
       "SNAPSHOT_INCOMPLETE": "Some files were skipped during packing. The snapshot is incomplete.",

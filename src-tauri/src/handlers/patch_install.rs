@@ -427,6 +427,10 @@ pub fn project_id_for(api_client: &ApiClient, project: &Project) -> Result<Strin
 // Used at startup for the update badge.
 // ---------------------------------------------------------------------------
 
+pub(super) fn needs_build(root: &Path, tag: &str) -> bool {
+  crate::service::pack_snapshot::installed_dev(root).is_none_or(|old| old.as_str() < tag)
+}
+
 /// Checks how many patches are available for a version (lightweight: no manifest
 /// downloads). Returns `Some(count)` or `None` on error.
 pub(crate) async fn check_patches_available(
@@ -442,6 +446,7 @@ pub(crate) async fn check_patches_available(
       .find(|v| v.name == version_name)
       .map(|v| v.installed_path.clone())
   };
+  let has_build = installed_path.as_deref().is_some_and(|p| crate::service::pack_snapshot::installed_dev(Path::new(p)).is_some());
   let installed_count = match installed_path {
     Some(ref p) => read_installed_patches(Path::new(p)).len(),
     None => 0,
@@ -451,12 +456,17 @@ pub(crate) async fn check_patches_available(
   let provider_id = api_client.current_provider().ok()?.id();
   if let Ok(index) = crate::service::index::load_index(provider_id).await {
     if let Some(entry) = index.releases.iter().find(|r| r.path == version_name || r.name == version_name) {
+      if let Some(tag) = entry.rolling_tag() {
+        return Some(usize::from(needs_build(Path::new(installed_path.as_ref()?), tag)));
+      }
+      if has_build { return None; }
       let total = entry.patches.len();
       log::info!("Auto-check '{}': {} patches from index ({} installed)", version_name, total, installed_count);
       return Some(total.saturating_sub(installed_count));
     }
   }
 
+  if has_build { return None; }
   // Fallback: original API path.
   let updates_project = match resolve_updates_project(api_client, version_name).await {
     Ok(p) => p,
@@ -584,6 +594,7 @@ pub(crate) async fn get_version_patches_impl(
   let provider_id = api_client.current_provider()?.id();
 
   // Find the installed version and read patch markers from disk.
+  let game_path;
   let installed_set: HashSet<String> = {
     let cfg = app_config.lock().await;
     let v = cfg
@@ -591,7 +602,8 @@ pub(crate) async fn get_version_patches_impl(
       .values()
       .find(|v| v.name == version_name)
       .ok_or_else(|| anyhow::anyhow!("Version '{}' not found in installed_versions", version_name))?;
-    read_installed_patches(Path::new(&v.installed_path))
+    game_path = std::path::PathBuf::from(&v.installed_path);
+    read_installed_patches(&game_path)
       .into_iter()
       .map(|p| p.name)
       .collect()
@@ -600,6 +612,18 @@ pub(crate) async fn get_version_patches_impl(
   // Try the static release index first (0 API calls).
   if let Ok(index) = crate::service::index::load_index(provider_id).await {
     if let Some(entry) = index.releases.iter().find(|r| r.path == version_name || r.name == version_name) {
+      if let Some(tag) = entry.rolling_tag() {
+        let mut result = PatchCheckResult { patches: vec![], missing: vec![] };
+        if needs_build(&game_path, tag) {
+          result.missing.push(tag.to_owned());
+          result.patches.push(PatchInfo {
+            name: tag.to_owned(), notes: None, size: Some(entry.compressed_size), is_next: true,
+            updated_fields: vec![], breaks_saves: true, published_at: entry.published_at.clone(),
+          });
+        }
+        return Ok(result);
+      }
+      if crate::service::pack_snapshot::installed_dev(&game_path).is_some() { bail!("STALE_DEV_BUILD"); }
       log::info!("get_version_patches '{}': loaded {} patches from index", version_name, entry.patches.len());
       let mut found_next = false;
       let mut patches: Vec<PatchInfo> = Vec::new();
@@ -634,6 +658,7 @@ pub(crate) async fn get_version_patches_impl(
     }
   }
 
+  if crate::service::pack_snapshot::installed_dev(&game_path).is_some() { bail!("STALE_DEV_BUILD"); }
   // Fallback: original API path.
   let updates_project = resolve_updates_project(&api_client, version_name).await?;
   let pid = project_id_for(&api_client, &updates_project)?;
@@ -1050,44 +1075,68 @@ async fn start_install_patch_inner(
     .last()
     .map(|p| p.name.clone());
 
-  let release = tokio::select! {
+  let game = Path::new(&installed_path);
+  let index = tokio::select! {
     biased;
     _ = cancel_rx.recv() => bail!("USER_CANCELLED"),
-    result = async {
-      if let Ok(index) = crate::service::index::load_index(api.id()).await {
-        if let Some(release) = index.releases.iter()
-          .find(|r| r.name == version_name || r.path == version_name)
-          .and_then(|r| r.patches.iter().find(|p| p.tag == patch_name))
-          .and_then(indexed_patch)
-        {
-          log::info!("Patch '{}' resolved from the {} index", patch_name, api.id());
-          return Ok(release);
-        }
-      }
-      let updates_project = resolve_updates_project(&api_client, version_name).await?;
-      let pid = project_id_for(&api_client, &updates_project)?;
-      api.get_repo_releases(&pid).await?.into_iter()
-        .find(|r| r.tag_name == patch_name)
-        .ok_or_else(|| anyhow::anyhow!("Patch '{}' not found in updates repo", patch_name))
-    } => result?,
+    result = crate::service::index::load_index(api.id()) => result.ok(),
   };
+  let entry = index.as_ref().and_then(|idx| idx.releases.iter().find(|r| r.name == version_name || r.path == version_name));
+  let rolling = entry.and_then(|e| e.rolling_tag());
+  let (release, manifest) = if let Some(tag) = rolling {
+    if tag != patch_name || !needs_build(game, tag) { bail!("STALE_DEV_BUILD"); }
+    let entry = entry.unwrap();
+    let manifest = crate::service::get_release::manifest_from_index_entry(entry).context("missing build manifest")?;
+    let mut assets = Vec::new();
+    for a in &entry.assets {
+      crate::utils::paths::assert_download_url_allowed(&a.url).map_err(anyhow::Error::msg)?;
+      if !a.sha256.as_deref().is_some_and(crate::service::addon_catalog::is_sha256) { bail!("missing build checksum"); }
+      assets.push(RepoReleaseAsset { name: a.name.clone(), size: Some(a.size), download_link: a.url.clone(), sha256: a.sha256.clone() });
+    }
+    (RepoReleaseInfo { tag_name: tag.into(), name: tag.into(), body: None, created_at: None,
+      published_at: entry.published_at.clone(), assets }, manifest)
+  } else {
+    if crate::service::pack_snapshot::installed_dev(game).is_some() { bail!("STALE_DEV_BUILD"); }
+    let release = tokio::select! {
+      biased;
+      _ = cancel_rx.recv() => bail!("USER_CANCELLED"),
+      result = async {
+        if let Some(index) = &index {
+          if let Some(release) = index.releases.iter()
+            .find(|r| r.name == version_name || r.path == version_name)
+            .and_then(|r| r.patches.iter().find(|p| p.tag == patch_name))
+            .and_then(indexed_patch)
+          {
+            log::info!("Patch '{}' resolved from the {} index", patch_name, api.id());
+            return Ok(release);
+          }
+        }
+        let updates_project = resolve_updates_project(&api_client, version_name).await?;
+        let pid = project_id_for(&api_client, &updates_project)?;
+        api.get_repo_releases(&pid).await?.into_iter()
+          .find(|r| r.tag_name == patch_name)
+          .ok_or_else(|| anyhow::anyhow!("Patch '{}' not found in updates repo", patch_name))
+      } => result?,
+    };
 
-  // Download and validate manifest.
-  let manifest_asset = release
-    .assets
-    .iter()
-    .find(|a| a.name == MANIFEST_NAME)
-    .ok_or_else(|| anyhow::anyhow!("Patch '{}' has no manifest.json", patch_name))?
-    .clone();
+    // Download and validate manifest.
+    let manifest_asset = release
+      .assets
+      .iter()
+      .find(|a| a.name == MANIFEST_NAME)
+      .ok_or_else(|| anyhow::anyhow!("Patch '{}' has no manifest.json", patch_name))?
+      .clone();
 
-  let digest = manifest_asset.sha256.as_deref();
-  let mut manifest = fetch_install_manifest(
-    || download_checked_manifest(&api_client, &manifest_asset.download_link, digest),
-    cancel_rx,
-  ).await?;
-  reconcile_patch_metadata(&mut manifest, &release.assets, digest.is_some())?;
+    let digest = manifest_asset.sha256.as_deref();
+    let mut manifest = fetch_install_manifest(
+      || download_checked_manifest(&api_client, &manifest_asset.download_link, digest),
+      cancel_rx,
+    ).await?;
+    reconcile_patch_metadata(&mut manifest, &release.assets, digest.is_some())?;
 
-  if manifest.breaks_saves && !saves_confirmed {
+    (release, manifest)
+  };
+  if (rolling.is_some() || manifest.breaks_saves) && !saves_confirmed {
     bail!("PATCH_SAVE_CONFIRMATION_REQUIRED");
   }
   if manifest.patch_name.as_deref().is_some_and(|s| !s.is_empty() && s != patch_name) {
@@ -1098,7 +1147,7 @@ async fn start_install_patch_inner(
   // Validate chain: base_patch must match the last installed patch.
   let expected_base = manifest.base_patch.as_deref().unwrap_or("");
   let actual_base = last_installed_patch.as_deref().unwrap_or("");
-  if expected_base != actual_base {
+  if rolling.is_none() && expected_base != actual_base {
     bail!(
       "Patch chain mismatch: patch '{}' expects base '{}', but last installed is '{}'",
       patch_name,
@@ -1110,7 +1159,6 @@ async fn start_install_patch_inner(
   install_log(app, format!("Installing patch '{}' for version '{}' ...", patch_name, version_name));
 
   // Prepare download directory.
-  let game = Path::new(&installed_path);
   crate::utils::paths::check_install_path(game, &Path::new(".patches").join(patch_name))?;
   let patches_dir = game.join(".patches").join(patch_name);
   std::fs::create_dir_all(&patches_dir).context("create patch download dir")?;
@@ -1345,32 +1393,48 @@ async fn start_install_patch_inner(
     }
   };
 
-  // Record the patch as installed via marker file.
-  write_patch_marker(&stage, &InstalledPatch {
-    name: patch_name.to_string(),
-    provider_id,
-    installed_at: Some(chrono::Local::now().to_rfc3339()),
-    notes: release.body.clone(),
-    fe_fields,
-    fe_fragment,
-    fe_applied_at: None,
-  })?;
+  if let Some(tag) = rolling {
+    let base = app_config.lock().await.installed_version(version_name).and_then(|v| v.manifest.clone());
+    let index = crate::service::archive_index::directory(app);
+    let (root, staged, build) = (game.to_owned(), stage.clone(), tag.to_owned());
+    check_cancelled(cancel_rx)?;
+    tokio::task::spawn_blocking(move || {
+      crate::handlers::verify_install::apply_dev_build(&root, &staged, base.as_ref(), index.as_deref(), &build)
+    }).await??;
+    let mut cfg = app_config.lock().await;
+    let version = cfg.installed_version_mut(version_name).context("installed version missing")?;
+    version.engine_pin = manifest.engine.as_ref().map(|pin| pin.version.clone());
+    version.manifest = Some(manifest.clone());
+    version.installed_updates.clear();
+    cfg.save()?;
+  } else {
+    // Record the patch as installed via marker file.
+    write_patch_marker(&stage, &InstalledPatch {
+      name: patch_name.to_string(),
+      provider_id,
+      installed_at: Some(chrono::Local::now().to_rfc3339()),
+      notes: release.body.clone(),
+      fe_fields,
+      fe_fragment,
+      fe_applied_at: None,
+    })?;
 
-  let marker = crate::utils::patch_markers::marker_path(Path::new(""), patch_name)?;
-  let saved_manifest = Path::new(".patches").join(format!("{}.manifest.json", patch_name));
-  std::fs::create_dir_all(stage.join(".patches"))?;
-  let base = app_config.lock().await.installed_version(version_name).and_then(|v| v.manifest.clone());
-  let saved = crate::handlers::verify_install::saved_patch_manifest(base.as_ref(), game, &stage, &manifest)?;
-  std::fs::write(stage.join(&saved_manifest), saved)?;
-  check_cancelled(cancel_rx)?;
-  install_progress(app, "delete", version_name, "", 0.0, 90.0);
-  let (root, staged, mut deletions) = (game.to_owned(), stage.clone(), manifest.deleted_files.clone());
-  let index = crate::service::archive_index::directory(&app);
-  tokio::task::spawn_blocking(move || {
-    crate::handlers::verify_install::preserve_player_settings(&root, &staged, base.as_ref(), index.as_deref(), &mut deletions)?;
-    crate::service::install::apply_staged(&root, &staged, &deletions, &marker, &saved_manifest, saves_confirmed)
-  }).await??;
+    let marker = crate::utils::patch_markers::marker_path(Path::new(""), patch_name)?;
+    let saved_manifest = Path::new(".patches").join(format!("{}.manifest.json", patch_name));
+    std::fs::create_dir_all(stage.join(".patches"))?;
+    let base = app_config.lock().await.installed_version(version_name).and_then(|v| v.manifest.clone());
+    let saved = crate::handlers::verify_install::saved_patch_manifest(base.as_ref(), game, &stage, &manifest)?;
+    std::fs::write(stage.join(&saved_manifest), saved)?;
+    check_cancelled(cancel_rx)?;
+    install_progress(app, "delete", version_name, "", 0.0, 90.0);
+    let (root, staged, mut deletions) = (game.to_owned(), stage.clone(), manifest.deleted_files.clone());
+    let index = crate::service::archive_index::directory(&app);
+    tokio::task::spawn_blocking(move || {
+      crate::handlers::verify_install::preserve_player_settings(&root, &staged, base.as_ref(), index.as_deref(), &mut deletions)?;
+      crate::service::install::apply_staged(&root, &staged, &deletions, &marker, &saved_manifest, saves_confirmed)
+    }).await??;
 
+  }
   // Cleanup: remove the patch download dir on success.
   if let Err(e) = std::fs::remove_dir_all(&patches_dir) {
     log::warn!("Cannot remove patch dir {:?}: {}", patches_dir, e);

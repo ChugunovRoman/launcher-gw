@@ -52,7 +52,7 @@
   let checkState = $derived($patchChecks.get(name));
   let missing = $derived(missingPatches(checkState));
 
-  let lastPatch = $derived(version.installed_updates?.length ? version.installed_updates[version.installed_updates.length - 1].name : null);
+  let lastPatch = $derived(version.installed_updates?.length ? version.installed_updates[version.installed_updates.length - 1].name : version.manifest?.snapshot_tag ?? null);
   let errored = $derived(!installed && isVersionErrored(version));
   let downloading = $derived(!installed && !!version.inProgress);
   let paused = $derived(!installed && !!version.isStoped && !errored);
