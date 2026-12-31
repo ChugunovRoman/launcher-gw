@@ -71,3 +71,9 @@ tauri-plugin-shell = "2"
 # take the foreground (`AllowSetForegroundWindow`) and the shell opens folders (`ShellExecuteW`).
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61", features = ["Win32_Security_Cryptography", "Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+# Display modes of the primary monitor on macOS (CGDisplayCopyAllDisplayModes).
+# winit cannot be used there: Tauri (tao) has already initialized NSApplication
+# and winit panics as soon as its event loop is created.
+[target.'cfg(target_os = "macos")'.dependencies]
+core-graphics = "0.24"

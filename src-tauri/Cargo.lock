@@ -12,6 +12,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "chrono",
+ "core-graphics 0.24.0",
  "encoding_rs",
  "flate2",
  "fs2",
