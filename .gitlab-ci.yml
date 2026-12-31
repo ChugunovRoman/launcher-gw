@@ -189,7 +189,7 @@ update-index:
     fi
 # --- Зеркальные сборки: берутся из GitHub-релиза ---
 # Тег пушится в оба репозитория, GitHub Actions собирает всё, что GitLab собрать
-# не может: macOS под обе архитектуры (на GitLab нет macOS-раннеров), Linux arm64
+# не может: универсальный macOS-бинарник (на GitLab нет macOS-раннеров), Linux arm64
 # (нет arm64-раннеров, кросс-сборка Tauri/GTK хрупкая) и Windows arm64 (ring 0.17
 # для этой цели требует GNU-clang, а cargo-xwin отдаёт MSVC-синтаксис /imsvc —
 # их не принимает ни clang, ни clang-cl). Джоба ждёт эти ассеты, заливает их в
@@ -209,7 +209,7 @@ publish-mirrored:
   needs:
     - job: update-index
   variables:
-    MIRRORED_ASSETS: "Launcher-arm64 Launcher-arm64.exe Launcher-macos-arm64 Launcher-macos-x86_64"
+    MIRRORED_ASSETS: "Launcher-arm64 Launcher-arm64.exe Launcher-macos"
     GH_REPO: "ChugunovRoman/launcher-gw"
     WAIT_MINUTES: "45"
   before_script:

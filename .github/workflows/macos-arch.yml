@@ -1,0 +1,76 @@
+name: macOS per-architecture builds
+
+# Only by hand. The release workflow (release.yml) publishes the universal
+# Launcher-macos and never waits for these builds: this workflow is separate, so a
+# manual run cannot delay or block the release. A run builds the per-architecture
+# binaries of an already published release and puts them into it
+# (Launcher-macos-arm64 / Launcher-macos-x86_64); the universal Launcher-macos stays
+# in the release, and the launcher self-update prefers the binary of its own
+# architecture when the index lists one.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to attach the builds to (e.g. 1.0.7)'
+        required: true
+        type: string
+
+env:
+  APP_NAME: "Launcher"
+
+jobs:
+  build-macos-arch:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            target: aarch64-apple-darwin
+            asset: Launcher-macos-arm64
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            asset: Launcher-macos-x86_64
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: write
+    steps:
+      # The binaries must be built from the tagged commit: the launcher compares its
+      # own version with the index version of the release.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: 'npm'
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Build
+        run: |
+          npm ci
+          npm run gen-icons
+          npm run tauri build -- --target ${{ matrix.target }}
+          mkdir -p ./upload
+          # Published name is the self-update contract (EXE_MACOS_ARM64_NAME / EXE_MACOS_X86_64_NAME)
+          cp src-tauri/target/${{ matrix.target }}/release/${{ env.APP_NAME }} ./upload/${{ matrix.asset }}
+
+      - name: Attach to the published release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+          ASSET: ${{ matrix.asset }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::error::release $TAG is not published: publish the release first, then run this workflow"
+            exit 1
+          fi
+          gh release upload "$TAG" --clobber "upload/$ASSET"
+          gh release view "$TAG" --json assets --jq '.assets[].name' | grep -qx "$ASSET"
+          echo "attached $ASSET to the release $TAG"

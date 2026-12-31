@@ -67,18 +67,10 @@ jobs:
           npm run gen-icons
           npm run tauri build -- --target ${{ matrix.target }}
 
-  # Сборка под macOS для проверки компиляции: те же архитектуры и раннеры, что
-  # в релизе (macos-latest — Apple Silicon, macos-15-intel — Intel)
+  # Сборка под macOS для проверки компиляции: универсальный бинарник (arm64 + x86_64),
+  # как в релизе — один macOS-раннер вместо двух (их на GitHub постоянно не хватает)
   build-macos:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-latest
-            target: aarch64-apple-darwin
-          - runner: macos-15-intel
-            target: x86_64-apple-darwin
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -89,10 +81,10 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Build
         run: |
           npm ci
           npm run gen-icons
-          npm run tauri build -- --target ${{ matrix.target }}
+          npm run tauri build -- --target universal-apple-darwin

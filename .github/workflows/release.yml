@@ -88,23 +88,13 @@ jobs:
           name: windows-binary-${{ matrix.target }}
           path: upload/${{ matrix.asset }}
 
-  # --- ЭТАП 2b: Сборка под macOS (параллельно, нативные сборки под каждую архитектуру) ---
-  # Каждая архитектура собирается на своём раннере: macos-latest — Apple Silicon,
-  # macos-15-intel — Intel. Ассеты получаются отдельные и вдвое меньше
-  # универсального бинарника. Имена ассетов — контракт самообновления
-  # (EXE_MACOS_ARM64_NAME / EXE_MACOS_X86_64_NAME в consts.rs).
+  # --- ЭТАП 2b: Сборка под macOS (universal: arm64 + x86_64 одним бинарником) ---
+  # Один универсальный бинарник Launcher-macos (EXE_MACOS_NAME в consts.rs): так
+  # релиз занимает один macOS-раннер вместо двух, а на них постоянная нехватка
+  # (arm64-джобы стоят в очереди десятки минут и отменяются). Отдельные сборки под
+  # архитектуры остались в workflow macos-arch.yml — только ручной запуск.
   build-macos:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-latest
-            target: aarch64-apple-darwin
-            asset: Launcher-macos-arm64
-          - runner: macos-15-intel
-            target: x86_64-apple-darwin
-            asset: Launcher-macos-x86_64
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -113,22 +103,22 @@ jobs:
           cache: 'npm'
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Build
         run: |
           npm ci
           npm run gen-icons
-          npm run tauri build -- --target ${{ matrix.target }}
+          npm run tauri build -- --target universal-apple-darwin
           mkdir -p ./upload
-          # Published name is the self-update contract
-          cp src-tauri/target/${{ matrix.target }}/release/${{ env.APP_NAME }} ./upload/${{ matrix.asset }}
+          # Published name is the self-update contract (EXE_MACOS_NAME)
+          cp src-tauri/target/universal-apple-darwin/release/${{ env.APP_NAME }} ./upload/Launcher-macos
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: macos-binary-${{ matrix.target }}
-          path: upload/${{ matrix.asset }}
+          name: macos-binary
+          path: upload/Launcher-macos
 
   # --- ЭТАП 3: Создание релиза ---
   publish-release:
@@ -174,10 +164,12 @@ jobs:
           set -euo pipefail
           cd ./release-assets
           BASE="https://github.com/ChugunovRoman/launcher-gw/releases/download/$TAG"
-          # Все сборки релиза: x86_64 и arm64 для Windows/Linux, две архитектуры macOS.
+          # Сборки этого рана: x86_64 и arm64 для Windows/Linux и универсальный macOS.
           # Имя файла — контракт самообновления (parse_launcher_asset в лаунчере).
+          # Сборки macOS под отдельные архитектуры (Launcher-macos-arm64/-x86_64) делает
+          # только ручной workflow macos-arch.yml, в индекс этого рана они не попадают.
           : > assets.jsonl
-          for f in Launcher.exe Launcher-arm64.exe Launcher Launcher-arm64 Launcher-macos-arm64 Launcher-macos-x86_64; do
+          for f in Launcher.exe Launcher-arm64.exe Launcher Launcher-arm64 Launcher-macos; do
             if [ ! -f "$f" ]; then echo "::error::missing launcher asset $f"; exit 1; fi
             case "$f" in
               *macos*) platform=macos ;;
