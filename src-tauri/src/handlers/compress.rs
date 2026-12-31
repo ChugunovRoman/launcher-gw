@@ -34,8 +34,9 @@ pub struct PackResult {
   /// Engine pin written into the manifest (`engine.version`): the one passed
   /// in, else the detected build; None = no pin.
   pub engine_version: Option<String>,
-  /// Detection of `<sourceDir>/bin/xrCore.dll` (None when the source has no
-  /// engine or the detection failed — see `engine_warnings`).
+  /// Detection of the `xrCore` under `<sourceDir>/bin` (`xrCore.dll` /
+  /// `xrCore.so` / `xrCore.dylib`; None when the source has no engine or the
+  /// detection failed — see `engine_warnings`).
   pub engine_detection: Option<EngineDetection>,
   /// Engine pin warnings (`code`: `ENGINE_NOT_PUBLISHED`,
   /// `ENGINE_NOT_RELEASE_BUILD`, `ENGINE_PIN_MISMATCH`,
@@ -61,17 +62,23 @@ pub struct PackReleaseWarning {
   pub path: String,
 }
 
-/// `bin/` holds an engine (`xrCore.dll` / `libxrCore.so`), but no `gw_merge`
-/// beside it: the launcher of the players finds no `gw_merge` and shows no
-/// conflicts of files, no merge forecast and no patch editor (decision 63/4,
-/// there is no fallback). Put it there with `GlobalWar/utils/release/put_gw_merge.py`.
+/// `bin/` holds an engine (`xrCore.dll` / `xrCore.so` / `xrCore.dylib`), but no
+/// `gw_merge` beside it: the launcher of the players finds no `gw_merge` and
+/// shows no conflicts of files, no merge forecast and no patch editor
+/// (decision 63/4, there is no fallback). Put it there with
+/// `GlobalWar/utils/release/put_gw_merge.py`.
 pub const PACK_WARN_GW_MERGE_MISSING: &str = "gwMergeMissing";
 /// `bin/gw_merge` is there, but the exclusion masks of the pack drop it.
 pub const PACK_WARN_GW_MERGE_EXCLUDED: &str = "gwMergeExcluded";
 
 /// The engine cores of `bin/` and the `gw_merge` the launcher looks for beside
 /// each (`addon_conflicts::find_merge_tool`: the folder of the engine exe).
-const ENGINE_MERGE_TOOLS: [(&str, &str); 2] = [("xrCore.dll", "gw_merge.exe"), ("libxrCore.so", "gw_merge")];
+/// The core names are the ones inside the engine zips of xray-16.
+const ENGINE_MERGE_TOOLS: [(&str, &str); 3] = [
+  ("xrCore.dll", "gw_merge.exe"),
+  ("xrCore.so", "gw_merge"),
+  ("xrCore.dylib", "gw_merge"),
+];
 
 /// Whether the flat engine of `<src>/bin` ships with its `gw_merge` (decision
 /// 63/4). Only a full release is checked: a patch keeps the `gw_merge` of its
@@ -133,7 +140,7 @@ pub async fn create_split_archives(
   excludePatterns: Vec<String>,
   exePath: Option<String>,
   // Engine build the release is pinned to (xray-16 tag, plan §4.3).
-  // Empty/None = detect it from `bin/xrCore.dll` (fixes plan §1.2); nothing
+  // Empty/None = detect it from the `xrCore` of `bin/` (fixes plan §1.2); nothing
   // detected = legacy release with the engine bundled flat into `bin/`.
   engineVersion: Option<String>,
   // Game release the pack is for: the detected build is checked against its
@@ -2338,9 +2345,18 @@ mod tests {
     assert_eq!(codes(&["bin/GW_MERGE.*"]), vec![(PACK_WARN_GW_MERGE_EXCLUDED.to_string(), "bin/gw_merge.exe".to_string())]);
     assert_eq!(codes(&["bin"]), vec![(PACK_WARN_GW_MERGE_EXCLUDED.to_string(), "bin/gw_merge.exe".to_string())]);
 
-    // The Linux engine: bin/gw_merge without an extension
-    fs::write(dir.join("bin").join("libxrCore.so"), b"core").unwrap();
+    // The Linux engine: bin/xrCore.so, its gw_merge is bin/gw_merge without an extension
+    fs::write(dir.join("bin").join("xrCore.so"), b"core").unwrap();
     assert_eq!(codes(&[]), vec![(PACK_WARN_GW_MERGE_MISSING.to_string(), "bin/gw_merge".to_string())]);
+    // The macOS engine: bin/xrCore.dylib, the same bin/gw_merge
+    fs::write(dir.join("bin").join("xrCore.dylib"), b"core").unwrap();
+    assert_eq!(
+      codes(&[]),
+      vec![
+        (PACK_WARN_GW_MERGE_MISSING.to_string(), "bin/gw_merge".to_string()),
+        (PACK_WARN_GW_MERGE_MISSING.to_string(), "bin/gw_merge".to_string())
+      ]
+    );
 
     let _ = fs::remove_dir_all(&dir);
   }

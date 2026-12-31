@@ -23,8 +23,15 @@ use crate::handlers::engine_publish::{github_get_json, is_safe_version, xray16_a
 use crate::providers::ApiProvider::ApiProvider;
 use crate::service::main::Service;
 
-/// Engine core library, relative to the source root (Windows, Linux).
-pub(crate) const ENGINE_CORE_FILES: &[&str] = &["bin/xrCore.dll", "bin/libxrCore.so"];
+/// Engine core library, relative to the source root: the file names inside the
+/// engine zips of xray-16 — Windows `xrCore.dll`, Linux `xrCore.so`, macOS
+/// `xrCore.dylib`. `libxrCore.so` is kept last as a legacy alias.
+pub(crate) const ENGINE_CORE_FILES: &[&str] = &[
+  "bin/xrCore.dll",
+  "bin/xrCore.so",
+  "bin/xrCore.dylib",
+  "bin/libxrCore.so",
+];
 
 /// Length of a full git commit SHA in hex.
 const SHA_HEX_LEN: usize = 40;
@@ -86,14 +93,15 @@ pub struct EngineWarning {
   pub message: String,
 }
 
-/// `xrCore` of an engine under `source` (`bin/xrCore.dll`, else
-/// `bin/libxrCore.so`).
+/// `xrCore` of an engine under `source` (see `ENGINE_CORE_FILES`: Windows
+/// `bin/xrCore.dll`, Linux `bin/xrCore.so`, macOS `bin/xrCore.dylib`).
 pub(crate) fn find_engine_core(source: &Path) -> Option<PathBuf> {
   ENGINE_CORE_FILES.iter().map(|rel| source.join(rel)).find(|p| p.is_file())
 }
 
 /// True when `rel` (relative to the game root, any separator) is an engine
-/// binary of the flat `bin/`: `bin/<name>.dll|.exe|.so` (the edition dirs
+/// binary of the flat `bin/`: `bin/<name>.dll|.exe|.so|.dylib` or the engine
+/// executable of Linux/macOS `bin/xr_3da` (the edition dirs
 /// `bin/<os>_<arch>_<edition>/` are not shipped in game archives).
 pub(crate) fn is_engine_binary_path(rel: &str) -> bool {
   let rel = rel.replace('\\', "/");
@@ -104,7 +112,11 @@ pub(crate) fn is_engine_binary_path(rel: &str) -> bool {
     return false;
   }
   let lower = name.to_ascii_lowercase();
-  lower.ends_with(".dll") || lower.ends_with(".exe") || lower.ends_with(".so")
+  lower.ends_with(".dll")
+    || lower.ends_with(".exe")
+    || lower.ends_with(".so")
+    || lower.ends_with(".dylib")
+    || lower == "xr_3da"
 }
 
 /// True when `<root>/bin/` holds an engine binary (`is_engine_binary_path`).
@@ -385,9 +397,10 @@ pub(crate) fn decide_engine_pin(manual: Option<&str>, detect: &DetectOutcome) ->
   (pin, warnings)
 }
 
-/// Detect the engine build of `<sourcePath>/bin/xrCore.dll` (or
-/// `bin/libxrCore.so`) and whether it is published in `engine_1` of
-/// `releaseName` (contract §2; empty `releaseName` skips that check).
+/// Detect the engine build of the `xrCore` under `<sourcePath>/bin`
+/// (`xrCore.dll` / `xrCore.so` / `xrCore.dylib`, see `ENGINE_CORE_FILES`) and
+/// whether it is published in `engine_1` of `releaseName` (contract §2; empty
+/// `releaseName` skips that check).
 /// Errors: `ENGINE_BINARY_NOT_FOUND`, otherwise the error text.
 #[tauri::command]
 #[allow(non_snake_case)]
@@ -462,10 +475,32 @@ mod tests {
   fn engine_binary_paths() {
     assert!(is_engine_binary_path("bin/xrCore.dll"));
     assert!(is_engine_binary_path("bin\\xr_3da.EXE"));
+    assert!(is_engine_binary_path("bin/xrCore.so"));
     assert!(is_engine_binary_path("bin/libxrCore.so"));
+    assert!(is_engine_binary_path("bin/xrCore.dylib"));
+    // The engine executable of Linux/macOS has no extension.
+    assert!(is_engine_binary_path("bin/xr_3da"));
     assert!(!is_engine_binary_path("bin/xrCore.pdb"));
     assert!(!is_engine_binary_path("bin/windows_amd64_debug/xrCore.dll"));
     assert!(!is_engine_binary_path("gamedata/bin/xrCore.dll"));
+  }
+
+  /// The core file of every OS the launcher ships for, with the names inside
+  /// the engine zips of xray-16 (`xrCore.dll`, `xrCore.so`, `xrCore.dylib`).
+  #[test]
+  fn engine_core_is_found_on_every_os() {
+    let dir = std::env::temp_dir().join(format!("gw_core_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for name in ["xrCore.dll", "xrCore.so", "xrCore.dylib"] {
+      let bin = dir.join("bin");
+      std::fs::create_dir_all(&bin).unwrap();
+      let _ = std::fs::remove_file(bin.join("xrCore.dll"));
+      let _ = std::fs::remove_file(bin.join("xrCore.so"));
+      let _ = std::fs::remove_file(bin.join("xrCore.dylib"));
+      std::fs::write(bin.join(name), b"core").unwrap();
+      assert_eq!(find_engine_core(&dir), Some(bin.join(name)), "{}", name);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
   }
 
   #[test]

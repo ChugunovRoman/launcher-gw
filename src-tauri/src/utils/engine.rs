@@ -243,30 +243,69 @@ pub struct EngineSelection<'a> {
   /// Linux: the distro of the selected build (the machine's own or the
   /// `generic` fallback). None elsewhere.
   pub distro: Option<String>,
+  /// True when no engine of this architecture is published and the build of
+  /// `fallback_arch` is installed instead (emulated: x86_64 on Windows on ARM,
+  /// x86_64 under Rosetta 2 on Apple Silicon).
+  pub emulated: bool,
+}
+
+/// Architecture whose engine can run on `arch` when the engine of `arch`
+/// itself is not published: Windows on ARM runs x86_64 under emulation, macOS
+/// on Apple Silicon runs it under Rosetta 2. Linux arm64 cannot run an x86_64
+/// engine, so it has no fallback.
+pub fn fallback_arch(os: &str, arch: &str) -> Option<&'static str> {
+  match (os, arch) {
+    ("windows", "arm64") | ("macos", "arm64") => Some("amd64"),
+    _ => None,
+  }
 }
 
 /// Every artifact of `edition` for `target` (plan §4.7): `os`/`arch`/`edition`
-/// must match exactly. Linux picks the machine's distro build when the
-/// engine zip exists for it, else the `generic` build (fixes plan §1.1);
-/// engine and symbols always come from the same distro. The result is
-/// purely what is published — whether the engine zip must be downloaded at
-/// all is the caller's decision (`EngineTarget::is_flat_edition`).
+/// must match exactly; when the engine of this architecture is not published at
+/// all, the build of `fallback_arch` is taken (marked `emulated`). Linux picks
+/// the machine's distro build when the engine zip exists for it, else the
+/// `generic` build (fixes plan §1.1); engine and symbols always come from the
+/// same distro. The result is purely what is published — whether the engine zip
+/// must be downloaded at all is the caller's decision
+/// (`EngineTarget::is_flat_edition`).
 pub fn select_engine_assets<'a>(assets: &'a [EngineAsset], target: &EngineTarget, edition: &str) -> EngineSelection<'a> {
-  let candidates: Vec<&EngineAsset> = assets
-    .iter()
-    .filter(|a| a.os == target.os && a.arch == target.arch && a.edition == edition)
-    .collect();
+  let of_arch = |arch: &str| -> Vec<&EngineAsset> {
+    assets
+      .iter()
+      .filter(|a| a.os == target.os && a.arch == arch && a.edition == edition)
+      .collect()
+  };
+  let mut arch = target.arch;
+  let mut candidates = of_arch(arch);
+  if candidates.is_empty() {
+    if let Some(fallback) = fallback_arch(target.os, target.arch) {
+      let emulated = of_arch(fallback);
+      if !emulated.is_empty() {
+        log::info!(
+          "No '{}' engine build for {}/{} {}, using the '{}' build instead",
+          target.arch,
+          target.os,
+          edition,
+          if target.os == "macos" { "(Rosetta 2)" } else { "(emulation)" },
+          fallback
+        );
+        arch = fallback;
+        candidates = emulated;
+      }
+    }
+  }
   let distro: Option<String> = target.distro.map(|own| {
     let has_engine = |d: &str| candidates.iter().any(|a| !a.symbols && a.distro.as_deref() == Some(d));
     if has_engine(own) || !has_engine(GENERIC_DISTRO) {
       own.to_string()
     } else {
-      log::info!("No '{}' engine build for {}/{}, falling back to '{}'", own, target.arch, edition, GENERIC_DISTRO);
+      log::info!("No '{}' engine build for {}/{}, falling back to '{}'", own, arch, edition, GENERIC_DISTRO);
       GENERIC_DISTRO.to_string()
     }
   });
   let mut selection = EngineSelection {
     distro: distro.clone(),
+    emulated: arch != target.arch,
     ..Default::default()
   };
   for a in candidates.into_iter().filter(|a| a.distro == distro) {
@@ -888,5 +927,42 @@ mod tests {
     assert_eq!(found.cwd, PathBuf::from("C:/game"));
 
     let _ = std::fs::remove_dir_all(&root);
+  }
+
+  /// The engine of an architecture is taken when it is published; when it is
+  /// not, the emulated x86_64 engine is used where the OS can run it (Windows
+  /// on ARM, macOS on Apple Silicon). Linux arm64 has no such fallback.
+  #[test]
+  fn select_engine_assets_falls_back_to_the_emulated_arch() {
+    let assets = vec![
+      asset("engine-windows-amd64-release.zip"),
+      asset("engine-macos-amd64-release.zip"),
+      asset("engine-macos-arm64-mixed.zip"),
+      asset("engine-linux-generic-amd64-release.zip"),
+      asset("engine-linux-generic-arm64-release.zip"),
+    ];
+    // Windows on ARM: no arm64 engine is published, the x86_64 one is used.
+    let win_arm = EngineTarget { os: "windows", distro: None, arch: "arm64" };
+    let sel = select_engine_assets(&assets, &win_arm, "release");
+    assert_eq!(names(&sel.engine), ["engine-windows-amd64-release.zip"]);
+    assert!(sel.emulated);
+    // A published arm64 engine wins over the emulated one.
+    let mac_arm = EngineTarget { os: "macos", distro: None, arch: "arm64" };
+    let sel = select_engine_assets(&assets, &mac_arm, "mixed");
+    assert_eq!(names(&sel.engine), ["engine-macos-arm64-mixed.zip"]);
+    assert!(!sel.emulated);
+    // The arm64 macOS engine is missing for `release`: the x86_64 build (Rosetta) is used.
+    let sel = select_engine_assets(&assets, &mac_arm, "release");
+    assert_eq!(names(&sel.engine), ["engine-macos-amd64-release.zip"]);
+    assert!(sel.emulated);
+    // Linux arm64 runs the native build and never falls back to x86_64.
+    let lin_arm = EngineTarget { os: "linux", distro: Some("ubuntu"), arch: "arm64" };
+    let sel = select_engine_assets(&assets, &lin_arm, "release");
+    assert_eq!(names(&sel.engine), ["engine-linux-generic-arm64-release.zip"]);
+    assert!(!sel.emulated);
+    let no_arm = vec![asset("engine-linux-ubuntu-amd64-release.zip")];
+    let sel = select_engine_assets(&no_arm, &lin_arm, "release");
+    assert!(sel.engine.is_empty());
+    assert!(!sel.emulated);
   }
 }
