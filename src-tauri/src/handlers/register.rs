@@ -106,6 +106,8 @@ pub fn register_handlers(app: Builder<Wry>) -> Builder<Wry> {
     // patches (developer: collect & upload)
     handlers::patches::collect_patch,
     handlers::patches::dev_patch_tag,
+    handlers::patches::patch_rebuild_tags,
+    handlers::patches::patch_rebuild_info,
     handlers::patches::detect_patch_source_mode,
     handlers::patches::upload_patch,
     handlers::patches::cancel_patch_upload,

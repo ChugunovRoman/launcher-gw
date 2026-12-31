@@ -567,7 +567,15 @@ fn pack_split_archives_blocking(
       return Err("Missing patch settings fragment".to_owned());
     }
   }
-  let snapshot_tag = snapshot.as_ref().map(|s| s.tag.clone());
+  let existing = patch_meta.as_ref().filter(|m| m.reuse_snapshot).map(|m| m.patch_name.clone());
+  if let Some(tag) = &existing {
+    pack_snapshot::validate_tag(tag)?;
+    all_files.retain(|(_, rel, _)| !is_release_marker(rel));
+    let marker = format!("[release]\ntag = {tag}\n").into_bytes();
+    let len = marker.len() as u64;
+    all_files.push((PackSource::Memory(marker), PathBuf::from(pack_snapshot::MARKER), len));
+  }
+  let snapshot_tag = existing.or_else(|| snapshot.as_ref().map(|s| s.tag.clone()));
   let mut plan = match snapshot {
     None => None,
     Some(req) => {
@@ -625,7 +633,7 @@ fn pack_split_archives_blocking(
     }
   }
   if let Some(pm) = &mut patch_meta {
-    if plan.is_some() {
+    if plan.is_some() || pm.reuse_snapshot {
       pm.deleted_files.retain(|p| !is_release_marker(Path::new(p)));
     }
     for file in &mut pm.deleted_files {
@@ -986,7 +994,7 @@ fn pack_split_archives_blocking(
     manifest.base_patch = pm.base_patch.clone().filter(|s| !s.is_empty());
     manifest.base_release_tag = pm.base_release_tag.clone().filter(|s| !s.is_empty());
     manifest.deleted_files = pm.deleted_files.clone();
-    if plan.is_some() {
+    if plan.is_some() || pm.reuse_snapshot {
       manifest.deleted_files.retain(|p| !is_release_marker(Path::new(p)));
     }
     manifest.updated_fields = pm.updated_fields.clone();
@@ -1648,6 +1656,7 @@ mod tests {
 
   fn test_pack(source: &Path, out: &Path, patch: bool) -> Result<ReleaseManifest, String> {
     let meta = patch.then(|| PatchMeta {
+      reuse_snapshot: false,
       patch_name: "0.5.5-patch2".into(),
       base_patch: Some("0.5.5-patch1".into()),
       base_release_tag: Some("0.5.5-patch1".into()),
@@ -1792,6 +1801,7 @@ mod tests {
 
     for (source, tag, changed) in [(&game, "0.6", false), (&patch, "0.6-patch1", true)] {
       let patch_meta = changed.then(|| PatchMeta {
+      reuse_snapshot: false,
         patch_name: tag.into(), base_patch: None, base_release_tag: None,
         deleted_files: vec![r"gamedata\scripts\old.script".into(), pack_snapshot::MARKER.into()],
         updated_fields: vec![], breaks_saves: false, engine_version: None,

@@ -37,6 +37,19 @@ pub(crate) struct PatchSource {
   pub base_tag: Option<String>,
   pub deleted_files: Vec<String>,
   pub commits: BTreeMap<String, String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub rebuild: Option<Rebuild>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct Rebuild {
+  pub release: String,
+  pub tag: String,
+  pub previous: Option<String>,
+  pub base: String,
+  pub original_hash: String,
+  pub engine: Option<String>,
+  pub snapshot: bool,
 }
 
 impl PatchSource {
@@ -487,12 +500,12 @@ const COLLECT_COPY_PROGRESS_THROTTLE_MS: u128 = 200;
 /// files are copied (`Copy`, throttled), when the faction-editor fragment is
 /// staged (`FeFragment`) and at the end (`Done`). It runs on the calling thread.
 pub fn collect_patch(source_dir: PathBuf, exclude_patterns: Vec<String>, on_progress: &dyn Fn(PatchCollectProgress)) -> Result<PatchCollectResult> {
-  collect_from(source_dir, exclude_patterns, on_progress, None)
+  collect_from(source_dir, exclude_patterns, on_progress, None, None)
 }
 
 pub(crate) fn collect_dev_patch(source_dir: PathBuf, exclude_patterns: Vec<String>, on_progress: &dyn Fn(PatchCollectProgress), expected_tag: &str) -> Result<PatchCollectResult> {
   anyhow::ensure!(crate::service::pack_snapshot::dev_build(expected_tag) || expected_tag == LEGACY_TIP, "STALE_DEV_BUILD");
-  collect_from(source_dir, exclude_patterns, on_progress, Some(expected_tag))
+  collect_from(source_dir, exclude_patterns, on_progress, Some(expected_tag), None)
 }
 
 pub(crate) fn collect_dev_patch_offline(source_dir: PathBuf, exclude_patterns: Vec<String>, on_progress: &dyn Fn(PatchCollectProgress)) -> Result<PatchCollectResult> {
@@ -507,7 +520,7 @@ pub(crate) fn collect_dev_patch_offline(source_dir: PathBuf, exclude_patterns: V
       }
     }
   }
-  collect_from(source_dir, exclude_patterns, on_progress, Some(""))
+  collect_from(source_dir, exclude_patterns, on_progress, Some(""), None)
 }
 
 // Both published 0.5.5-patch5 archives contain exactly one script and no
@@ -549,11 +562,20 @@ fn legacy_diff<'r>(repo: &'r git2::Repository, source: &Path, rel: &Path, head: 
   Ok(repo.diff_tree_to_index(Some(head), Some(&index), Some(git2::DiffOptions::new().reverse(true)))?)
 }
 
+pub(crate) fn rebuild_patch(
+  source: PathBuf, exclude: Vec<String>, progress: &dyn Fn(PatchCollectProgress), target: Rebuild,
+) -> Result<PatchCollectResult> {
+  anyhow::ensure!(source.join(".git").exists(), "PATCH_REBUILD_GIT_REQUIRED");
+  let base = target.previous.as_deref().unwrap_or(&target.base).to_string();
+  collect_from(source, exclude, progress, Some(&base), Some(target))
+}
+
 fn collect_from(
   source_dir: PathBuf,
   exclude_patterns: Vec<String>,
   on_progress: &dyn Fn(PatchCollectProgress),
   expected_tag: Option<&str>,
+  rebuild: Option<Rebuild>,
 ) -> Result<PatchCollectResult> {
   if !source_dir.is_dir() {
     bail!("source dir does not exist: {:?}", source_dir);
@@ -571,7 +593,7 @@ fn collect_from(
   if fs::canonicalize(patch_dir.parent().unwrap())?.starts_with(fs::canonicalize(&source_dir)?) {
     bail!("Cannot collect a patch inside its source");
   }
-  let mut saved = PatchSource::default();
+  let mut saved = PatchSource { rebuild, ..Default::default() };
   let mut result = PatchCollectResult {
     patch_dir: patch_dir.to_string_lossy().into_owned(),
     collect_mode: CollectMode::Git,
@@ -661,6 +683,7 @@ fn collect_from(
       &mut result.deleted_files,
       &mut saved.commits,
       expected_tag,
+      saved.rebuild.as_ref().map(|r| r.tag.as_str()),
       exclude_set.as_ref(),
       &mut fe_fragment,
       &save_breaking_set,
@@ -926,6 +949,7 @@ fn collect_repo(
   deleted_files: &mut Vec<String>,
   commits: &mut BTreeMap<String, String>,
   expected_tag: Option<&str>,
+  rebuild_tag: Option<&str>,
   exclude_set: Option<&GlobSet>,
   fe_fragment: &mut Option<FePatchFragment>,
   save_breaking_set: &GlobSet,
@@ -956,11 +980,15 @@ fn collect_repo(
     }
   };
 
-  let head = match repo.head().and_then(|r| r.peel_to_commit()) {
+  let tip = match rebuild_tag {
+    Some(tag) => repo.find_reference(&format!("refs/tags/{tag}")),
+    None => repo.head(),
+  };
+  let head = match tip.and_then(|r| r.peel_to_commit()) {
     Ok(commit) => commit,
     Err(e) => {
       report.status = RepoPatchStatus::Error;
-      report.message = Some(format!("cannot resolve HEAD: {}", e));
+      report.message = Some(format!("cannot resolve {}: {}", rebuild_tag.unwrap_or("HEAD"), e));
       return (report, 0);
     }
   };
@@ -1235,6 +1263,19 @@ mod tests {
     assert_eq!(reopened.deleted_files, saved.deleted_files);
     assert_eq!(reopened.base_tag, saved.base_tag);
     assert_eq!(reopened.changed, 1);
+
+    // Rebuild an older release after HEAD has changed. Never move a tag.
+    let target = Rebuild { release: "test".into(), tag: "v2".into(), previous: Some("v1".into()),
+      base: "v1".into(), original_hash: "a".repeat(64), engine: None, snapshot: false };
+    let rebuilt = rebuild_patch(root.clone(), vec![], &|_| {}, target).unwrap();
+    let folder = PathBuf::from(rebuilt.patch_dir);
+    scopeguard::defer! { let _ = fs::remove_dir_all(&folder); };
+    assert_eq!(rebuilt.deleted_files, ["first.ltx"]);
+    assert_eq!(fs::read(folder.join("removed.ltx")).unwrap(), b"removed.ltx");
+    assert!(!folder.join("changed.ltx").exists());
+    let saved = PatchSource::load(&folder).unwrap().unwrap();
+    assert_eq!(saved.commits[""], base.id().to_string());
+    assert_eq!(saved.rebuild.unwrap().tag, "v2");
   }
 
 

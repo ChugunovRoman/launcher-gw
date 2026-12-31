@@ -703,6 +703,9 @@
       "hint": "Downloaded artifacts are cached in the temp folder — switch the provider and repeat to publish the engine to the second one."
     },
     "backendErrors": {
+      "PATCH_REBUILD_GIT_REQUIRED": "Select the root game checkout with its Git submodules.",
+      "PATCH_REBUILD_INCOMPLETE": "Files were skipped. Check access and rebuild the patch.",
+      "PATCH_REBUILD_STALE": "Check the release and tag. The published patch may have changed. Refresh the list before rebuilding.",
       "DEV_PATCH_INDEX_MISMATCH": "The Dev base or patch chain differs between GitHub and GitLab. Finish publishing the previous release.",
       "DEV_PATCH_SOURCE_REQUIRED": "Collect the patch from Git and select the complete game for the Dev snapshot.",
       "DEV_UPLOAD_TOKEN_REQUIRED": "Publishing Dev requires tokens for GitHub and GitLab. Add them under Development → Tokens.",

@@ -805,7 +805,16 @@ pub async fn get_release_assets_sha(
   // manifest's own file list (skipping the `manifest.json` asset entry
   // itself, which never gets a data hash).
   let remote = api.get_release_assets_sha256(&project_id, &tag).await.map_err(|e| e.to_string())?;
-  let mut by_name: std::collections::HashMap<String, AssetSha256> = remote.into_iter().map(|a| (a.name.clone(), a)).collect();
+  let prefix = entry.patches.iter().find(|p| p.tag == tag && patch_tag.as_deref() == Some(&tag))
+    .and_then(crate::service::index_publisher::active_prefix);
+  let mut by_name: std::collections::HashMap<String, AssetSha256> = remote.into_iter().filter_map(|a| {
+    let name = match &prefix {
+      Some(prefix) => a.name.strip_prefix(prefix)?,
+      None if a.name.starts_with("rev-") => return None,
+      None => &a.name,
+    };
+    Some((name.to_owned(), a))
+  }).collect();
 
   for file in manifest.files.iter_mut() {
     if file.kind == crate::handlers::dto::ManifestFileKind::Manifest {

@@ -186,6 +186,8 @@ pub struct FirstPartyPlugin {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PatchMeta {
+  #[serde(default)]
+  pub reuse_snapshot: bool,
   pub patch_name: String,
   pub base_patch: Option<String>,
   pub base_release_tag: Option<String>,

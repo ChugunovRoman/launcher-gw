@@ -851,7 +851,7 @@ pub(crate) async fn download_manifest(api_client: &ApiClient, url: &str) -> Resu
   download_checked_manifest(api_client, url, None).await
 }
 
-async fn download_checked_manifest(api_client: &ApiClient, url: &str, digest: Option<&str>) -> Result<ReleaseManifest> {
+pub(super) async fn download_checked_manifest(api_client: &ApiClient, url: &str, digest: Option<&str>) -> Result<ReleaseManifest> {
   let api = api_client.current_provider()?;
   let (mut stream, start) = api.get_blob_by_url_stream(url, &None).await?;
   if start != 0 {

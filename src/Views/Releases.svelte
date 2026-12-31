@@ -4,6 +4,7 @@
      into Components/Dev/{ReleaseList,CollectStep,UploadStep}.svelte. -->
 <script lang="ts">
   import { _ } from "svelte-i18n";
+  import { ask } from "@tauri-apps/plugin-dialog";
   import { invoke } from "@tauri-apps/api/core";
   import { get } from "svelte/store";
   import { join } from "@tauri-apps/api/path";
@@ -118,6 +119,31 @@
   let collectingPatch = $state(false);
   let patchResult = $state<PatchCollectResult | null>(null);
   let patchError = $state("");
+  let rebuildTags = $state<string[]>([]);
+  let rebuildTag = $state("");
+  let loadingTags = $state(false);
+  let rebuilt = $state<{path: string; tag: string} | null>(null);
+
+  async function toggleRebuild(name: string) {
+    patchError = "";
+    if (rebuildTags.length) {
+      rebuildTags = [];
+      rebuildTag = "";
+      return;
+    }
+    loadingTags = true;
+    try {
+      const tags = await invoke<string[]>("patch_rebuild_tags", { name });
+      if (expandedName !== name) return;
+      rebuildTags = tags;
+      rebuildTag = tags[0] ?? "";
+      if (!tags.length) patchError = $_("ui.dev.rel.noRebuild");
+    } catch (e) {
+      patchError = errText(e);
+    } finally {
+      loadingTags = false;
+    }
+  }
   let patchExcludePatterns = $state<string[]>([...DEFAULT_EXCLUDE_PATTERNS]);
   let patchExcludeText = $state("");
   // Automatic collect mode for the selected source path: git (tag..HEAD) or
@@ -196,6 +222,7 @@
     // Sync textarea -> patterns array before collecting.
     syncExcludeTextToPatterns();
 
+    const target = rebuildTag;
     collectingPatch = true;
     patchError = "";
     patchResult = null;
@@ -206,8 +233,10 @@
       patchResult = await invoke<PatchCollectResult>("collect_patch", {
         sourceDir: patchSourcePath,
         excludePatterns: patchExcludePatterns,
+        rebuildTag: target || null,
         releaseName,
       });
+      rebuilt = target ? {path: patchResult.patch_dir, tag: target} : null;
       patchSourceMode = patchResult.collect_mode;
       // Every collected prop is enabled by default — the developer only has to
       // uncheck what must not reach the players.
@@ -220,9 +249,10 @@
       if (expandedName !== null && !expandedName.startsWith("__")) {
         const vn = expandedName;
         // Never swap the folder under a patch that is uploading right now.
-        if (vn && !isPatchUploadActive(getPatchUpload(vn))) {
+        if (vn === releaseName && !isPatchUploadActive(getPatchUpload(vn))) {
           updateUploadState(vn, (s) => {
             s.uploadPath = patchResult!.patch_dir;
+            s.uploadName = target;
           });
           void detectPatchEngine(vn);
         }
@@ -312,11 +342,16 @@
       s.engineDetectError = null;
     });
     try {
+      const tag = await invoke<string | null>("patch_rebuild_info", { patchDir: sourcePath });
+      if (getPatchUpload(versionName)?.uploadPath === sourcePath && tag) {
+        rebuilt = {path: sourcePath, tag};
+        updateUploadState(versionName, (s) => { s.uploadName = tag; });
+      }
       const detection = await invoke<EngineDetection>("detect_engine_version", { sourcePath, releaseName: versionName });
       updateUploadState(versionName, (s) => {
         if (s.uploadPath !== sourcePath) return;
         s.engineDetection = detection;
-        if (detection.version && !s.engineVersion.trim()) s.engineVersion = detection.version;
+        if (detection.version && (!s.engineVersion.trim() || tag)) s.engineVersion = detection.version;
       });
     } catch (e) {
       updateUploadState(versionName, (s) => {
@@ -346,8 +381,22 @@
 
     const state = readUploadState(get(patchUploads), releaseNameStr);
     const dev = isDevChannel(releaseNameStr);
-    if (!state.uploadPath.trim() || (!dev && !state.uploadName.trim()) || isPatchUploadActive(state)) return;
-    if ((dev || patchSnapshot) && (!fullGame || (!dev && !gameTag(state.uploadName)))) return;
+    if (!state.uploadPath.trim() || isPatchUploadActive(state)) return;
+    let replaceTag: string | null;
+    try {
+      replaceTag = await invoke<string | null>("patch_rebuild_info", { patchDir: state.uploadPath });
+      if (replaceTag) {
+        const destination = dev ? "GitHub + GitLab" : $_("app.servers." + $radioApiProvider);
+        if (!await ask($_("ui.dev.rel.confirmRebuild", {values: {tag: replaceTag, destination, name: releaseNameStr}}),
+          {kind: "warning", title: $_("ui.dev.rel.rebuild")})) return;
+      }
+    } catch (e) {
+      applyUploadFallback(releaseNameStr, { error: errText(e) });
+      return;
+    }
+    if (!replaceTag && !dev && !state.uploadName.trim()) return;
+    if (!replaceTag && (dev || patchSnapshot) && (!fullGame || (!dev && !gameTag(state.uploadName)))) return;
+    if (isPatchUploadActive(getPatchUpload(releaseNameStr))) return;
 
     // Every event carries `release_name`; the first `stage prepare running`
     // event confirms the start and resets the state again.
@@ -365,13 +414,14 @@
     const collectMode: CollectMode | null = fromCollect && patchResult ? patchResult.collect_mode : null;
 
     try {
-      const patchName = dev ? await invoke<string>("dev_patch_tag", { patchDir: state.uploadPath }) : state.uploadName;
+      const patchName = replaceTag ?? (dev ? await invoke<string>("dev_patch_tag", { patchDir: state.uploadPath }) : state.uploadName);
       if (dev) {
         updateUploadState(releaseNameStr, (s) => { s.uploadName = patchName; });
       }
       const result = await invoke<PatchUploadResult>("upload_patch", {
         name: releaseNameStr,
         patchName,
+        replaceTag,
         patchDir: state.uploadPath,
         snapshotSourceDir: dev || patchSnapshot ? fullGame : null,
         gameSourceDir: collectMode === "folder" ? null : patchSourcePath || null,
@@ -380,10 +430,10 @@
         // Faction editor props kept by the developer; the backend rebuilds the
         // fragment from them (empty list = no fragment travels with the patch).
         updatedFields: fromCollect && patchResult && patchResult.fe_updated_fields.length > 0 ? patchResult.fe_updated_fields.filter((f) => feSelectedFields.has(f)) : null,
-        engineVersion: state.engineVersion.trim() || null,
+        engineVersion: replaceTag ? null : state.engineVersion.trim() || null,
       });
       applyUploadFallback(releaseNameStr, { result });
-      if (dev) await fetchVersions();
+      if (dev || replaceTag) await fetchVersions();
     } catch (e) {
       console.error("handleUploadPatch failed:", e);
       applyUploadFallback(releaseNameStr, { error: errText(e) });
@@ -719,6 +769,8 @@
 
   /// Opens an item in the detail pane: a release name or "__add__" / "__republish__" / "__uploading__".
   function selectRelease(name: string) {
+    rebuildTags = [];
+    rebuildTag = "";
     expandedName = name === "__add__" && $showUploading ? "__uploading__" : name;
     if (name.startsWith("__")) return;
     const s = getPatchUpload(name);
@@ -981,7 +1033,12 @@
         {/if}
 
         <div class="wizard-head">
-          <h3 class="ui-caption">{$_("ui.dev.rel.newPatch")}</h3>
+          <h3 class="ui-caption">{$_((step === 1 ? rebuildTag : rebuilt?.path === ups.uploadPath) ? "ui.dev.rel.rebuild" : "ui.dev.rel.newPatch")}</h3>
+          {#if step === 1}
+            <UiButton size="sm" loading={loadingTags} disabled={collectingPatch || isPatchUploadActive(ups)} onclick={() => toggleRebuild(name)}>
+              {$_(rebuildTag ? "ui.dev.rel.newPatch" : "ui.dev.rel.rebuild")}
+            </UiButton>
+          {/if}
           {#if patchSourceMode}<span class="mode">{$_("app.releases.patch.modeLabel")} {modeLabel(patchSourceMode)}</span>{/if}
         </div>
 
@@ -1022,6 +1079,14 @@
 
         <div class="stepbody">
           {#if step === 1}
+            {#if rebuildTag}
+              <Field label={$_("ui.dev.rel.rebuildTag")}>
+                <select class="ui-input" bind:value={rebuildTag} disabled={collectingPatch}>
+                  {#each rebuildTags as tag}<option value={tag}>{tag}</option>{/each}
+                </select>
+              </Field>
+              <Alert tone="warn" compact text={$_("ui.dev.rel.rebuildHint")} />
+            {/if}
             <CollectStep
               sourcePath={patchSourcePath}
               sourceMode={patchSourceMode}
@@ -1041,8 +1106,11 @@
               </div>
             {/if}
           {:else if step === 2}
+            {@const replacing = rebuilt?.path === ups.uploadPath ? rebuilt?.tag : ""}
             <div class="snapshot-options">
-              {#if isDevChannel(name)}
+              {#if replacing}
+                <Alert tone="warn" compact text={$_("ui.dev.rel.replaceTag", {values: {tag: replacing}})} />
+              {:else if isDevChannel(name)}
                 <small class="ui-dim">{$_("ui.dev.rel.devPatch")}</small>
               {:else}
                 <label class="ui-check">
@@ -1050,7 +1118,7 @@
                   {$_("app.pack.snapshot")}
                 </label>
               {/if}
-              {#if patchSnapshot || isDevChannel(name)}
+              {#if !replacing && (patchSnapshot || isDevChannel(name))}
                 <small class="ui-dim">{$_("app.pack.snapshotHint")}</small>
                 <Field label={$_("app.pack.fullGame")}>
                   <input type="text" readonly value={fullGame} title={fullGame} class="ui-input" />
@@ -1067,7 +1135,8 @@
             <UploadStep
               {ups}
               dev={isDevChannel(name)}
-              snapshotInvalid={isDevChannel(name) ? !fullGame : patchSnapshot && (!fullGame || !gameTag(ups.uploadName))}
+              replacing={!!replacing}
+              snapshotInvalid={!replacing && (isDevChannel(name) ? !fullGame : patchSnapshot && (!fullGame || !gameTag(ups.uploadName)))}
               canCancel={canCancelPatchUpload(ups)}
               onchoose={(e) => choosePatchUploadPath(e, name)}
               onname={(value) =>
@@ -1081,14 +1150,14 @@
               ondetect={() => detectPatchEngine(name)}
               onupload={(e) => handleUploadPatch(e, name)}
               oncancel={(e) => handleCancelPatchUpload(e, name)} />
-            <Alert tone="info" compact text={$_(isDevChannel(name) ? "ui.dev.rel.devPatchIndex" : "app.releases.patch.hint.indexPublishManual")}>
+            <Alert tone="info" compact text={$_(rebuilt?.path === ups.uploadPath ? "ui.dev.rel.autoIndex" : isDevChannel(name) ? "ui.dev.rel.devPatchIndex" : "app.releases.patch.hint.indexPublishManual")}>
               {#snippet actions()}
                 <button class="ui-link" onclick={() => (step = 3)}>{$_("ui.dev.rel.step3")}</button>
               {/snippet}
             </Alert>
           {:else}
             <div class="pane">
-              <Alert tone="info" title={$_("ui.dev.rel.step3Title")} text={$_(isDevChannel(name) ? "ui.dev.rel.devPatchIndex" : "app.releases.patch.hint.indexPublishManual")} />
+              <Alert tone="info" title={$_("ui.dev.rel.step3Title")} text={$_(rebuilt?.path === ups.uploadPath ? "ui.dev.rel.autoIndex" : isDevChannel(name) ? "ui.dev.rel.devPatchIndex" : "app.releases.patch.hint.indexPublishManual")} />
               <div class="row">
                 <UiButton variant="primary" onclick={() => selectRelease("__republish__")}>
                   {$_("ui.dev.rel.openIndex")}

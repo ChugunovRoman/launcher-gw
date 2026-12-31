@@ -13,6 +13,7 @@
     canCancel,
     snapshotInvalid,
     dev = false,
+    replacing = false,
     onchoose,
     onname,
     onengine,
@@ -24,6 +25,7 @@
     canCancel: boolean;
     snapshotInvalid: boolean;
     dev?: boolean;
+    replacing?: boolean;
     onchoose: (e: Event) => void;
     onname: (value: string) => void;
     onengine: (value: string) => void;
@@ -46,7 +48,7 @@
       <input
         type="text"
         value={ups.uploadName}
-        disabled={active || dev}
+        disabled={active || dev || replacing}
         oninput={(e) => onname((e.target as HTMLInputElement).value)}
         placeholder={$_(dev ? "ui.dev.rel.devPatchTag" : "app.releases.patch.name")}
         class="ui-input" />
@@ -55,12 +57,12 @@
       <input
         type="text"
         value={ups.engineVersion}
-        disabled={active}
+        disabled={active || replacing}
         oninput={(e) => onengine((e.target as HTMLInputElement).value)}
         placeholder={$_("app.releases.patch.engineVersionHint")}
         title={$_("app.releases.patch.engineVersionHint")}
         class="ui-input" />
-      <UiButton disabled={active || !ups.uploadPath.trim()} loading={ups.engineDetecting} onclick={() => ondetect()}>
+      <UiButton disabled={active || replacing || !ups.uploadPath.trim()} loading={ups.engineDetecting} onclick={() => ondetect()}>
         {$_("app.engineDetect.button")}
       </UiButton>
     </Field>
@@ -97,7 +99,7 @@
 
   <div class="actions">
     <UiButton variant="primary" onclick={onupload} disabled={snapshotInvalid || (!dev && !ups.uploadName.trim()) || !ups.uploadPath.trim()} loading={active}>
-      {$_(dev ? "ui.dev.rel.publishDev" : "app.releases.patch.add")}
+      {$_(replacing ? "ui.dev.rel.reupload" : dev ? "ui.dev.rel.publishDev" : "app.releases.patch.add")}
     </UiButton>
     {#if active}
       <UiButton

@@ -29,6 +29,80 @@ use crate::{
 /// parallel finals from racing and corrupting the remote index (422).
 static PUBLISH_LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> = std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
 
+// Keep the logical names read by older launchers. Immutable, revision-specific
+// URLs let a cached index finish the old download while a new one is staged.
+pub(crate) fn revision_prefix(hash: &str) -> String { format!("rev-{hash}-") }
+
+pub(crate) async fn live_index(api: &(dyn ApiProvider + Send + Sync)) -> Result<ReleaseIndex> {
+  let repo = super::index_media::index_repo_id(api.id())?;
+  let bytes = api.read_repo_file(&repo, "index.json", DEFAULT_BRANCH).await?.context("Missing release index")?;
+  Ok(serde_json::from_slice(&bytes)?)
+}
+
+pub(crate) fn patch_digest(patch: &IndexPatch) -> Result<&str> {
+  patch.assets.iter().find(|f| f.name == MANIFEST_NAME).and_then(|f| f.sha256.as_deref())
+    .filter(|s| super::addon_catalog::is_sha256(s)).context("Patch has no verified manifest")
+}
+
+pub(crate) fn active_prefix(patch: &IndexPatch) -> Option<String> {
+  let prefix = revision_prefix(patch_digest(patch).ok()?);
+  let name = url_file_name(patch.manifest.as_deref()?)?;
+  (name == format!("{prefix}{MANIFEST_NAME}")).then_some(prefix)
+}
+
+fn select_revision(assets: &mut Vec<RepoReleaseAsset>, prefix: &str) {
+  assets.retain_mut(|a| {
+    if let Some(name) = a.name.strip_prefix(prefix) {
+      a.name = name.to_string();
+      true
+    } else { false }
+  });
+}
+
+pub(crate) async fn switch_patch_revision(
+  api: &(dyn ApiProvider + Send + Sync), project: &str, target: &crate::utils::patch_collect::Rebuild, digest: &str,
+) -> Result<()> {
+  let _guard = PUBLISH_LOCK.lock().await;
+  let mut index = live_index(api).await?;
+  let release = index.releases.iter_mut().find(|r| r.name == target.release).context("Release missing")?;
+  let patch = release.patches.iter_mut().find(|p| p.tag == target.tag).context("Patch missing")?;
+  let current = patch_digest(patch)?;
+  anyhow::ensure!(patch.base_patch == target.previous && (current == target.original_hash || current == digest), "PATCH_REBUILD_STALE");
+  let prefix = revision_prefix(digest);
+  if current == digest && active_prefix(patch).as_ref() == Some(&prefix) { return Ok(()); }
+  crate::utils::http_cache::invalidate_urls_containing("/releases").await;
+  let mut assets = api.get_repo_releases(project).await?.into_iter().find(|r| r.tag_name == target.tag)
+    .context("Missing patch release")?.assets;
+  select_revision(&mut assets, &prefix);
+  let (m, proof) = checked_patch(api, project, &target.tag, &assets).await?;
+  anyhow::ensure!(proof.sha256.as_deref() == Some(digest) && m.base_patch == patch.base_patch
+    && m.engine.as_ref().map(|e| &e.version) == target.engine.as_ref(), "PATCH_REBUILD_STALE");
+  patch.assets = assets.iter().map(|a| -> Result<IndexAsset> {
+    let mut row = IndexAsset { name: a.name.clone(), url: a.download_link.clone(), size: proof.size.unwrap_or_default(),
+      sha256: proof.sha256.clone(), kind: Default::default(), target: None };
+    if a.name != MANIFEST_NAME {
+      let f = m.files.iter().find(|f| f.name == a.name).context("Unexpected revision file")?;
+      row.size = f.size;
+      row.sha256 = f.sha256.clone();
+      row.kind = f.kind;
+      row.target = f.target.clone();
+    }
+    Ok(row)
+  }).collect::<Result<_>>()?;
+  patch.manifest = assets.iter().find(|a| a.name == MANIFEST_NAME).map(|a| a.download_link.clone());
+  anyhow::ensure!(active_prefix(patch) == Some(prefix), "Unexpected patch revision URL");
+  patch.updated_fields = m.updated_fields;
+  patch.breaks_saves = m.breaks_saves;
+  patch.first_party_addons = m.first_party_addons;
+  patch.first_party_plugins = m.first_party_plugins;
+  commit_index_json_inner(api, &serde_json::to_string_pretty(&index)?, false).await?;
+  let confirmed = live_index(api).await?;
+  let active = confirmed.releases.iter().find(|r| r.name == target.release)
+    .and_then(|r| r.patches.iter().find(|p| p.tag == target.tag)).and_then(active_prefix);
+  anyhow::ensure!(active == Some(revision_prefix(digest)), "PATCH_REBUILD_STALE");
+  Ok(())
+}
+
 /// Collect the release index JSON from live API data (no commit).
 /// Used for preview in the UI before the dev confirms the commit.
 pub async fn collect_index(github: &(dyn ApiProvider + Send + Sync), api: &(dyn ApiProvider + Send + Sync)) -> Result<String> {
@@ -180,7 +254,9 @@ async fn collect_release_index(github: &(dyn ApiProvider + Send + Sync), api: &(
 
   // Load the existing published index so we can carry over entries that fail
   // to collect this time (C5: don't lose releases on transient errors).
-  let old_index: Option<ReleaseIndex> = crate::service::index::load_dev_index(api).await.ok();
+  // A stale raw/CDN index can point to the original files after a revision
+  // switch. Read the branch itself when deciding which generation is live.
+  let old_index: Option<ReleaseIndex> = live_index(api).await.ok();
   let old_entries_by_name: std::collections::HashMap<String, ReleaseIndexEntry> = old_index
     .as_ref()
     .map(|idx| idx.releases.iter().map(|e| (normalize_release_name(&e.name), e.clone())).collect())
@@ -393,7 +469,14 @@ async fn collect_release_index(github: &(dyn ApiProvider + Send + Sync), api: &(
         }
       };
 
-      for rr in repo_releases {
+      for mut rr in repo_releases {
+        if old_index.is_none() && rr.assets.iter().any(|a| a.name.starts_with("rev-") && a.name.ends_with("-manifest.json")) {
+          bail!("Cannot determine the active revision of {}", rr.tag_name);
+        }
+        if let Some(prefix) = old_entries_by_name.get(&normalize_release_name(&release.name))
+          .and_then(|r| r.patches.iter().find(|p| p.tag == rr.tag_name)).and_then(active_prefix) {
+          select_revision(&mut rr.assets, &prefix);
+        }
         let mut manifest_asset_url: Option<String> = None;
         let mut patch_assets: Vec<IndexAsset> = rr
           .assets
@@ -788,7 +871,17 @@ pub(crate) async fn checked_patch(
 ) -> Result<(ReleaseManifest, AssetSha256)> {
   let manifest = assets.iter().find(|a| a.name == MANIFEST_NAME).context("missing manifest.json")?;
   let remote = if api.is_suppot_subgroups() {
-    api.get_release_assets_sha256(project, tag).await?
+    let mut inventory = api.get_release_assets_sha256(project, tag).await?;
+    if let Some(name) = url_file_name(&manifest.download_link)
+      && let Some(prefix) = name.strip_suffix(MANIFEST_NAME).filter(|p| p.starts_with("rev-")) {
+      inventory.retain_mut(|a| {
+        if let Some(logical) = a.name.strip_prefix(prefix) {
+          a.name = logical.to_string();
+          true
+        } else { false }
+      });
+    }
+    inventory
   } else {
     assets.iter().map(|a| AssetSha256 { name: a.name.clone(), size: a.size, sha256: a.sha256.clone() }).collect()
   };
@@ -1229,6 +1322,24 @@ mod engine_section_tests {
       sha256: None,
       download_link: format!("https://x/{}", name),
     }
+  }
+
+  #[test]
+  fn revision_selection_keeps_logical_names_and_ignores_staged_files() {
+    let digest = "a".repeat(64);
+    let prefix = revision_prefix(&digest);
+    let manifest = format!("https://github.com/Global-War-Releases/x/releases/download/v1/{prefix}manifest.json");
+    let mut row: IndexPatch = serde_json::from_value(serde_json::json!({
+      "tag":"v1","manifest":manifest,"assets":[{"name":"manifest.json","size":10,"url":manifest,"sha256":digest}]
+    })).unwrap();
+    assert_eq!(active_prefix(&row), Some(prefix.clone()));
+    row.manifest = Some("https://x/manifest.json".into());
+    assert_eq!(active_prefix(&row), None);
+    let mut assets = vec![listed("manifest.json"), listed("data1.zip"),
+      listed(&format!("{prefix}manifest.json")), listed(&format!("{prefix}data1.zip")), listed("rev-other-data1.zip")];
+    select_revision(&mut assets, &prefix);
+    assert_eq!(assets.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["manifest.json", "data1.zip"]);
+    assert!(assets[1].download_link.ends_with(&format!("{prefix}data1.zip")));
   }
 
   fn uploaded(names: &[&str]) -> HashMap<String, AssetSha256> {
