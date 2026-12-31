@@ -653,13 +653,8 @@ async fn collect_release_index(github: &(dyn ApiProvider + Send + Sync), api: &(
       Some(_) => None,
     };
     let engine = with_api_version(github, engine, old_engine, &mut api_by_engine).await;
-    // Official addons of the release (E6): from the manifest; an unreadable
-    // manifest keeps what was published.
     let old_release = old_entries_by_name.get(&normalize_release_name(&release.name));
-    let first_party_addons = match manifest_info.as_ref() {
-      Some(m) => m.first_party_addons.clone(),
-      None => old_release.map(|old| old.first_party_addons.clone()).unwrap_or_default(),
-    };
+    let first_party_addons = official_ids_for_base(manifest_info.as_ref(), old_release, &latest.version, &manifest_url, &patches);
     // Hashes of the official plugin libraries (11 §8.6): the launcher writes
     // them as `plugin_sha256`; same carry-over as the ids
     let first_party_plugins = match manifest_info.as_ref() {
@@ -1088,6 +1083,37 @@ fn build_engine_assets(listed: &[RepoReleaseAsset], uploaded: Option<&HashMap<St
   let mut assets: Vec<EngineAsset> = by_key.into_values().collect();
   assets.sort_by(|a, b| a.name.cmp(&b.name));
   assets
+}
+
+// A readable legacy manifest can omit the official list. Preserve a repair
+// only for the same base, never across a rolling replacement.
+fn official_ids_for_base(
+  manifest: Option<&ReleaseManifest>, old: Option<&ReleaseIndexEntry>, tag: &str, url: &str, patches: &[IndexPatch],
+) -> Vec<String> {
+  manifest
+    .map(|m| &m.first_party_addons)
+    .filter(|ids| !ids.is_empty())
+    .or_else(|| {
+      old.filter(|e| e.rolling_tag().unwrap_or(&e.tag) == tag && e.manifest == url)
+        .map(|e| &e.first_party_addons)
+        .filter(|ids| !ids.is_empty())
+    })
+    .or_else(|| super::addon_install::dev_addon_migration(tag, patches).map(|p| &p.first_party_addons))
+    .cloned()
+    .unwrap_or_default()
+}
+
+#[test]
+fn legacy_official_ids_survive_index_regeneration_only_for_the_same_base() {
+  let old: ReleaseIndexEntry = serde_json::from_str(
+    r#"{"name":"GW","path":"gw","tag":"Global-War-Dev","manifest":"m","first_party_addons":["gw_release"]}"#,
+  ).unwrap();
+  let mut m = ReleaseManifest::default();
+  assert_eq!(official_ids_for_base(Some(&m), Some(&old), &old.tag, "m", &[]), ["gw_release"]);
+  assert!(official_ids_for_base(Some(&m), Some(&old), "new", "m", &[]).is_empty());
+  assert!(official_ids_for_base(None, Some(&old), &old.tag, "other", &[]).is_empty());
+  m.first_party_addons = vec!["gw_npc".into()];
+  assert_eq!(official_ids_for_base(Some(&m), Some(&old), &old.tag, "m", &[]), ["gw_npc"]);
 }
 
 /// Engine section to publish when the fresh resolution is unusable: the

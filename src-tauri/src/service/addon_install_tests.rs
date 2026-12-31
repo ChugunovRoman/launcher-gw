@@ -423,15 +423,15 @@ fn first_party_plugin_hashes_follow_the_chain() {
   let manifest = ReleaseManifest { first_party_addons: vec!["gw_npc".into()], ..Default::default() };
   let entry: ReleaseIndexEntry =
     serde_json::from_str(r#"{"name":"GW","path":"gw","tag":"v1","manifest":"m","first_party_addons":["gw_eoc","gw_npc"]}"#).unwrap();
-  assert_eq!(first_party_ids(Some(&manifest), Some(&entry)), ["gw_npc", "gw_eoc"]);
-  assert_eq!(first_party_ids(Some(&manifest), None), ["gw_npc"]);
+  assert_eq!(first_party_ids(Some(&manifest), Some(&entry), &[]), ["gw_npc", "gw_eoc"]);
+  assert_eq!(first_party_ids(Some(&manifest), None, &[]), ["gw_npc"]);
   // A newer patch over a release older than first_party_addons: its own ids are not the whole list — not known
   let old_release: ReleaseIndexEntry = serde_json::from_str(
     r#"{"name":"GW","path":"gw","tag":"v1","manifest":"m","patches":[{"tag":"p1","first_party_addons":["gw_npc"]}]}"#,
   )
   .unwrap();
-  assert!(first_party_ids(Some(&ReleaseManifest::default()), Some(&old_release)).is_empty());
-  assert!(first_party_ids(None, Some(&old_release)).is_empty());
+  assert!(first_party_ids(Some(&ReleaseManifest::default()), Some(&old_release), &[]).is_empty());
+  assert!(first_party_ids(None, Some(&old_release), &[]).is_empty());
 }
 
 #[tokio::test]
@@ -1089,10 +1089,11 @@ fn engine_api_of_an_install() {
   assert_eq!(engine_api_of(Some(&state), None, Some(&entry)), (Some("0.3.0".into()), EngineApiSource::EngineState));
   assert_eq!(engine_api_of(None, Some("9.9.9"), Some(&entry)), (None, EngineApiSource::Unknown));
   assert_eq!(engine_api_of(None, Some("1.0.0"), None), (None, EngineApiSource::Unknown));
-  assert_eq!(first_party_of(Some(&entry)), ["gw_npc", "gw_release"]);
+  assert_eq!(first_party_ids(None, Some(&entry), &[]), ["gw_npc"]);
+  assert_eq!(first_party_ids(None, Some(&entry), &["p1".into()]), ["gw_npc", "gw_release"]);
   // An old index without the fields still reads
   let old: ReleaseIndexEntry = serde_json::from_str(r#"{"name":"GW","path":"gw","tag":"v1","manifest":"m","engine":{"version":"1.0.0"}}"#).unwrap();
-  assert!(first_party_of(Some(&old)).is_empty());
+  assert!(first_party_ids(None, Some(&old), &[]).is_empty());
   assert_eq!(engine_api_of(None, Some("1.0.0"), Some(&old)).1, EngineApiSource::Unknown);
   let json = serde_json::to_string(&old).unwrap();
   assert!(!json.contains("api_version") && !json.contains("first_party_addons") && !json.contains("first_party_plugins"), "{}", json);
@@ -1506,3 +1507,17 @@ mod k10;
 /// The review of 2026-11-06 (§2): the launcher side of A2, A5, E1–E10, G7.
 #[path = "addon_review_tests.rs"]
 mod review;
+
+#[test]
+fn legacy_dev_requires_the_installed_complete_migration() {
+  let mut entry: crate::service::index::ReleaseIndexEntry = serde_json::from_str(
+    r#"{"name":"Dev","path":"Global-War-Dev","tag":"Global-War-Dev","manifest":"m",
+    "patches":[{"tag":"2026.12.31-Dev.111241519","base_patch":"0.5.5-patch5","first_party_addons":["gw_npc","gw_release","gw_eoc","gwd_intro_disabled"]},
+    {"tag":"future","first_party_addons":["future"]}]}"#,
+  ).unwrap();
+  let tags = [entry.patches[0].tag.clone()];
+  assert!(first_party_ids(None, Some(&entry), &[]).is_empty());
+  assert_eq!(first_party_ids(None, Some(&entry), &tags).len(), 4);
+  entry.patches[0].first_party_addons.pop();
+  assert!(first_party_ids(None, Some(&entry), &tags).is_empty());
+}

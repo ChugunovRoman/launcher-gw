@@ -3078,37 +3078,40 @@ pub fn engine_api_of(
   (None, EngineApiSource::Unknown)
 }
 
-/// `first_party_addons` of a release and its patches (E6); empty — the index does not say (an older index).
-pub fn first_party_of(entry: Option<&crate::service::index::ReleaseIndexEntry>) -> Vec<String> {
-  let Some(entry) = entry else { return Vec::new() };
-  let mut out: Vec<String> = entry.first_party_addons.clone();
-  for p in &entry.patches {
-    for id in &p.first_party_addons {
-      if !out.contains(id) {
-        out.push(id.clone());
-      }
-    }
+/// The original Dev base shipped no addons. This specific migration patch
+/// introduced the complete set. Other patches may list only a subset.
+pub(crate) fn dev_addon_migration<'a>(tag: &str, patches: &'a [crate::service::index::IndexPatch]) -> Option<&'a crate::service::index::IndexPatch> {
+  const IDS: [&str; 4] = ["gw_eoc", "gw_npc", "gw_release", "gwd_intro_disabled"];
+  if tag != "Global-War-Dev" {
+    return None;
   }
-  out
+  patches.iter().find(|p| {
+    p.tag == "2026.12.31-Dev.111241519"
+      && p.base_patch.as_deref() == Some("0.5.5-patch5")
+      && p.first_party_addons.len() == IDS.len()
+      && IDS.iter().all(|id| p.first_party_addons.iter().any(|a| a == id))
+  })
 }
 
-/// The official addons of an install: `first_party_addons` of the manifest of the installed release (known offline
-/// too) and of the index of the game (the release and its patches, [`first_party_of`]). The release itself must name
-/// them: a patch lists only the official addons it ships, and a newer patch over a release older than
-/// `first_party_addons` would make every other official addon (`gw_release`, its plugin required) `local` — so with
-/// neither the manifest nor the index entry of the release naming any, nothing is known (empty, [`first_party_gap`]).
+/// Trust the base and installed patches only. An arbitrary partial patch
+/// cannot establish the official list for an older base.
 pub fn first_party_ids(
   manifest: Option<&crate::handlers::dto::ReleaseManifest>,
   entry: Option<&crate::service::index::ReleaseIndexEntry>,
+  installed: &[String],
 ) -> Vec<String> {
-  let mut out: Vec<String> = manifest.map(|m| m.first_party_addons.clone()).unwrap_or_default();
-  let release_names_them = !out.is_empty() || entry.is_some_and(|e| !e.first_party_addons.is_empty());
-  if !release_names_them {
-    return Vec::new();
+  let mut out = manifest.map(|m| m.first_party_addons.clone()).unwrap_or_default();
+  let Some(entry) = entry else { return out };
+  if out.is_empty() && entry.first_party_addons.is_empty() {
+    let migration = dev_addon_migration(&entry.tag, &entry.patches);
+    if entry.rolling_tag().is_some() || !migration.is_some_and(|p| installed.contains(&p.tag)) {
+      return out;
+    }
   }
-  for id in first_party_of(entry) {
-    if !out.contains(&id) {
-      out.push(id);
+  let patches = entry.patches.iter().filter(|p| installed.contains(&p.tag));
+  for id in entry.first_party_addons.iter().chain(patches.flat_map(|p| &p.first_party_addons)) {
+    if !out.contains(id) {
+      out.push(id.clone());
     }
   }
   out

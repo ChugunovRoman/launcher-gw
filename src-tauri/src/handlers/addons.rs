@@ -106,8 +106,9 @@ fn first_party_of_install(
   version: &Version,
   entry: Option<&crate::service::index::ReleaseIndexEntry>,
 ) -> (Vec<String>, std::collections::HashMap<String, String>) {
-  let ids = inst::first_party_ids(version.manifest.as_ref(), entry);
-  let plugins = inst::installed_first_party_plugins(version.manifest.as_ref(), &installed_patch_tags(version), entry);
+  let installed = installed_patch_tags(version);
+  let ids = inst::first_party_ids(version.manifest.as_ref(), entry, &installed);
+  let plugins = inst::installed_first_party_plugins(version.manifest.as_ref(), &installed, entry);
   (ids, plugins)
 }
 
