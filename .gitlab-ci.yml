@@ -196,11 +196,16 @@ update-index:
 # Generic Packages проекта, добавляет ссылки в GitLab-релиз (через API — описание
 # релиза не перезаписывается) и прописывает их в launcher-секцию индекса, по
 # которой работает самообновление.
+# Запускается только вручную: на каждый тег она качает гигабайты с GitHub и жжёт
+# минуты CI, а нужна один раз — когда релиз на GitHub уже собран. Кнопка запуска
+# появится в пайплайне тега после джобы update-index.
 publish-mirrored:
   stage: release
   image: alpine:latest
   rules:
     - if: $CI_COMMIT_TAG
+      when: manual
+      allow_failure: true
   needs:
     - job: update-index
   variables:
