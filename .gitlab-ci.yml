@@ -101,6 +101,27 @@ build-windows:
     - apt-get -y install nsis clang lld llvm
     - rustup target add ${WIN_TARGET}
     - cargo install --locked --quiet cargo-xwin
+    # ring 0.17 на aarch64-pc-windows-msvc принудительно берёт обычный clang, а
+    # cargo-xwin передаёт include-каталоги MSVC-синтаксисом (/imsvc), которого
+    # GNU-драйвер clang не понимает. Шим в PATH переводит /imsvc в -imsvc;
+    # остальные крейты идут через clang-cl (другое имя бинарника) и не задеты.
+    - |
+      if [ "${WIN_TARGET}" = "aarch64-pc-windows-msvc" ]; then
+        real_clang=$(command -v clang)
+        mkdir -p /usr/local/bin/clang-msvc-shim
+        {
+          echo '#!/bin/bash'
+          echo 'args=()'
+          echo 'for a in "$@"; do'
+          echo '  case "$a" in /imsvc) a="-imsvc" ;; esac'
+          echo '  args+=("$a")'
+          echo 'done'
+          echo "exec ${real_clang} \"\${args[@]}\""
+        } > /usr/local/bin/clang-msvc-shim/clang
+        chmod +x /usr/local/bin/clang-msvc-shim/clang
+        export PATH="/usr/local/bin/clang-msvc-shim:$PATH"
+        echo "clang shim: $real_clang"
+      fi
     - npm ci
   script:
     - npm run gen-icons
