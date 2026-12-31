@@ -1,6 +1,6 @@
 [package]
 name = "Launcher"
-version = "1.0.6"
+version = "1.0.7"
 description = "A Tauri App"
 authors = ["Chugunov Roman"]
 edition = "2024"
