@@ -742,6 +742,8 @@
       "ENGINE_PUBLISH_ALREADY_RUNNING": "Заливка движка уже идёт (в этом или другом окне лаунчера).",
       "ENGINE_BINARY_NOT_FOUND": "В выбранной папке не найден bin/xrCore.dll (bin/libxrCore.so).",
       "ENGINE_VERSION_INVALID": "Неверная версия движка: нужно имя тэга xray-16 без символов / \\ : * ? \" < > |.",
+      "LAUNCHER_MIRROR_ALREADY_RUNNING": "Копирование артефактов лаунчера уже идёт.",
+      "LAUNCHER_MIRROR_NEEDS_GITLAB": "Копировать артефакты можно только на GitLab: переключите провайдера на GitLab.",
       "USER_CANCELLED": "Отменено."
     },
     "engineWarnings": {

@@ -28,6 +28,7 @@
       },
       "tab": {
         "background": "Launcher background",
+        "launcherAssets": "Launcher assets",
         "releases": "Releases",
         "pack": "Pack",
         "unpack": "Unpack",
@@ -35,7 +36,34 @@
         "media": "Version media",
         "news": "News"
       },
-      "authorMode": "Author mode ↗",
+      "launcherMirror": {
+        "title": "Launcher assets: GitHub → GitLab",
+        "hint": "Copy the selected binaries of a launcher release from GitHub into the GitLab launcher project and refresh the release index. A missing GitLab release is created. Use it when the GitLab CI minutes run out.",
+        "refresh": "Refresh list",
+        "loadFailed": "Could not load the release list",
+        "noVersions": "No launcher releases with binaries found",
+        "versionsTitle": "GitHub releases",
+        "releaseOnGitlab": "release exists",
+        "releaseMissing": "no release — will be created",
+        "assetsTitle": "Release files",
+        "universal": "universal",
+        "onGitlab": "on GitLab",
+        "mirror": "Copy to GitLab",
+        "selectionHint": "Files missing on GitLab are selected by default",
+        "failed": "Could not copy the assets",
+        "done": "Done: {uploaded} uploaded, {skipped} already on GitLab",
+        "indexRepublished": "The release index has been refreshed",
+        "indexFailed": "The release index has not been refreshed",
+        "phase": {
+          "download": "downloading from GitHub",
+          "upload": "uploading to GitLab"
+        },
+        "platform": {
+          "windows": "Windows",
+          "linux": "Linux",
+          "macos": "macOS"
+        }
+      },
       "jobs": {
         "title": "Background jobs",
         "none": "Nothing is running now",

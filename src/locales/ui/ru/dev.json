@@ -28,6 +28,7 @@
       },
       "tab": {
         "background": "Фон лаунчера",
+        "launcherAssets": "Артефакты лаунчера",
         "releases": "Релизы",
         "pack": "Сборка",
         "unpack": "Распаковка",
@@ -35,7 +36,34 @@
         "media": "Медиа версий",
         "news": "Новости"
       },
-      "authorMode": "Режим автора ↗",
+      "launcherMirror": {
+        "title": "Артефакты лаунчера: GitHub → GitLab",
+        "hint": "Выборочно скопируйте бинарники релиза лаунчера с GitHub в проект лаунчера на GitLab и обновите индекс релизов. Если релиза этой версии на GitLab ещё нет, он будет создан. Нужно, когда на GitLab закончились минуты CI.",
+        "refresh": "Обновить список",
+        "loadFailed": "Не удалось получить список релизов",
+        "noVersions": "Релизов лаунчера с бинарниками не найдено",
+        "versionsTitle": "Релизы на GitHub",
+        "releaseOnGitlab": "релиз есть",
+        "releaseMissing": "релиза нет — создадим",
+        "assetsTitle": "Файлы релиза",
+        "universal": "универсальный",
+        "onGitlab": "на GitLab",
+        "mirror": "Скопировать в GitLab",
+        "selectionHint": "По умолчанию отмечено то, чего ещё нет на GitLab",
+        "failed": "Не удалось скопировать артефакты",
+        "done": "Готово: загружено {uploaded}, уже было на GitLab {skipped}",
+        "indexRepublished": "Индекс релизов обновлён",
+        "indexFailed": "Индекс релизов не обновлён",
+        "phase": {
+          "download": "загрузка с GitHub",
+          "upload": "загрузка на GitLab"
+        },
+        "platform": {
+          "windows": "Windows",
+          "linux": "Linux",
+          "macos": "macOS"
+        }
+      },
       "jobs": {
         "title": "Фоновые задачи",
         "none": "Сейчас ничего не выполняется",

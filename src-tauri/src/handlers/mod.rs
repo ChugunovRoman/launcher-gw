@@ -11,6 +11,7 @@ pub mod engine;
 pub mod engine_publish;
 pub mod faction_settings;
 pub mod logger;
+pub mod launcher_mirror;
 pub mod merge;
 pub mod merge_patch;
 pub mod media;

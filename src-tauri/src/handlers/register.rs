@@ -127,6 +127,9 @@ pub fn register_handlers(app: Builder<Wry>) -> Builder<Wry> {
     handlers::engine_publish::list_engine_source_versions,
     handlers::engine_publish::publish_engine_assets,
     handlers::engine_publish::cancel_engine_publish,
+    // launcher assets mirror (developer: launcher GitHub release -> GitLab)
+    handlers::launcher_mirror::list_launcher_source_versions,
+    handlers::launcher_mirror::mirror_launcher_assets,
     // Profiles
     handlers::profiles::get_key_profiles,
     handlers::profiles::add_profile,

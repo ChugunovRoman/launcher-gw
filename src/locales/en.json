@@ -742,6 +742,8 @@
       "ENGINE_PUBLISH_ALREADY_RUNNING": "An engine publish is already running (in this or another launcher window).",
       "ENGINE_BINARY_NOT_FOUND": "bin/xrCore.dll (bin/libxrCore.so) was not found in the selected folder.",
       "ENGINE_VERSION_INVALID": "Invalid engine version: it must be an xray-16 tag name without / \\ : * ? \" < > |.",
+      "LAUNCHER_MIRROR_ALREADY_RUNNING": "A launcher asset copy is already running.",
+      "LAUNCHER_MIRROR_NEEDS_GITLAB": "Launcher assets can only be copied to GitLab: switch the provider to GitLab.",
       "USER_CANCELLED": "Cancelled."
     },
     "engineWarnings": {

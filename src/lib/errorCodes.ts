@@ -45,6 +45,8 @@ export const BACKEND_ERROR_CODES = [
   "ENGINE_BINARY_NOT_FOUND",
   "ENGINE_VERSION_INVALID",
   "USER_CANCELLED",
+  "LAUNCHER_MIRROR_ALREADY_RUNNING",
+  "LAUNCHER_MIRROR_NEEDS_GITLAB",
 ] as const;
 
 /// Engine pin warnings of the patch upload / release pack

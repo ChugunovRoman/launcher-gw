@@ -1,7 +1,7 @@
 <script lang="ts">
   // Submenu of the development hub (concept DV-D1): sections + background jobs.
   import { _ } from "svelte-i18n";
-  import { Rocket, Package, PackageOpen, KeyRound, Image, Newspaper, Wallpaper } from "lucide-svelte";
+  import { Rocket, Package, PackageOpen, KeyRound, Image, Newspaper, Wallpaper, CloudDownload } from "lucide-svelte";
   import { releasesBadge, tokenMasks, tokenMasksLoaded, type DevTab } from "./devState";
   import BackgroundJobs from "./BackgroundJobs.svelte";
   import { mediaEditor } from "./mediaEditorState.svelte";
@@ -41,6 +41,10 @@
     <button class="row" class:on={tab === "unpack"} onclick={() => onselect("unpack")}>
       <PackageOpen size={15} strokeWidth={1.6} />
       <span class="lbl">{$_("ui.dev.tab.unpack")}</span>
+    </button>
+    <button class="row" class:on={tab === "launcherAssets"} onclick={() => onselect("launcherAssets")}>
+      <CloudDownload size={15} strokeWidth={1.6} />
+      <span class="lbl">{$_("ui.dev.tab.launcherAssets")}</span>
     </button>
 
     <div class="grp">{$_("ui.dev.group.access")}</div>

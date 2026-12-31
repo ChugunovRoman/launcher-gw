@@ -18,6 +18,7 @@
   import MediaEditor from "../Components/Dev/MediaEditor.svelte";
   import BackgroundEditor from "../Components/Dev/BackgroundEditor.svelte";
   import NewsEditor from "../Components/Dev/NewsEditor.svelte";
+  import LauncherAssets from "../Components/Dev/LauncherAssets.svelte";
 
   const LEGACY_VIEWS: DevTab[] = ["releases", "pack", "unpack", "tokens"];
 
@@ -63,7 +64,7 @@
 {:else}
   <div class="dev">
     <DevNav {tab} onselect={select} />
-    <div class="page" class:fill={tab === "releases" || tab === "media" || tab === "news"}>
+    <div class="page" class:fill={tab === "releases" || tab === "media" || tab === "news" || tab === "launcherAssets"}>
       {#if tab === "releases"}
         <ReleasesView />
       {:else if tab === "pack"}
@@ -76,6 +77,8 @@
         <NewsEditor />
       {:else if tab === "background"}
         <BackgroundEditor />
+      {:else if tab === "launcherAssets"}
+        <LauncherAssets />
       {:else}
         <TokensView />
       {/if}
