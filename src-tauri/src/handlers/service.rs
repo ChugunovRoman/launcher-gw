@@ -132,7 +132,7 @@ pub async fn ping_api_provider(
 /// The copy of the last served launcher background: read on start before any provider is chosen (`cached`).
 fn bg_copy_path(app: &tauri::AppHandle) -> Option<PathBuf> {
   let base = app.path().resolve(crate::consts::BASE_DIR, tauri::path::BaseDirectory::AppConfig).ok()?;
-  Some(base.parent().map(|p| p.to_path_buf()).unwrap_or(base).join("launcher-bg.jpg"))
+  Some(base.parent().map(|p| p.to_path_buf()).unwrap_or(base).join("launcher-bg.bin"))
 }
 
 /// Keeps the copy in step with what was served (written only when it changed, through a temp file).
@@ -141,7 +141,7 @@ fn store_bg_copy(app: &tauri::AppHandle, bytes: &[u8]) {
   if fs::read(&path).is_ok_and(|old| old == bytes) {
     return;
   }
-  let tmp = path.with_extension("jpg.tmp");
+  let tmp = path.with_extension("bin.tmp");
   if fs::write(&tmp, bytes).is_ok() && fs::rename(&tmp, &path).is_err() {
     let _ = fs::remove_file(&tmp);
   }
@@ -154,54 +154,78 @@ fn store_bg_copy(app: &tauri::AppHandle, bytes: &[u8]) {
 pub async fn get_launcher_bg(
   app: tauri::AppHandle,
   service: tauri::State<'_, Arc<Mutex<Service>>>,
-  app_config: tauri::State<'_, Arc<Mutex<AppConfig>>>,
   cached: Option<bool>,
 ) -> Result<tauri::ipc::Response, String> {
   if cached.unwrap_or(false) {
-    let bytes = bg_copy_path(&app).and_then(|p| fs::read(p).ok()).filter(|b| !b.is_empty());
+    let bytes = bg_copy_path(&app).and_then(|p| fs::read(&p).or_else(|_| fs::read(p.with_extension("jpg"))).ok()).filter(|b| !b.is_empty());
     return bytes.map(tauri::ipc::Response::new).ok_or_else(|| "BG_NOT_CACHED".to_string());
   }
-  let (api_client, provider_id) = {
-    let service_guard = service.lock().await;
-    let api = service_guard.api_client.current_provider().map_err(|e| e.to_string())?;
-    (service_guard.api_client.clone(), api.id().to_string())
+  let url = service.lock().await.api_client.current_provider().map_err(|e| e.to_string())?.launcher_bg_url();
+  // Background commits are independent of index publication. Revalidate with If-None-Match.
+  let client = &crate::utils::http_cache::SHARED_CLIENT;
+  let bytes = match crate::utils::http_cache::fetch_force(client, &url).await {
+    Ok(body) if valid_background(&body.bytes) => body.bytes,
+    _ => {
+      let legacy = url.replace("bg.webp", "bg.jpg");
+      let body = crate::utils::http_cache::fetch(client, &legacy, std::time::Duration::from_secs(crate::consts::CACHE_TTL_BACKGROUND_SECS))
+        .await.map_err(|e| e.to_string())?;
+      if !body.bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        return Err("BG_INVALID".into());
+      }
+      body.bytes
+    }
   };
-  let url = api_client.current_provider().map_err(|e| e.to_string())?.launcher_bg_url();
+  store_bg_copy(&app, &bytes);
+  Ok(tauri::ipc::Response::new(bytes))
+}
 
-  // Fast path: index bg_etag matches the saved one -> serve from disk, no network.
-  let index_bg_etag = crate::service::index::load_index(&provider_id)
-    .await
-    .ok()
-    .and_then(|i| i.launcher.bg_etag);
-  let saved_etag = { app_config.lock().await.bg_etag.clone() };
-  if let (Some(idx), Some(saved)) = (&index_bg_etag, &saved_etag)
-    && idx == saved
-    && let Some(bytes) = crate::utils::http_cache::read_body(&url)
-    && !bytes.is_empty()
-  {
-    log::info!("get_launcher_bg: etag match, serving cached bg (0 network requests)");
+fn valid_background(data: &[u8]) -> bool {
+  (30..=1024 * 1024).contains(&data.len()) && data.starts_with(b"RIFF")
+    && u32::from_le_bytes(data[4..8].try_into().unwrap()) as usize == data.len() - 8
+    && &data[8..12] == b"WEBP" && matches!(&data[12..16], b"VP8 " | b"VP8L" | b"VP8X")
+}
+
+static BG_PUBLISH_LOCK: Mutex<()> = Mutex::const_new(());
+
+#[tauri::command]
+pub async fn publish_launcher_bg(
+  app: tauri::AppHandle,
+  service: tauri::State<'_, Arc<Mutex<Service>>>,
+  bytes: Vec<u8>,
+) -> Result<Vec<(String, String)>, String> {
+  if !valid_background(&bytes) {
+    return Err("BG_INVALID".into());
+  }
+  let _lock = BG_PUBLISH_LOCK.lock().await;
+  let client = service.lock().await.api_client.clone();
+  let results = publish_background_to_mirrors(&client, &bytes).await;
+  if results.iter().all(|(_, status)| status == "ok") {
     store_bg_copy(&app, &bytes);
-    return Ok(tauri::ipc::Response::new(bytes));
   }
+  Ok(results)
+}
 
-  // Slow path: fetch via the ETag disk cache.
-  let cached = crate::utils::http_cache::fetch(
-    &crate::utils::http_cache::SHARED_CLIENT,
-    &url,
-    std::time::Duration::from_secs(crate::consts::CACHE_TTL_BACKGROUND_SECS),
-  )
-  .await
-  .map_err(|e| format!("Cannot fetch launcher bg: {}", e))?;
-
-  // Persist the served etag for the fast path next time.
-  if let Some(etag) = crate::utils::http_cache::read_etag(&url) {
-    let mut cfg = app_config.lock().await;
-    cfg.bg_etag = Some(etag);
-    let _ = cfg.save();
-  }
-
-  store_bg_copy(&app, &cached.bytes);
-  Ok(tauri::ipc::Response::new(cached.bytes))
+async fn publish_background_to_mirrors(client: &crate::providers::ApiClient::ApiClient::ApiClient, bytes: &[u8]) -> Vec<(String, String)> {
+  let publish = async |id: &'static str| {
+    let status = match client.get_provider(id) {
+      Ok(api) if api.get_token().trim().is_empty() => "token",
+      Ok(api) => match api.publish_launcher_bg(bytes).await {
+        Ok(()) => "ok",
+        Err(err) => {
+          log::error!("Background publication failed for {}: {}", id, err);
+          match err.downcast_ref::<reqwest::Error>().and_then(|e| e.status()) {
+            Some(reqwest::StatusCode::UNAUTHORIZED) => "unauthorized",
+            Some(reqwest::StatusCode::FORBIDDEN) => "forbidden",
+            _ => "failed",
+          }
+        }
+      },
+      Err(_) => "failed",
+    };
+    (id.to_string(), status.to_string())
+  };
+  let (github, gitlab) = tokio::join!(publish(crate::consts::GITHUB_PID), publish(crate::consts::GITLAB_PID));
+  vec![github, gitlab]
 }
 
 #[tauri::command]
@@ -833,4 +857,69 @@ fn checking_free_space_does_not_create_directories() {
   let (a, b, same) = download_space(dir.join("install").display().to_string(), dir.join("downloads").display().to_string()).unwrap();
   assert!(same && a > 0 && b > 0);
   assert!(!dir.exists());
+}
+
+#[cfg(test)]
+mod background_tests {
+  use super::*;
+  use crate::providers::{ApiClient::ApiClient::ApiClient, ApiProvider::ApiProvider, Github::Github::Github, Gitlab::Gitlab::Gitlab};
+  use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpListener};
+
+  async fn mirror(replies: Vec<(&'static str, &'static str)>) -> (String, tokio::task::JoinHandle<Vec<String>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let host = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move {
+      let mut requests = Vec::new();
+      for (status, body) in replies {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut bytes = Vec::new();
+        while !bytes.ends_with(b"\r\n\r\n") {
+          bytes.push(socket.read_u8().await.unwrap());
+        }
+        let headers = String::from_utf8(bytes).unwrap();
+        let length = headers.lines().filter_map(|line| line.split_once(':'))
+          .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+          .map_or(0, |(_, v)| v.trim().parse::<usize>().unwrap());
+        let mut data = vec![0; length];
+        socket.read_exact(&mut data).await.unwrap();
+        requests.push(format!("{}\n{}", headers.lines().next().unwrap(), String::from_utf8(data).unwrap()));
+        let reply = format!("HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+        socket.write_all(reply.as_bytes()).await.unwrap();
+      }
+      requests
+    });
+    (host, task)
+  }
+
+  #[tokio::test]
+  async fn background_retry_updates_personal_repo_and_skips_identical_gitlab_copy() {
+    let (gh, gh_requests) = mirror(vec![
+      ("401 Unauthorized", ""), ("200 OK", "old"), ("200 OK", r#"{"sha":"abc"}"#), ("200 OK", "{}"),
+    ]).await;
+    let (gl, gl_requests) = mirror(vec![("404 Not Found", ""), ("201 Created", "{}"), ("200 OK", "new")]).await;
+    let mut client = ApiClient::new(Arc::new(|_| {}));
+    let github = Github::new(&gh, false, Arc::new(|_| {})).unwrap();
+    let gitlab = Gitlab::new(&gl, true, Arc::new(|_| {})).unwrap();
+    github.set_token("test".into()).unwrap();
+    gitlab.set_token("test".into()).unwrap();
+    for transport in [&github.client, &gitlab.client] {
+      *crate::utils::locks::lock(transport) = reqwest::Client::builder().no_proxy().build().unwrap();
+    }
+    client.register_provider(github);
+    client.register_provider(gitlab);
+    let first = publish_background_to_mirrors(&client, b"new").await;
+    assert_eq!(first[0].1, "unauthorized");
+    assert_eq!(first[1].1, "ok");
+    let retry = publish_background_to_mirrors(&client, b"new").await;
+    assert!(retry.iter().all(|(_, status)| status == "ok"));
+    let gh = gh_requests.await.unwrap();
+    let gl = gl_requests.await.unwrap();
+    assert!(gh[3].starts_with("PUT /repos/ChugunovRoman/launcher-gw/contents/src/static/bg.webp "));
+    assert!(gh[3].contains(r#""sha":"abc""#));
+    assert!(gl[1].starts_with("POST /projects/75545910/repository/files/data%2Fbg%2Fbg.webp "));
+    for request in [&gh[3], &gl[1]] {
+      assert!(request.contains(r#""content":"bmV3""#));
+      assert!(request.contains(r#""branch":"master""#));
+    }
+  }
 }

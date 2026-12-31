@@ -166,13 +166,26 @@ fn find_git_roots(base: &Path) -> Result<Vec<PathBuf>> {
 fn latest_reachable_tag<'repo>(
   repo: &'repo git2::Repository,
   head: &git2::Commit<'repo>,
+  prefer_dev: bool,
 ) -> Result<Option<(String, git2::Commit<'repo>)>> {
   let mut tags = BTreeMap::new();
   for name in repo.tag_names(None)?.iter().flatten() {
+    // Dev tags must not advance the baseline of stable patches.
+    if !prefer_dev && crate::service::pack_snapshot::dev_build(name) { continue; }
     let target = repo.find_reference(&format!("refs/tags/{}", name))?.peel(git2::ObjectType::Any)?;
     if target.as_commit().is_some() {
-      tags.entry(target.id()).or_insert_with(|| name.to_owned());
+      let old = tags.entry(target.id()).or_insert_with(|| name.to_owned());
+      if prefer_dev && crate::service::pack_snapshot::dev_build(name)
+        && (!crate::service::pack_snapshot::dev_build(old) || name > old.as_str()) {
+        *old = name.to_owned();
+      }
     }
+  }
+  if prefer_dev && tags.values().any(|tag| crate::service::pack_snapshot::dev_build(tag)) {
+    let candidate = tags.iter().filter(|(_,tag)| crate::service::pack_snapshot::dev_build(tag))
+      .filter(|(id,_)| **id == head.id() || repo.graph_descendant_of(head.id(), **id).unwrap_or(false))
+      .max_by_key(|(_,tag)| *tag);
+    if let Some((id, tag)) = candidate { return Ok(Some((tag.clone(), repo.find_commit(*id)?))); }
   }
   if !tags.is_empty() {
     let mut walk = repo.revwalk()?;
@@ -186,6 +199,39 @@ fn latest_reachable_tag<'repo>(
     }
   }
   Ok(None)
+}
+
+/// Use the same repository discovery, reachable tag and committed trees
+/// as collect_repo. These paths only group a full Dev build into parts.
+/// The verified file table remains authoritative for skipped builds, deletes,
+/// untracked engine files and worktree changes.
+pub(crate) fn dev_changes(source: &Path, commits: &mut BTreeMap<String, String>) -> Result<std::collections::HashSet<PathBuf>> {
+  let mut changed = std::collections::HashSet::new();
+  for root in find_git_roots(source)? {
+    let repo = match git2::Repository::open(&root) {
+      Ok(repo) => repo,
+      Err(e) if root.join(".git").is_file() && e.code() == git2::ErrorCode::NotFound => {
+        // A game copied without the parent .git can retain submodule pointers.
+        // Its files still participate in the hash comparison.
+        log::warn!("Dev: detached submodule copy {:?}: {e}", root);
+        continue;
+      }
+      Err(e) => return Err(e.into()),
+    };
+    if repo.is_empty()? { continue; }
+    let head = repo.head()?.peel_to_commit()?;
+    commits.insert(to_rel_slash(root.strip_prefix(source)?), head.id().to_string());
+    let Some((tag, base)) = latest_reachable_tag(&repo, &head, true)? else { continue };
+    let diff = repo.diff_tree_to_tree(Some(&base.tree()?), Some(&head.tree()?), None)?;
+    log::info!("Dev changes {:?}: {}..{} ({} entries)", root, tag, head.id(), diff.deltas().len());
+    for delta in diff.deltas() {
+      if matches!(delta.status(), git2::Delta::Added | git2::Delta::Modified | git2::Delta::Typechange)
+        && let Some(path) = delta.new_file().path() {
+        changed.insert(root.strip_prefix(source)?.join(path));
+      }
+    }
+  }
+  Ok(changed)
 }
 
 fn to_rel_slash(path: &Path) -> String {
@@ -240,6 +286,8 @@ pub(crate) fn tag_game_repos(source_dir: &Path, tag_name: &str, commits: &BTreeM
 
   reports
 }
+
+pub(crate) use tag_game_repos as tag_dev_repos;
 
 /// Tags and pushes a single repository of [`tag_game_repos`].
 fn tag_game_repo(repo_dir: &Path, source_dir: &Path, tag_name: &str, commit: &str) -> RepoTagReport {
@@ -431,17 +479,84 @@ const COLLECT_COPY_PROGRESS_THROTTLE_MS: u128 = 200;
 /// once the repos are found (`Scan`), before each repo diff (`Diff`), while
 /// files are copied (`Copy`, throttled), when the faction-editor fragment is
 /// staged (`FeFragment`) and at the end (`Done`). It runs on the calling thread.
-pub fn collect_patch(
+pub fn collect_patch(source_dir: PathBuf, exclude_patterns: Vec<String>, on_progress: &dyn Fn(PatchCollectProgress)) -> Result<PatchCollectResult> {
+  collect_from(source_dir, exclude_patterns, on_progress, None)
+}
+
+pub(crate) fn collect_dev_patch(source_dir: PathBuf, exclude_patterns: Vec<String>, on_progress: &dyn Fn(PatchCollectProgress), expected_tag: &str) -> Result<PatchCollectResult> {
+  anyhow::ensure!(crate::service::pack_snapshot::dev_build(expected_tag) || expected_tag == LEGACY_TIP, "STALE_DEV_BUILD");
+  collect_from(source_dir, exclude_patterns, on_progress, Some(expected_tag))
+}
+
+pub(crate) fn collect_dev_patch_offline(source_dir: PathBuf, exclude_patterns: Vec<String>, on_progress: &dyn Fn(PatchCollectProgress)) -> Result<PatchCollectResult> {
+  if let Ok(repo) = git2::Repository::open(&source_dir) {
+    let head = repo.head()?.peel_to_commit()?;
+    if let Some((tag, base)) = latest_reachable_tag(&repo, &head, true)? {
+      if crate::service::pack_snapshot::dev_build(&tag) {
+        return collect_dev_patch(source_dir, exclude_patterns, on_progress, &tag);
+      }
+      if base.id().to_string() == LEGACY_ROOT {
+        return collect_dev_patch(source_dir, exclude_patterns, on_progress, LEGACY_TIP);
+      }
+    }
+  }
+  collect_from(source_dir, exclude_patterns, on_progress, Some(""))
+}
+
+// Both published 0.5.5-patch5 archives contain exactly one script and no
+// deletions. There is no matching tag. Its file matches this Git blob, but
+// the commit containing it includes five OTHER changes not in the release.
+// Build the exact baseline in memory; never move tags or edit the Git index.
+const LEGACY_TIP: &str = "0.5.5-patch5";
+const LEGACY_ROOT: &str = "9531ba51018a52d5361571e8fe9e5d019f912d28";
+
+fn legacy_commit(source: &Path, rel: &Path) -> Result<Option<git2::Oid>> {
+  if rel.as_os_str().is_empty() { return Ok(Some(git2::Oid::from_str(LEGACY_ROOT)?)); }
+  // Gitlinks only exist in the immediate parent repository. In particular
+  // gamedata/textures and gamedata/levels/* are not in the root tree.
+  let parent = rel.ancestors().skip(1).find(|p| source.join(p).join(".git").exists())
+    .context("missing parent repository")?;
+  let Some(commit) = legacy_commit(source, parent)? else { return Ok(None); };
+  let owner = git2::Repository::open(source.join(parent))?;
+  let tree = owner.find_commit(commit)?.tree()?;
+  match tree.get_path(rel.strip_prefix(parent)?) {
+    Ok(link) if link.kind() == Some(git2::ObjectType::Commit) => Ok(Some(link.id())),
+    Ok(_) => anyhow::bail!("invalid legacy submodule: {}", rel.display()),
+    Err(e) if e.code() == git2::ErrorCode::NotFound => Ok(None),
+    Err(e) => Err(e.into()),
+  }
+}
+
+fn legacy_diff<'r>(repo: &'r git2::Repository, source: &Path, rel: &Path, head: &git2::Tree) -> Result<git2::Diff<'r>> {
+  let Some(commit) = legacy_commit(source, rel)? else {
+    return Ok(repo.diff_tree_to_tree(None, Some(head), None)?);
+  };
+  let tree = repo.find_commit(commit)?.tree()?;
+  if rel != Path::new("gamedata") { return Ok(repo.diff_tree_to_tree(Some(&tree), Some(head), None)?); }
+  let mut index = git2::Index::new()?;
+  index.read_tree(&tree)?;
+  let mut file = index.get_path(Path::new("scripts/ui_mm_opt_main.script"), 0).context("legacy script missing")?;
+  file.id = git2::Oid::from_str("c8e0bc04941dce19c59122df99d5d8172903ffc0")?;
+  repo.find_blob(file.id)?;
+  index.add(&file)?;
+  Ok(repo.diff_tree_to_index(Some(head), Some(&index), Some(git2::DiffOptions::new().reverse(true)))?)
+}
+
+fn collect_from(
   source_dir: PathBuf,
   exclude_patterns: Vec<String>,
   on_progress: &dyn Fn(PatchCollectProgress),
+  expected_tag: Option<&str>,
 ) -> Result<PatchCollectResult> {
   if !source_dir.is_dir() {
     bail!("source dir does not exist: {:?}", source_dir);
   }
 
   // Build a GlobSet for fast matching of excluded paths.
-  let exclude_set = build_exclude_set(&exclude_patterns)?;
+  // Use the original game layout for exclusions. A partial Git diff may
+  // not contain the SDK markers that the full packer uses for discovery.
+  let masks = crate::handlers::compress::package_patterns(&source_dir, &exclude_patterns);
+  let exclude_set = build_exclude_set(&masks)?;
   let save_breaking_set = build_save_breaking_set();
 
   let patch_dir = patch_dir_root()?.join(format!("gw-patch-{}", Uuid::new_v4()));
@@ -538,6 +653,7 @@ pub fn collect_patch(
       &patch_dir,
       &mut result.deleted_files,
       &mut saved.commits,
+      expected_tag,
       exclude_set.as_ref(),
       &mut fe_fragment,
       &save_breaking_set,
@@ -574,6 +690,8 @@ pub fn collect_patch(
       result.save_breaking_files.join(", ")
     );
   }
+
+  if let Some(tag) = expected_tag.filter(|s| !s.is_empty()) { result.base_tag = Some(tag.to_owned()); }
 
   // Stage the faction-editor settings fragment inside the patch folder. It
   // travels as an ordinary patch file and unpacks straight into the player's
@@ -744,6 +862,48 @@ fn excluded(set: Option<&GlobSet>, rel: &Path) -> bool {
   crate::service::install::reserved(rel) || set.is_some_and(|s| rel.ancestors().any(|p| s.is_match(p)))
 }
 
+fn stage_plugin_bins(root: &Path, patch: &Path, tree: &git2::Tree, diff: &git2::Diff, masks: Option<&GlobSet>) -> Result<u32> {
+  use crate::handlers::compress::{PLUGIN_ARCHS, PLUGIN_PLATFORMS};
+  let mut folders = std::collections::BTreeSet::new();
+  for delta in diff.deltas() {
+    if let Some(path) = delta.new_file().path() {
+      let mut parts = path.iter();
+      if let (Some(folder), Some(item)) = (parts.next(), parts.next())
+        && (item == "src" || item == "addon.ltx") {
+        folders.insert(PathBuf::from(folder));
+      }
+    }
+  }
+  let mut count = 0;
+  for folder in folders {
+    let descriptor = folder.join("addon.ltx");
+    if tree.get_path(&descriptor).is_err() || excluded(masks, &Path::new("addons").join(&descriptor)) { continue; }
+    crate::utils::paths::check_install_path(root, &descriptor)?;
+    if root.join(&folder).join(crate::service::addon_install::MARKER_FILE).exists() { continue; }
+    let bin = root.join(&folder).join("bin");
+    if !bin.exists() { continue; }
+    crate::utils::paths::check_install_path(root, &folder.join("bin"))?;
+    for entry in walkdir::WalkDir::new(&bin).min_depth(3).max_depth(3).follow_links(false) {
+      let entry = entry?;
+      if !entry.file_type().is_file() { continue; }
+      let path = entry.path();
+      let parts: Vec<_> = path.strip_prefix(&bin)?.iter().map(|s| s.to_string_lossy()).collect();
+      if !PLUGIN_ARCHS.iter().any(|a| parts[1].eq_ignore_ascii_case(a))
+        || !PLUGIN_PLATFORMS.iter().any(|(os, ext)| parts[0].eq_ignore_ascii_case(os)
+          && path.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext))) { continue; }
+      let source = path.strip_prefix(root)?;
+      let rel = Path::new("addons").join(source);
+      if tree.get_path(source).is_ok() || excluded(masks, &rel) { continue; }
+      crate::utils::paths::check_install_path(root, source)?;
+      let dest = patch.join(&rel);
+      fs::create_dir_all(dest.parent().unwrap())?;
+      fs::copy(path, dest)?;
+      count += 1;
+    }
+  }
+  Ok(count)
+}
+
 /// Collects tag..HEAD changes of a single repository into the patch folder.
 /// Files matching `exclude_set` (relative to `source_dir`) are silently skipped.
 ///
@@ -756,6 +916,7 @@ fn collect_repo(
   patch_dir: &Path,
   deleted_files: &mut Vec<String>,
   commits: &mut BTreeMap<String, String>,
+  expected_tag: Option<&str>,
   exclude_set: Option<&GlobSet>,
   fe_fragment: &mut Option<FePatchFragment>,
   save_breaking_set: &GlobSet,
@@ -795,33 +956,34 @@ fn collect_repo(
     }
   };
 
-  let (tag_name, base_commit) = match latest_reachable_tag(&repo, &head) {
-    Ok(Some(tag)) => tag,
+  if expected_tag.is_some() {
+    commits.insert(to_rel_slash(&rel_prefix), head.id().to_string());
+  }
+  let legacy = expected_tag == Some(LEGACY_TIP) && repo.find_reference(&format!("refs/tags/{LEGACY_TIP}")).is_err();
+  let base = if legacy {
+    Ok(None)
+  } else if let Some(tag) = expected_tag.filter(|s| !s.is_empty()) {
+    repo.find_reference(&format!("refs/tags/{tag}")).and_then(|r| r.peel_to_commit())
+      .map(|commit| Some((tag.to_owned(), commit)))
+      .with_context(|| format!("missing Dev tag {tag} in {}", repo_dir.display()))
+  } else {
+    latest_reachable_tag(&repo, &head, expected_tag.is_some())
+  };
+  let (tag_name, base_tree) = match base {
+    Ok(Some((tag, commit))) => (tag, Some(commit.tree())),
+    Ok(None) if legacy => (LEGACY_TIP.to_string(), None),
     Ok(None) => {
       report.status = RepoPatchStatus::NoTags;
       return (report, 0);
     }
     Err(e) => {
       report.status = RepoPatchStatus::Error;
-      report.message = Some(format!("cannot resolve base tag: {}", e));
+      report.message = Some(format!("cannot resolve base tag: {e:#}"));
       return (report, 0);
     }
   };
   report.base_tag = tag_name.clone();
 
-  if base_commit.id() == head.id() {
-    report.status = RepoPatchStatus::NoChanges;
-    return (report, 0);
-  }
-
-  let base_tree = match base_commit.tree() {
-    Ok(tree) => tree,
-    Err(e) => {
-      report.status = RepoPatchStatus::Error;
-      report.message = Some(format!("cannot read base tree of tag '{}': {}", tag_name, e));
-      return (report, 0);
-    }
-  };
   let head_tree = match head.tree() {
     Ok(tree) => tree,
     Err(e) => {
@@ -831,7 +993,11 @@ fn collect_repo(
     }
   };
 
-  let diff = match repo.diff_tree_to_tree(Some(&base_tree), Some(&head_tree), None) {
+  let comparison = match base_tree {
+    None => legacy_diff(&repo, source_dir, &rel_prefix, &head_tree),
+    Some(tree) => tree.and_then(|tree| repo.diff_tree_to_tree(Some(&tree), Some(&head_tree), None)).map_err(Into::into),
+  };
+  let diff = match comparison {
     Ok(diff) => diff,
     Err(e) => {
       report.status = RepoPatchStatus::Error;
@@ -840,6 +1006,19 @@ fn collect_repo(
     }
   };
 
+  // The official plugin repository tracks sources but ignores compiled
+  // libraries. Include runtime binaries for changed plugin descriptors or
+  // sources only. A Git-tracked binary always wins over a local build.
+  if expected_tag.is_some() && rel_prefix == Path::new("addons") {
+    match stage_plugin_bins(repo_dir, patch_dir, &head_tree, &diff, exclude_set) {
+      Ok(count) => report.changed += count,
+      Err(e) => {
+        report.status = RepoPatchStatus::Error;
+        report.message = Some(format!("Dev plugin binaries: {e:#}"));
+        return (report, 0);
+      }
+    }
+  }
   let deltas_total = diff.deltas().len() as u32;
   for delta in diff.deltas() {
     let status = delta.status();
@@ -924,8 +1103,14 @@ fn collect_repo(
             // materialized bytes with the object id from this commit.
             let oid = std::str::from_utf8(blob.content())?.lines().find_map(|s| s.strip_prefix("oid sha256:"))
               .context("missing Git LFS object id")?;
-            crate::utils::paths::check_install_path(repo_dir, new_path)?;
-            fs::copy(repo_dir.join(new_path), &dest)?;
+            anyhow::ensure!(crate::service::addon_catalog::is_sha256(oid), "invalid Git LFS object id");
+            let cached = repo.commondir().join("lfs/objects").join(&oid[..2]).join(&oid[2..4]).join(oid);
+            if cached.is_file() {
+              fs::copy(cached, &dest)?;
+            } else {
+              crate::utils::paths::check_install_path(repo_dir, new_path)?;
+              fs::copy(repo_dir.join(new_path), &dest)?;
+            }
             anyhow::ensure!(crate::utils::hash::sha256_file(&dest, None, None)? == oid, "Git LFS content missing or changed");
           } else {
             fs::write(&dest, blob.content())?;
@@ -981,6 +1166,19 @@ mod tests {
     let base = commit("removed.ltx", Some(&first));
     repo.tag("v2", base.as_object(), &author, "base", false).unwrap();
     let head = commit("changed.ltx", Some(&base));
+    let dev = "2026.12.31-Dev.120000001";
+    repo.tag_lightweight(dev, first.as_object(), false).unwrap();
+    // Dev uses the published tag even in the presence of a newer stable tag.
+    for build in [collect_dev_patch(root.clone(), vec![], &|_| {}, dev),
+                  collect_dev_patch_offline(root.clone(), vec![], &|_| {})] {
+      let result = build.unwrap();
+      let stage = PathBuf::from(result.patch_dir);
+      scopeguard::defer! { let _ = fs::remove_dir_all(&stage); };
+      assert_eq!(result.base_tag.as_deref(), Some(dev));
+      assert_eq!(result.deleted_files, ["first.ltx"]);
+      assert_eq!(fs::read(stage.join("changed.ltx")).unwrap(), b"changed.ltx");
+    }
+    assert!(collect_dev_patch(root.clone(), vec![], &|_| {}, "2026.12.31-Dev.120000002").is_err());
     fs::write(root.join("changed.ltx"), b"dirty").unwrap();
     let collected = collect_patch(root.clone(), vec![], &|_| {}).unwrap();
     let dir = PathBuf::from(&collected.patch_dir);

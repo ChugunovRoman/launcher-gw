@@ -83,6 +83,11 @@ impl Extraction {
   }
 }
 
+pub(crate) fn record(dir: &Path, digest: &str, members: &[Member]) -> anyhow::Result<()> {
+  let index = index_path(dir, digest).ok_or_else(|| anyhow::anyhow!("bad archive hash"))?;
+  write_index(&index, members)
+}
+
 fn write_index(index: &Path, entries: &[Member]) -> anyhow::Result<()> {
   let dir = index.parent().unwrap();
   fs::create_dir_all(dir)?;

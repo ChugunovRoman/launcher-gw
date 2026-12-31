@@ -17,6 +17,7 @@ export async function initUploadListeners() {
 
   unlisten.set('upload-progress-get-manifest', await listen('upload-progress-get-manifest', (event: Event<ReleaseManifest>) => {
     manifest.set(event.payload);
+    uploadFilesMap.clear();
     for (const file of event.payload.files) {
       uploadFilesMap.setItem(file.name, {
         file_uploaded_size: 0,

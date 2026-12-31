@@ -672,9 +672,7 @@ pub struct AppConfig {
   #[serde(default)]
   pub tokens: HashMap<String, String>,
 
-  /// ETag of the launcher background image (bg.jpg) served to the player.
-  /// Compared with `index.launcher.bg_etag` — if they match the bg is read
-  /// from disk with zero network requests.
+  /// Legacy index hint. Background commits now revalidate independently via HTTP.
   #[serde(default)]
   pub bg_etag: Option<String>,
   #[serde(default)]

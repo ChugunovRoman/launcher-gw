@@ -134,7 +134,7 @@
       if (bgBytes && sameBytes(bgBytes, bytes)) return; // the same picture: no repaint
       bgBytes = bytes;
       const prev = $launcherBgUrl;
-      launcherBgUrl.set(URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" })));
+      launcherBgUrl.set(URL.createObjectURL(new Blob([bytes], { type: bytes[0] === 0x52 ? "image/webp" : "image/jpeg" })));
       if (prev.startsWith("blob:")) URL.revokeObjectURL(prev);
     } catch (err) {
       if (cached) return; // nothing cached yet (first start): the network load follows

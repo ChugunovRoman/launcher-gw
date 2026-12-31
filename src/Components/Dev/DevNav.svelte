@@ -1,7 +1,7 @@
 <script lang="ts">
   // Submenu of the development hub (concept DV-D1): sections + background jobs.
   import { _ } from "svelte-i18n";
-  import { Rocket, Package, PackageOpen, KeyRound, Image, Newspaper } from "lucide-svelte";
+  import { Rocket, Package, PackageOpen, KeyRound, Image, Newspaper, Wallpaper } from "lucide-svelte";
   import { releasesBadge, tokenMasks, tokenMasksLoaded, type DevTab } from "./devState";
   import BackgroundJobs from "./BackgroundJobs.svelte";
   import { mediaEditor } from "./mediaEditorState.svelte";
@@ -60,6 +60,10 @@
       <Newspaper size={15} strokeWidth={1.6} />
       <span class="lbl">{$_("ui.dev.tab.news")}</span>
       {#if newsEditor.dirty}<span class="dirty" title={$_("ui.dev.ed.unsaved")}></span>{/if}
+    </button>
+    <button class="row" class:on={tab === "background"} onclick={() => onselect("background")}>
+      <Wallpaper size={15} strokeWidth={1.6} />
+      <span class="lbl">{$_("ui.dev.tab.background")}</span>
     </button>
   </div>
 

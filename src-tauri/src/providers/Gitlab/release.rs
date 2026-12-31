@@ -417,9 +417,26 @@ pub async fn __delete_release_asset(s: &Gitlab, project_id: &str, tag_name: &str
   Ok(())
 }
 
-/// Find the generic package of a tag and list its files, paginated (GitLab
-/// caps unpaginated listings at 20 rows).
-async fn gitlab_package_files(s: &Gitlab, project_id: &str, tag_name: &str) -> Result<Vec<GitlabPackageFile>> {
+pub async fn __remove_dev_release(s: &Gitlab, project_id: &str, tag_name: &str) -> Result<()> {
+  // GitLab's release links don't own the package files. Remove packages first so
+  // a failed delete can be retried while the release still appears in listings.
+  for package in gitlab_packages(s, project_id, tag_name).await? {
+    let url = format!("{}/projects/{}/packages/{}", s.host, project_id, package.id);
+    let response = s.delete(&url).send().await?;
+    if response.status() != reqwest::StatusCode::NOT_FOUND {
+      response.error_for_status()?;
+    }
+  }
+  let url = format!("{}/projects/{}/releases/{}", s.host, project_id, urlencoding::encode(tag_name));
+  let response = s.delete(&url).send().await?;
+  if response.status() != reqwest::StatusCode::NOT_FOUND {
+    response.error_for_status()?;
+  }
+  Ok(())
+}
+
+/// List all generic packages for one exact project, namespace and tag.
+async fn gitlab_packages(s: &Gitlab, project_id: &str, tag_name: &str) -> Result<Vec<GitlabPackage>> {
   let namespace = crate::consts::GENERIC_PACKAGE_NAMESPACE;
 
   // `package_name`/`package_version` are ILIKE (substring) filters on
@@ -451,9 +468,15 @@ async fn gitlab_package_files(s: &Gitlab, project_id: &str, tag_name: &str) -> R
     page += 1;
   }
 
-  let Some(package) = packages
-    .into_iter()
+  Ok(packages.into_iter()
     .filter(|p| p.name == namespace && p.version == tag_name && p.package_type.as_deref() == Some("generic"))
+    .collect())
+}
+
+/// List the files of the newest matching generic package.
+async fn gitlab_package_files(s: &Gitlab, project_id: &str, tag_name: &str) -> Result<Vec<GitlabPackageFile>> {
+  let Some(package) = gitlab_packages(s, project_id, tag_name).await?
+    .into_iter()
     // Same reasoning as the package_files dedup above: pick the live (newest) one.
     .max_by_key(|p| p.id) else {
       // The release links can already exist when no file has been uploaded.

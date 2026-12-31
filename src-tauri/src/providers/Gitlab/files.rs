@@ -127,7 +127,7 @@ pub async fn __load_manifest(s: &Gitlab) -> Result<()> {
 }
 
 pub async fn __get_launcher_bg(s: &Gitlab) -> Result<Vec<u8>> {
-  __get_file_raw(s, &REPO_LAUNCGER_ID.to_string(), "data%2Fbg%2Fbg.jpg").await
+  __get_file_raw(s, &REPO_LAUNCGER_ID.to_string(), "data%2Fbg%2Fbg.webp").await
 }
 
 pub async fn __get_file_content_size(s: &Gitlab, direct_url: &str) -> Result<u64> {
@@ -244,7 +244,10 @@ pub async fn __read_repo_file(s: &Gitlab, repo_id: &str, file_path: &str, branch
   match resp.status() {
     st if st.is_success() => Ok(Some(resp.bytes().await.context("__read_repo_file: body")?.to_vec())),
     reqwest::StatusCode::NOT_FOUND => Ok(None),
-    st => bail!("__read_repo_file, Gitlab API error {} url: {}", st, url),
+    st => {
+      resp.error_for_status_ref()?;
+      bail!("__read_repo_file, Gitlab API error {} url: {}", st, url)
+    }
   }
 }
 

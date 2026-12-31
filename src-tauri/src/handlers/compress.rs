@@ -588,7 +588,25 @@ fn pack_split_archives_blocking(
       Some(plan)
     }
   };
+  let incremental = patch_meta.is_none() && snapshot_tag.as_deref().is_some_and(pack_snapshot::dev_build);
+  let mut hashes = Vec::new();
+  if incremental {
+    all_files.retain(|(_, rel, _)| !rel.to_string_lossy().eq_ignore_ascii_case(crate::service::dev_delta::MAP));
+  }
   all_files.sort_by(|a, b| a.1.cmp(&b.1));
+  let mut patch_count = 0;
+  let mut dev_commits = std::collections::BTreeMap::new();
+  if incremental {
+    let changed = crate::utils::patch_collect::dev_changes(src_dir, &mut dev_commits).map_err(|e| format!("Dev git: {e:#}"))?;
+    if !changed.is_empty() {
+      // A stable partition preserves deterministic path order inside each group.
+      all_files.sort_by_cached_key(|(_, rel, _)| {
+        let patch = is_release_marker(rel) || changed.contains(rel);
+        if patch { patch_count += 1; }
+        !patch
+      });
+    }
+  }
   let mut total_size = all_files.iter().map(|(_, _, n)| *n).sum::<u64>();
   let mut targets = HashSet::new();
   for (_, path, _) in &all_files {
@@ -792,7 +810,8 @@ fn pack_split_archives_blocking(
     // part exceeds the configured chunk size.
     let name_bytes = entry_name.to_string_lossy().len() as u64;
     let bound = size.saturating_add(size / 128).saturating_add(512 + name_bytes * 2);
-    if current_group_entries > 0 && current_archive_size + directory_bytes + pending + bound > max_size {
+    let after_patch = patch_count > 0 && packed_files_count == patch_count;
+    if current_group_entries > 0 && (after_patch || current_archive_size + directory_bytes + pending + bound > max_size) {
       zip.finish().and_then(|mut writer| Ok(writer.flush()?)).map_err(|e| e.to_string())?;
 
       let archive_name = format!("data{}.zip", part_number);
@@ -855,7 +874,7 @@ fn pack_split_archives_blocking(
 
     let mut plugin_hash = <sha2::Sha256 as sha2::Digest>::new();
     let expected_hash = official.plugin_hashes.get(&entry_name);
-    let mut reader: Box<dyn std::io::Read + '_> = if expected_hash.is_some() {
+    let mut reader: Box<dyn std::io::Read + '_> = if incremental || expected_hash.is_some() {
       Box::new(PluginReader(&mut reader, &mut plugin_hash))
     } else { reader };
     if let Some(plan) = &mut plan {
@@ -873,10 +892,12 @@ fn pack_split_archives_blocking(
     }
 
     drop(reader);
-    if let Some(expected) = expected_hash {
-      if *expected != format!("{:x}", sha2::Digest::finalize(plugin_hash)) {
+    if incremental || expected_hash.is_some() {
+      let hash = format!("{:x}", sha2::Digest::finalize(plugin_hash));
+      if expected_hash.is_some_and(|expected| *expected != hash) {
         return Err(format!("Plugin changed during packaging: {}", str_file_name));
       }
+      if incremental { hashes.push(hash); }
     }
     processed_size += size;
     current_group_entries += 1;
@@ -967,6 +988,9 @@ fn pack_split_archives_blocking(
       .map(|v| crate::handlers::dto::EnginePin { version: v });
   }
 
+  if incremental {
+    crate::service::dev_delta::create(out_dir, &mut manifest, hashes, max_size).map_err(|e| format!("{e:#}"))?;
+  }
   let manifest_path = out_dir.join(MANIFEST_NAME);
   let json = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
   if let Some(pm) = &patch_meta {
@@ -976,7 +1000,13 @@ fn pack_split_archives_blocking(
     progress.emit(app, CompressProgressPayload {
       status: 3, current_file: String::new(), total_size, processed_size, percentage: 100.0,
     });
-    plan.build(&app.snapshot_root()?, &json)?;
+    let private = app.snapshot_root()?;
+    plan.build(&private, &json)?;
+    if incremental && !dev_commits.is_empty() {
+      let source = fs::canonicalize(src_dir).map_err(|e| e.to_string())?;
+      let data = serde_json::to_vec(&(source, dev_commits)).map_err(|e| e.to_string())?;
+      fs::write(private.join(pack_snapshot::job_id(&json)).join("dev-source.json"), data).map_err(|e| e.to_string())?;
+    }
   }
   fs::write(&manifest_path, &json).map_err(|e| e.to_string())?;
   if patch_meta.is_some() {
@@ -1180,7 +1210,7 @@ pub async fn extract_archive(
 #[allow(clippy::type_complexity)]
 // The development checkout also contains a native plugin SDK and local
 // fsgame profiles. Do not treat arbitrary directories of a mod as SDK files.
-fn package_patterns(root: &Path, extra: &[String]) -> Vec<String> {
+pub(crate) fn package_patterns(root: &Path, extra: &[String]) -> Vec<String> {
   let mut masks = crate::utils::exclude::game_patterns(extra);
   masks.extend([
     "CLAUDE.md", "AGENTS.md", "hear*.ltx", "pr50gw.ltx", "ucl_tracy.ltx",
@@ -1457,8 +1487,8 @@ struct OfficialAddons {
 }
 
 /// `(os, ext)` of the engine's `kPluginOs` / `kLibraryExt`, and its archs.
-const PLUGIN_PLATFORMS: [(&str, &str); 3] = [("windows", "dll"), ("linux", "so"), ("macos", "dylib")];
-const PLUGIN_ARCHS: [&str; 3] = ["x64", "x86", "arm64"];
+pub(crate) const PLUGIN_PLATFORMS: [(&str, &str); 3] = [("windows", "dll"), ("linux", "so"), ("macos", "dylib")];
+pub(crate) const PLUGIN_ARCHS: [&str; 3] = ["x64", "x86", "arm64"];
 
 /// The official addons among the files a pack takes (`files` — after the
 /// exclude masks, so an excluded folder, `addon.ltx` or library is not
@@ -1837,6 +1867,10 @@ mod tests {
       for asset in &manifest.files {
         let zip = out.join(&asset.name);
         assert_eq!(crate::utils::hash::sha256_file(&zip, None, None).unwrap(), *asset.sha256.as_ref().unwrap());
+        if asset.kind == ManifestFileKind::Raw {
+          fs::copy(&zip, stage.join(asset.target.as_ref().unwrap())).unwrap();
+          continue;
+        }
         let job = crate::service::archive_index::Extraction::new(Some(cache.clone()), asset.sha256.as_deref(), None);
         crate::service::unpack::ServiceUnpacker::new(|_,_,_,_| {})
           .extract_download("Dev", &asset.name, &zip, &stage, None, job).unwrap();

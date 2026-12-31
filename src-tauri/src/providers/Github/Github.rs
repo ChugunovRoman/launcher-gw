@@ -200,9 +200,12 @@ impl ApiProvider for Github {
   async fn get_launcher_bg(&self) -> Result<Vec<u8>> {
     __get_launcher_bg(self).await
   }
+  async fn publish_launcher_bg(&self, bytes: &[u8]) -> Result<()> {
+    __publish_launcher_bg(self, bytes).await
+  }
   fn launcher_bg_url(&self) -> String {
     format!(
-      "{}/{}/{}/raw/master/src%2Fstatic%2Fbg.jpg",
+      "{}/{}/{}/raw/master/src%2Fstatic%2Fbg.webp",
       crate::consts::GITHUB_HOST,
       crate::consts::MAIN_DEVELOPER_NAME,
       crate::consts::GITHUB_LAUNCHER_REPO_NAME,
@@ -268,6 +271,9 @@ impl ApiProvider for Github {
     __get_release_assets_sha256(self, project_id, tag_name).await
   }
 
+  async fn remove_dev_release(&self, project_id: &str, tag_name: &str) -> Result<()> {
+    __remove_dev_release(self, project_id, tag_name).await
+  }
   async fn delete_release_asset(&self, project_id: &str, tag_name: &str, file_name: &str) -> Result<()> {
     __delete_release_asset(self, project_id, tag_name, file_name).await
   }

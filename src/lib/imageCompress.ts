@@ -4,10 +4,11 @@
  * Runs in the WebView canvas — no image library in the Rust backend.
  */
 
-export type ImageKind = "cover" | "banner" | "screenshot" | "news";
+export type ImageKind = "cover" | "banner" | "screenshot" | "news" | "background";
 
 /** Target box (max width × max height) and size goal per kind. */
 export const IMAGE_TARGETS: Record<ImageKind, { w: number; h: number; maxBytes: number }> = {
+  background: { w: 3840, h: 2160, maxBytes: 1024 * 1024 },
   cover: { w: 600, h: 800, maxBytes: 300 * 1024 },
   banner: { w: 1920, h: 640, maxBytes: 450 * 1024 },
   screenshot: { w: 1920, h: 1080, maxBytes: 500 * 1024 },

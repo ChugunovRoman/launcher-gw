@@ -194,9 +194,17 @@ impl ApiProvider for Gitlab {
   async fn get_launcher_bg(&self) -> Result<Vec<u8>> {
     __get_launcher_bg(self).await
   }
+  async fn publish_launcher_bg(&self, bytes: &[u8]) -> Result<()> {
+    let repo = crate::consts::REPO_LAUNCGER_ID.to_string();
+    let path = "data/bg/bg.webp";
+    if self.read_repo_file(&repo, path, "master").await?.as_deref() == Some(bytes) {
+      return Ok(());
+    }
+    self.add_binary_file_to_repo(&repo, path, bytes, "Update launcher background", "master").await
+  }
   fn launcher_bg_url(&self) -> String {
     format!(
-      "{}/projects/{}/repository/files/data%2Fbg%2Fbg.jpg/raw?ref=master",
+      "{}/projects/{}/repository/files/data%2Fbg%2Fbg.webp/raw?ref=master",
       self.host, crate::consts::REPO_LAUNCGER_ID,
     )
   }
@@ -259,6 +267,9 @@ impl ApiProvider for Gitlab {
     __get_release_assets_sha256(self, project_id, tag_name).await
   }
 
+  async fn remove_dev_release(&self, project_id: &str, tag_name: &str) -> Result<()> {
+    __remove_dev_release(self, project_id, tag_name).await
+  }
   async fn delete_release_asset(&self, project_id: &str, tag_name: &str, file_name: &str) -> Result<()> {
     __delete_release_asset(self, project_id, tag_name, file_name).await
   }

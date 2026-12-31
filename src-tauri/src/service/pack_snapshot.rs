@@ -276,6 +276,25 @@ pub fn pending_game_snapshots(app: tauri::AppHandle) -> Result<Vec<Pending>, Str
   Ok(out)
 }
 
+/// The source checkout may have advanced since packing. Tag precisely the
+/// recorded commits, and only after both mirrors have published the base.
+pub async fn tag_dev_base(app: &tauri::AppHandle, id: Option<&str>) -> Result<(), String> {
+  let id = id.filter(|s| valid_id(s)).ok_or("SNAPSHOT_MISSING")?;
+  let dir = root(app)?.join(id);
+  let tag = metadata(&dir)?.tag;
+  if !dev_build(&tag) { return Err("SNAPSHOT_INVALID_TAG".into()); }
+  tokio::task::spawn_blocking(move || {
+    let path = dir.join("dev-source.json");
+    if !path.try_exists().map_err(|e| e.to_string())? { return Err("No source repositories recorded for this build".into()); }
+    let (source, commits): (PathBuf, BTreeMap<String, String>) =
+      serde_json::from_slice(&fs::read(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let reports = crate::utils::patch_collect::tag_dev_repos(&source, &tag, &commits, &|_| {});
+    let failures: Vec<_> = reports.iter().filter(|r| !r.pushed).map(|r| format!("{}: {:?}", r.repo_rel_path, r.message)).collect();
+    if reports.len() != commits.len() || !failures.is_empty() { return Err(format!("{tag}: {}", failures.join(", "))); }
+    Ok(())
+  }).await.map_err(|e| e.to_string())?
+}
+
 pub fn uploaded(app: &tauri::AppHandle, id: Option<String>) -> Result<(), String> {
   let Some(id) = id else { return Ok(()) };
   let dir = root(app)?.join(&id);

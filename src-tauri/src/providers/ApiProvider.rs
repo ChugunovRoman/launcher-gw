@@ -35,6 +35,7 @@ pub trait ApiProvider: Send + Sync {
   fn get_manifest(&self) -> Result<Manifest>;
 
   async fn get_launcher_bg(&self) -> Result<Vec<u8>>;
+  async fn publish_launcher_bg(&self, bytes: &[u8]) -> Result<()>;
   fn launcher_bg_url(&self) -> String;
   async fn get_file_raw(&self, project_id: &str, file_path: &str) -> Result<Vec<u8>>;
   async fn get_blob_stream(
@@ -90,6 +91,8 @@ pub trait ApiProvider: Send + Sync {
 
   /// Delete an uploaded asset from the server (used to re-upload on a hash
   /// mismatch so the old corrupted bytes are not left behind).
+  /// Remove a release and its published payloads after Dev retention checks.
+  async fn remove_dev_release(&self, project_id: &str, tag_name: &str) -> Result<()>;
   async fn delete_release_asset(&self, project_id: &str, tag_name: &str, file_name: &str) -> Result<()>;
 
   async fn get_launcher_latest_release(&self, owner: &str, project_id: &str) -> Result<ReleaseGit>;

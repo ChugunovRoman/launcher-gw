@@ -12,6 +12,7 @@
     ups,
     canCancel,
     snapshotInvalid,
+    dev = false,
     onchoose,
     onname,
     onengine,
@@ -22,6 +23,7 @@
     ups: PatchUploadState;
     canCancel: boolean;
     snapshotInvalid: boolean;
+    dev?: boolean;
     onchoose: (e: Event) => void;
     onname: (value: string) => void;
     onengine: (value: string) => void;
@@ -44,9 +46,9 @@
       <input
         type="text"
         value={ups.uploadName}
-        disabled={active}
+        disabled={active || dev}
         oninput={(e) => onname((e.target as HTMLInputElement).value)}
-        placeholder={$_("app.releases.patch.name")}
+        placeholder={$_(dev ? "ui.dev.rel.devPatchTag" : "app.releases.patch.name")}
         class="ui-input" />
     </Field>
     <Field label={$_("app.releases.patch.engineVersion")}>
@@ -94,8 +96,8 @@
   {/each}
 
   <div class="actions">
-    <UiButton variant="primary" onclick={onupload} disabled={snapshotInvalid || !ups.uploadName.trim() || !ups.uploadPath.trim()} loading={active}>
-      {$_("app.releases.patch.add")}
+    <UiButton variant="primary" onclick={onupload} disabled={snapshotInvalid || (!dev && !ups.uploadName.trim()) || !ups.uploadPath.trim()} loading={active}>
+      {$_(dev ? "ui.dev.rel.publishDev" : "app.releases.patch.add")}
     </UiButton>
     {#if active}
       <UiButton

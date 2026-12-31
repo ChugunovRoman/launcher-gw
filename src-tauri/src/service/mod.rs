@@ -1,4 +1,5 @@
 pub(crate) mod archive_index;
+pub(crate) mod dev_delta;
 pub mod client;
 pub mod addon_author;
 pub mod addon_author_pack;
@@ -44,3 +45,4 @@ pub mod workshop_template;
 mod testvectors_tests;
 
 pub(crate) mod install;
+pub(crate) mod dev_retention;

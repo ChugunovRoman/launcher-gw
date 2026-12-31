@@ -370,7 +370,7 @@ async fn collect_release_index(api: &(dyn ApiProvider + Send + Sync)) -> Result<
     // counts releases, not patches.
     let mut patches_incomplete = false;
     let snapshot_tag = manifest_info.as_ref().and_then(|m| m.snapshot_tag.clone());
-    let updates_repos = match if rolling { Ok(Vec::new()) } else { api.get_updates_repos_by_name(&updates_key).await } {
+    let updates_repos = match api.get_updates_repos_by_name(&updates_key).await {
       Ok(r) => r,
       Err(e) => {
         log::warn!("index: get_updates_repos_by_name('{}') failed, skipping patches: {}", &updates_key, e);
@@ -423,6 +423,14 @@ async fn collect_release_index(api: &(dyn ApiProvider + Send + Sync)) -> Result<
             continue;
           }
         };
+        if super::pack_snapshot::dev_channel(&release.name) {
+          if rolling && !dev_patch_matches_base(&patch_manifest, &latest.version) {
+            continue;
+          }
+          if !rolling && patch_manifest.base_release_tag.as_deref().is_some_and(super::pack_snapshot::dev_build) {
+            continue;
+          }
+        }
         let base_patch = patch_manifest.base_patch.clone();
         let updated_fields = patch_manifest.updated_fields.clone();
         let breaks_saves = patch_manifest.breaks_saves;
@@ -503,7 +511,9 @@ async fn collect_release_index(api: &(dyn ApiProvider + Send + Sync)) -> Result<
     // it in full. Merge old and new patches by tag (union) so that a genuine
     // new patch is never lost and stale entries are not kept.
     let patches = if patches_incomplete {
-      match old_entries_by_name.get(&normalize_release_name(&release.name)) {
+      match old_entries_by_name.get(&normalize_release_name(&release.name))
+        .filter(|old| !rolling || old.rolling_tag() == Some(latest.version.as_str()))
+      {
         Some(old) => {
           let mut by_tag: std::collections::HashMap<String, IndexPatch> = std::collections::HashMap::new();
           for p in old.patches.iter().cloned() {
@@ -656,23 +666,53 @@ pub async fn publish_index(api: &(dyn ApiProvider + Send + Sync), force: bool) -
 pub(crate) async fn publish_checked(
   api: &(dyn ApiProvider + Send + Sync), force: bool, expected: Option<(&str, &str, &ReleaseManifest)>,
 ) -> Result<()> {
+  publish_with_validation(api, force, |index| {
+    if let Some((name, tag, manifest)) = expected {
+      let entry = index.releases.iter().find(|r| r.name == name && r.rolling_tag().unwrap_or(&r.tag) == tag)
+        .context("uploaded release not found in the rebuilt index")?;
+      anyhow::ensure!(
+        entry.snapshot_tag == manifest.snapshot_tag && entry.total_files_count == manifest.total_files_count && entry.total_size == manifest.total_size
+          && entry.compressed_size == manifest.compressed_size && entry.exe_path == manifest.exe_path
+          && entry.assets.len() == manifest.files.len() && manifest.files.iter().all(|f|
+        entry.assets.iter().any(|a| a.name == f.name && a.size == f.size && a.kind == f.kind && a.target == f.target &&
+          f.sha256.as_ref().is_none_or(|hash| a.sha256.as_ref().is_some_and(|s| s.eq_ignore_ascii_case(hash))))),
+        "index: uploaded package does not match the live release");
+    }
+
+    Ok(())
+  }).await
+}
+
+pub(crate) async fn publish_dev_patch(
+  api: &(dyn ApiProvider + Send + Sync), name: &str, base: &str, tag: &str, sha: &str,
+) -> Result<()> {
+  publish_with_validation(api, false, |index| validate_dev_patch(index, name, base, tag, sha)).await
+}
+
+fn validate_dev_patch(index: &ReleaseIndex, name: &str, base: &str, tag: &str, sha: &str) -> Result<()> {
+  anyhow::ensure!(super::pack_snapshot::dev_channel(name), "Expected Dev release");
+  let entry = index.releases.iter().find(|r| r.name == name && r.rolling_tag().unwrap_or(&r.tag) == base)
+    .context("Dev patch base not found in the rebuilt index")?;
+  // The legacy channel's current patch is separate from the tag of its full
+  // release. Check the patch row and the uploaded manifest SHA independently.
+  let patch = entry.patches.iter().find(|patch| patch.tag == tag)
+    .context("Uploaded Dev patch not found in the rebuilt index")?;
+  anyhow::ensure!(patch.manifest.is_some() && patch.assets.iter().any(|asset| {
+    asset.name == MANIFEST_NAME && asset.sha256.as_ref().is_some_and(|hash| hash.eq_ignore_ascii_case(sha))
+  }), "The indexed Dev patch manifest does not match the upload");
+  Ok(())
+}
+
+async fn publish_with_validation(
+  api: &(dyn ApiProvider + Send + Sync), force: bool, validate: impl FnOnce(&ReleaseIndex) -> Result<()> + Send,
+) -> Result<()> {
   let _guard = PUBLISH_LOCK.lock().await;
   log::info!("Publishing release index (provider: {}, force={})...", api.id(), force);
   if !force {
     ensure_previous_index_readable(api).await?;
   }
   let index = collect_release_index(api).await?;
-  if let Some((name, tag, manifest)) = expected {
-    let entry = index.releases.iter().find(|r| r.name == name && r.rolling_tag().unwrap_or(&r.tag) == tag)
-      .context("uploaded release not found in the rebuilt index")?;
-    anyhow::ensure!(
-      entry.snapshot_tag == manifest.snapshot_tag && entry.total_files_count == manifest.total_files_count && entry.total_size == manifest.total_size
-        && entry.compressed_size == manifest.compressed_size && entry.exe_path == manifest.exe_path
-        && entry.assets.len() == manifest.files.len() && manifest.files.iter().all(|f|
-      entry.assets.iter().any(|a| a.name == f.name && a.size == f.size && a.kind == f.kind && a.target == f.target &&
-        f.sha256.as_ref().is_none_or(|hash| a.sha256.as_ref().is_some_and(|s| s.eq_ignore_ascii_case(hash))))),
-      "index: uploaded package does not match the live release");
-  }
+  validate(&index)?;
 
   // Safety check: refuse to publish if any release of the previously published
   // index would disappear (unless force=true, e.g. after a deliberate
@@ -737,6 +777,10 @@ fn verify_assets(files: &mut [ReleaseManifestFile], remote: &[AssetSha256]) -> R
     anyhow::ensure!(f.size > 0, "missing size: {}", f.name);
   }
   Ok(())
+}
+
+pub(crate) fn dev_patch_matches_base(manifest: &ReleaseManifest, build: &str) -> bool {
+  manifest.base_release_tag.as_deref() == Some(build)
 }
 
 pub(crate) async fn checked_patch(
@@ -1268,5 +1312,53 @@ mod engine_section_tests {
     assert_eq!(canonical_engine_asset_name(&id), "symbols-linux-fedora-arm64-debug.zip");
     let id = crate::utils::engine::parse_engine_asset_name("engine-windows-x64-Release.zip").unwrap();
     assert_eq!(canonical_engine_asset_name(&id), "engine-windows-amd64-release.zip");
+  }
+}
+
+#[cfg(test)]
+mod dev_patch_tests {
+  use super::*;
+
+  #[test]
+  fn dev_checks_the_full_build_even_for_a_patch_with_no_predecessor() {
+    let current = "2026.01.01-Dev.120002000";
+    let mut manifest = ReleaseManifest::default();
+    assert!(!dev_patch_matches_base(&manifest, current));
+    manifest.base_release_tag = Some("Global-War-Dev".into());
+    assert!(!dev_patch_matches_base(&manifest, current));
+    manifest.base_release_tag = Some("2026.01.01-Dev.120001000".into());
+    assert!(!dev_patch_matches_base(&manifest, current));
+    manifest.base_release_tag = Some(current.into());
+    assert!(dev_patch_matches_base(&manifest, current));
+  }
+
+  #[test]
+  fn dev_publication_requires_patch_row_and_manifest_for_the_selected_base() {
+    let name = "Global War Dev";
+    let tag = "0.5.5-patch6";
+    let sha = "a".repeat(64);
+    let mut index: ReleaseIndex = serde_json::from_value(serde_json::json!({
+      "schema": 1, "generated_at": "", "launcher": {"version": "", "assets": []},
+      "releases": [{
+        "name": name, "path": "global-war-dev", "tag": "Global-War-Dev", "manifest": "manifest",
+        "patches": [
+          {"tag": "0.5.5-patch5"},
+          {"tag": tag, "manifest": "patch manifest", "base_patch": "0.5.5-patch5", "assets": [
+            {"name": MANIFEST_NAME, "size": 1, "url": "patch manifest", "sha256": sha}
+          ]}
+        ]
+      }]
+    })).unwrap();
+    assert!(validate_dev_patch(&index, name, "Global-War-Dev", tag, &sha).is_ok());
+    assert!(validate_dev_patch(&index, name, "0.5.5-patch5", tag, &sha).is_err());
+    assert!(validate_dev_patch(&index, name, "Global-War-Dev", tag, &"b".repeat(64)).is_err());
+
+    let build = "2026.01.01-Dev.120002000";
+    index.releases[0].snapshot_tag = Some(build.into());
+    assert!(validate_dev_patch(&index, name, "Global-War-Dev", tag, &sha).is_err());
+    index.releases[0].patches.remove(0);
+    index.releases[0].patches[0].base_patch = None;
+    assert!(validate_dev_patch(&index, name, build, tag, &sha).is_ok());
+    assert!(validate_dev_patch(&index, name, build, "missing-patch", &sha).is_err());
   }
 }

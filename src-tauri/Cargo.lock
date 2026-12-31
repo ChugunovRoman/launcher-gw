@@ -49,6 +49,7 @@ dependencies = [
  "windows",
  "winit",
  "zip",
+ "zstd",
 ]
 
 [[package]]

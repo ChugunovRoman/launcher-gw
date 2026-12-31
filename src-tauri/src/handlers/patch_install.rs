@@ -431,6 +431,63 @@ pub(super) fn needs_build(root: &Path, tag: &str) -> bool {
   crate::service::pack_snapshot::installed_dev(root).is_none_or(|old| old.as_str() < tag)
 }
 
+// A patch published to the pre-rolling Dev channel also carries a dated
+// snapshot. Accept it only as part of the installed and indexed legacy chain.
+fn legacy_dev_tip(game: &Path, entry: &crate::service::index::ReleaseIndexEntry) -> bool {
+  if !crate::service::pack_snapshot::dev_channel(&entry.tag) || entry.rolling_tag().is_some() { return false; }
+  let Some(local) = crate::service::pack_snapshot::installed_dev(game) else { return false; };
+  let patches = read_installed_patches(game);
+  patches.last().is_some_and(|p| p.name == local)
+    && patches.len() <= entry.patches.len()
+    && patches.iter().zip(&entry.patches).all(|(a,b)| a.name == b.tag)
+}
+
+/// The full build and its patches share one monotonic Dev tag space.
+/// Never mix an older mirror's chain into a newer local installation.
+fn dev_base_needed(game: &Path, entry: &crate::service::index::ReleaseIndexEntry) -> Result<bool> {
+  let base = entry.rolling_tag().context("STALE_DEV_BUILD")?;
+  let Some(local) = crate::service::pack_snapshot::installed_dev(game) else { return Ok(true); };
+  if local.as_str() < base { return Ok(true); }
+  let installed = read_installed_patches(game);
+  if installed.len() > entry.patches.len()
+    || !installed.iter().zip(&entry.patches).all(|(a,b)| a.name == b.tag)
+    || installed.last().map(|p| p.name.as_str()).unwrap_or(base) != local {
+    bail!("STALE_DEV_BUILD");
+  }
+  Ok(false)
+}
+
+#[test]
+fn dev_legacy_then_full_then_next_patch() {
+  let game = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+  let _clean = scopeguard::guard(&game, |p| { let _ = std::fs::remove_dir_all(p); });
+  let marker = game.join(crate::service::pack_snapshot::MARKER);
+  std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+  let stamp = |tag: &str| std::fs::write(&marker, format!("[release]\ntag = {tag}\n")).unwrap();
+  let install = |tag: &str| write_patch_marker(&game, &serde_json::from_value(serde_json::json!({"name": tag})).unwrap()).unwrap();
+  let mut entry: crate::service::index::ReleaseIndexEntry = serde_json::from_value(serde_json::json!({
+    "name": "Global War Dev", "path": "Global-War-Dev", "tag":"Global-War-Dev", "manifest":"manifest.json",
+    "patches":[{"tag":"0.5.5-patch5"},{"tag":"2026.12.31-Dev.120000001","base_patch":"0.5.5-patch5"}]
+  })).unwrap();
+  install("0.5.5-patch5");
+  install("2026.12.31-Dev.120000001");
+  stamp("2026.12.31-Dev.120000001");
+  assert!(legacy_dev_tip(&game, &entry));
+  entry.snapshot_tag = Some("2026.12.31-Dev.120000002".to_owned());
+  entry.patches = vec![serde_json::from_value(serde_json::json!({"tag":"2026.12.31-Dev.120000003"})).unwrap()];
+  assert!(dev_base_needed(&game, &entry).unwrap());
+  for patch in read_installed_patches(&game) {
+    std::fs::remove_file(crate::utils::patch_markers::marker_path(&game, &patch.name).unwrap()).unwrap();
+  }
+  stamp("2026.12.31-Dev.120000002");
+  assert!(!dev_base_needed(&game, &entry).unwrap());
+  install("2026.12.31-Dev.120000003");
+  stamp("2026.12.31-Dev.120000003");
+  assert!(!dev_base_needed(&game, &entry).unwrap());
+  entry.patches.clear();
+  assert!(dev_base_needed(&game, &entry).is_err());
+}
+
 /// Checks how many patches are available for a version (lightweight: no manifest
 /// downloads). Returns `Some(count)` or `None` on error.
 pub(crate) async fn check_patches_available(
@@ -456,10 +513,11 @@ pub(crate) async fn check_patches_available(
   let provider_id = api_client.current_provider().ok()?.id();
   if let Ok(index) = crate::service::index::load_index(provider_id).await {
     if let Some(entry) = index.releases.iter().find(|r| r.path == version_name || r.name == version_name) {
-      if let Some(tag) = entry.rolling_tag() {
-        return Some(usize::from(needs_build(Path::new(installed_path.as_ref()?), tag)));
+      if entry.rolling_tag().is_some() {
+        let new_base = dev_base_needed(Path::new(installed_path.as_ref()?), entry).ok()?;
+        return Some(if new_base { 1 + entry.patches.len() } else { entry.patches.len().saturating_sub(installed_count) });
       }
-      if has_build { return None; }
+      if has_build && !legacy_dev_tip(Path::new(installed_path.as_ref()?), entry) { return None; }
       let total = entry.patches.len();
       log::info!("Auto-check '{}': {} patches from index ({} installed)", version_name, total, installed_count);
       return Some(total.saturating_sub(installed_count));
@@ -595,7 +653,7 @@ pub(crate) async fn get_version_patches_impl(
 
   // Find the installed version and read patch markers from disk.
   let game_path;
-  let installed_set: HashSet<String> = {
+  let mut installed_set: HashSet<String> = {
     let cfg = app_config.lock().await;
     let v = cfg
       .installed_versions
@@ -612,23 +670,21 @@ pub(crate) async fn get_version_patches_impl(
   // Try the static release index first (0 API calls).
   if let Ok(index) = crate::service::index::load_index(provider_id).await {
     if let Some(entry) = index.releases.iter().find(|r| r.path == version_name || r.name == version_name) {
+      let mut patches: Vec<PatchInfo> = Vec::new();
+      let mut pending = Vec::new();
       if let Some(tag) = entry.rolling_tag() {
-        let mut result = PatchCheckResult { patches: vec![], missing: vec![] };
-        if needs_build(&game_path, tag) {
-          result.missing.push(tag.to_owned());
-          result.patches.push(PatchInfo {
-            name: tag.to_owned(), notes: None, size: Some(entry.compressed_size), is_next: true,
+        if dev_base_needed(&game_path, entry)? {
+          installed_set.clear();
+          patches.push(PatchInfo {
+            name: tag.to_owned(), notes: None, size: (!entry.assets.iter().any(|a| a.name == crate::service::dev_delta::MAP))
+              .then_some(entry.compressed_size), is_next: true,
             updated_fields: vec![], breaks_saves: true, published_at: entry.published_at.clone(),
           });
         }
-        return Ok(result);
+      } else if crate::service::pack_snapshot::installed_dev(&game_path).is_some() && !legacy_dev_tip(&game_path, entry) {
+        bail!("STALE_DEV_BUILD");
       }
-      if crate::service::pack_snapshot::installed_dev(&game_path).is_some() { bail!("STALE_DEV_BUILD"); }
-      log::info!("get_version_patches '{}': loaded {} patches from index", version_name, entry.patches.len());
-      let mut found_next = false;
-      let mut patches: Vec<PatchInfo> = Vec::new();
-      let mut pending = Vec::new();
-
+      let mut found_next = !patches.is_empty();
       for patch in &entry.patches {
         let is_installed = installed_set.contains(&patch.tag);
         let is_next = !is_installed && !found_next;
@@ -1082,7 +1138,8 @@ async fn start_install_patch_inner(
     result = crate::service::index::load_index(api.id()) => result.ok(),
   };
   let entry = index.as_ref().and_then(|idx| idx.releases.iter().find(|r| r.name == version_name || r.path == version_name));
-  let rolling = entry.and_then(|e| e.rolling_tag());
+  let channel_base = entry.and_then(|e| e.rolling_tag());
+  let rolling = channel_base.filter(|tag| *tag == patch_name);
   let (release, manifest) = if let Some(tag) = rolling {
     if tag != patch_name || !needs_build(game, tag) { bail!("STALE_DEV_BUILD"); }
     let entry = entry.unwrap();
@@ -1096,7 +1153,18 @@ async fn start_install_patch_inner(
     (RepoReleaseInfo { tag_name: tag.into(), name: tag.into(), body: None, created_at: None,
       published_at: entry.published_at.clone(), assets }, manifest)
   } else {
-    if crate::service::pack_snapshot::installed_dev(game).is_some() { bail!("STALE_DEV_BUILD"); }
+    if let Some(indexed) = entry.filter(|_| channel_base.is_some()) {
+      if dev_base_needed(game, indexed)? || !indexed.patches.iter().any(|p| p.tag == patch_name) {
+        bail!("STALE_DEV_BUILD");
+      }
+    } else if let Some(legacy) = entry.filter(|e| crate::service::pack_snapshot::dev_channel(&e.tag)) {
+      if !legacy.patches.iter().any(|p| p.tag == patch_name)
+        || (crate::service::pack_snapshot::installed_dev(game).is_some() && !legacy_dev_tip(game, legacy)) {
+        bail!("STALE_DEV_BUILD");
+      }
+    } else if crate::service::pack_snapshot::installed_dev(game).is_some() {
+      bail!("STALE_DEV_BUILD");
+    }
     let release = tokio::select! {
       biased;
       _ = cancel_rx.recv() => bail!("USER_CANCELLED"),
@@ -1133,6 +1201,12 @@ async fn start_install_patch_inner(
       cancel_rx,
     ).await?;
     reconcile_patch_metadata(&mut manifest, &release.assets, digest.is_some())?;
+    let required_base = channel_base.or_else(|| entry.filter(|e| crate::service::pack_snapshot::dev_channel(&e.tag)
+      && crate::service::pack_snapshot::dev_build(patch_name)).map(|e| e.tag.as_str()));
+    if required_base.is_some() && (manifest.base_release_tag.as_deref() != required_base
+      || manifest.patch_name.as_deref() != Some(patch_name) || manifest.snapshot_tag.as_deref() != Some(patch_name)) {
+      bail!("STALE_DEV_BUILD");
+    }
 
     (release, manifest)
   };
@@ -1185,7 +1259,17 @@ async fn start_install_patch_inner(
     name: a.name.clone(), size: a.size.unwrap_or(0), download_link: a.download_link.clone(),
     platform: crate::providers::dto::ReleasePlatform::Windows,
   }).collect();
-  let data_assets = crate::service::get_release::validated_assets(&listed, Some(&manifest)).map_err(anyhow::Error::msg)?;
+  // Keep the staging area in the managed patch folder. Its normal cleanup
+  // then removes partial staging trees from an interrupted previous attempt.
+  let stage = patches_dir.join(format!(".gw-patch-{}", uuid::Uuid::new_v4()));
+  std::fs::create_dir(&stage)?;
+  let _stage_guard = scopeguard::guard(&stage, |path| { let _ = std::fs::remove_dir_all(path); });
+  use crate::service::dev_delta;
+  let mut delta = dev_delta::Applied::default();
+  let mut data_assets = crate::service::get_release::validated_assets(&listed, Some(&manifest)).map_err(anyhow::Error::msg)?;
+  let incremental = rolling.is_some() && manifest.files.iter().any(|f| f.name == dev_delta::MAP
+    && f.kind == crate::handlers::dto::ManifestFileKind::Raw && f.target.as_deref() == Some(dev_delta::MAP));
+  if incremental { data_assets.sort_by_key(|a| a.name != dev_delta::MAP); }
   let grand_total: u64 = data_assets.iter().map(|a| a.size).sum();
   let mut downloaded_total: u64 = 0;
 
@@ -1196,6 +1280,7 @@ async fn start_install_patch_inner(
   install_progress(app, "download", &version_name_owned, "", 0.0, 0.0);
 
   for (i, asset) in data_assets.iter().enumerate() {
+    if delta.completed.contains(&asset.name) { continue; }
     let file_path = patches_dir.join(&asset.name);
     check_cancelled(cancel_rx)?;
     for suffix in ["", ".part", ".asset"] {
@@ -1246,6 +1331,17 @@ async fn start_install_patch_inner(
       return Err(anyhow::anyhow!("{}", msg));
     }
 
+    if incremental && asset.name == dev_delta::MAP {
+      if let Some(cache) = crate::service::archive_index::directory(app) {
+        delta = dev_delta::prepare(game, &stage, &file_path, &cache, &manifest, &data_assets, cancel_rx, |name, bytes| {
+          install_log(app, format!("Dev: {name}, {bytes} bytes transferred"));
+          install_progress(app, "download", &version_name_owned, name, 0.0, 0.0);
+        }).await?;
+        install_log(app, format!("Dev: reused {} files, {} bytes downloaded including table",
+          delta.retained.len(), delta.transferred + actual_size));
+        downloaded_total += data_assets.iter().filter(|a| delta.completed.contains(&a.name)).map(|a| a.size).sum::<u64>();
+      }
+    }
     downloaded_total += actual_size;
     let _ = app.emit(
       EVT_INSTALL_PROGRESS,
@@ -1265,14 +1361,10 @@ async fn start_install_patch_inner(
   }
 
   check_cancelled(cancel_rx)?;
-  // Keep the staging area in the managed patch folder. Its normal cleanup
-  // then removes partial staging trees from an interrupted previous attempt.
-  let stage = patches_dir.join(format!(".gw-patch-{}", uuid::Uuid::new_v4()));
-  std::fs::create_dir(&stage)?;
-  let _stage_guard = scopeguard::guard(&stage, |path| { let _ = std::fs::remove_dir_all(path); });
   // Apply the archives: zip → unpack, raw → copy to install/<target>.
   install_log(app, "Unpacking archives ...".to_string());
   let mut unpack_progress = 0u32;
+  data_assets.retain(|a| !delta.completed.contains(&a.name));
   let total_archives = data_assets.len() as u32;
   let svc = service_unpack.inner().clone();
 
@@ -1399,7 +1491,7 @@ async fn start_install_patch_inner(
     let (root, staged, build) = (game.to_owned(), stage.clone(), tag.to_owned());
     check_cancelled(cancel_rx)?;
     tokio::task::spawn_blocking(move || {
-      crate::handlers::verify_install::apply_dev_build(&root, &staged, base.as_ref(), index.as_deref(), &build)
+      crate::handlers::verify_install::apply_dev_delta(&root, &staged, base.as_ref(), index.as_deref(), &build, &delta.retained)
     }).await??;
     let mut cfg = app_config.lock().await;
     let version = cfg.installed_version_mut(version_name).context("installed version missing")?;
@@ -1409,6 +1501,11 @@ async fn start_install_patch_inner(
     cfg.save()?;
   } else {
     // Record the patch as installed via marker file.
+    if entry.is_some_and(|e| crate::service::pack_snapshot::dev_channel(&e.tag))
+      && crate::service::pack_snapshot::dev_build(patch_name)
+      && crate::service::pack_snapshot::installed_dev(&stage).as_deref() != Some(patch_name) {
+      bail!("STALE_DEV_BUILD");
+    }
     write_patch_marker(&stage, &InstalledPatch {
       name: patch_name.to_string(),
       provider_id,

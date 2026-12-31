@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
 use std::time::Instant;
@@ -21,7 +21,8 @@ use crate::handlers::dto::{
 };
 use crate::handlers::patch_install::{project_id_for, resolve_updates_project};
 use crate::handlers::upload_v2::{UploadCancelMap, build_asset_url, make_tag_name};
-use crate::providers::dto::CreateReleaseAsset;
+use crate::providers::{ApiClient::ApiClient::ApiClient, ApiProvider::ApiProvider, dto::CreateReleaseAsset};
+use crate::service::pack_snapshot::{dev_build, dev_channel};
 use crate::service::main::Service;
 use crate::utils::engine_detect;
 use crate::utils::errors::log_full_error;
@@ -347,6 +348,52 @@ async fn upload_patch_asset_stream(
   Ok(uploaded_for_emit.load(std::sync::atomic::Ordering::Relaxed))
 }
 
+const DEV_PROVIDERS: [&str; 2] = [crate::consts::GITHUB_PID, crate::consts::GITLAB_PID];
+
+#[derive(Debug, PartialEq, Eq)]
+struct DevIndexHead {
+  base: String,
+  rolling: bool,
+  patch: Option<String>,
+}
+
+impl DevIndexHead {
+  fn expected_git_tag(&self) -> &str {
+    self.patch.as_deref().unwrap_or(&self.base)
+  }
+}
+
+async fn dev_index_head(exclude: Option<&str>) -> anyhow::Result<DevIndexHead> {
+  let load = async |id| -> anyhow::Result<_> {
+    let index = crate::service::index::load_index_with_ttl(id, std::time::Duration::ZERO).await?;
+    let entry = index.releases.into_iter().find(|r| dev_channel(&r.tag) || dev_channel(&r.name) || dev_channel(&r.path))
+      .ok_or_else(|| anyhow::anyhow!("Global War Dev not found on {id}"))?;
+    let rolling = entry.rolling_tag();
+    let base = rolling.unwrap_or(&entry.tag).to_owned();
+    let is_rolling = rolling.is_some();
+    let links = entry.patches.into_iter().filter(|p| Some(p.tag.as_str()) != exclude)
+      .map(|p| (p.tag, p.base_patch)).collect();
+    Ok(DevIndexHead { base, rolling: is_rolling, patch: chain_tip(links)? })
+  };
+  let (github, gitlab) = tokio::try_join!(load(DEV_PROVIDERS[0]), load(DEV_PROVIDERS[1]))?;
+  anyhow::ensure!(github == gitlab, "DEV_PATCH_INDEX_MISMATCH");
+  Ok(github)
+}
+
+/// Stable patch identity for retries, including after a launcher restart.
+#[tauri::command]
+pub fn dev_patch_tag(patch_dir: String) -> Result<String, String> {
+  let source = Path::new(&patch_dir);
+  let root = source.join(crate::consts::PATCH_ARCHIVE_DIR);
+  crate::utils::paths::check_install_path(source, &Path::new(crate::consts::PATCH_ARCHIVE_DIR).join(PUBLISHED)).map_err(|e| e.to_string())?;
+  if let Some(receipt) = read_receipt(&root).map_err(|e| e.to_string())? {
+    if dev_build(&receipt.tag) {
+      return Ok(receipt.tag);
+    }
+  }
+  Ok(crate::service::pack_snapshot::new_dev_build())
+}
+
 /// Collects a partial-update patch from the game source folder.
 ///
 /// Git mode (at least one repository under `source_dir`): committed changes
@@ -359,14 +406,33 @@ pub async fn collect_patch(
   app: tauri::AppHandle,
   source_dir: String,
   exclude_patterns: Vec<String>,
+  release_name: Option<String>,
 ) -> Result<patch_collect::PatchCollectResult, String> {
   log::info!("collect_patch: source_dir: {}, exclude_patterns: {}", source_dir, exclude_patterns.len());
 
+  let is_dev = release_name.as_deref().is_some_and(dev_channel);
+  let (expected, offline) = if is_dev {
+    match tokio::time::timeout(std::time::Duration::from_secs(3), dev_index_head(None)).await {
+      Ok(Ok(head)) if dev_build(head.expected_git_tag()) || head.expected_git_tag() == "0.5.5-patch5" => {
+        (Some(head.expected_git_tag().to_owned()), false)
+      }
+      _ => (None, true),
+    }
+  } else {
+    (None, false)
+  };
   let result = tokio::task::spawn_blocking(move || {
     let on_progress = |progress: crate::handlers::dto::PatchCollectProgress| {
       let _ = app.emit(EVT_PATCH_COLLECT_PROGRESS, progress);
     };
-    patch_collect::collect_patch(std::path::PathBuf::from(source_dir), exclude_patterns, &on_progress)
+    let source = PathBuf::from(source_dir);
+    if let Some(expected) = expected {
+      patch_collect::collect_dev_patch(source, exclude_patterns, &on_progress, &expected)
+    } else if offline {
+      patch_collect::collect_dev_patch_offline(source, exclude_patterns, &on_progress)
+    } else {
+      patch_collect::collect_patch(source, exclude_patterns, &on_progress)
+    }
   })
   .await
   .map_err(|e| e.to_string())?
@@ -551,6 +617,8 @@ struct PublishedPatch {
   // assets in this release, never adopt a pre-existing remote release.
   #[serde(default)]
   pending: Option<(String, String)>,
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  mirrors: Vec<(String, String)>,
 }
 
 fn previous_patch(dir: &Path, tag: &str) -> anyhow::Result<Option<crate::handlers::dto::ReleaseManifest>> {
@@ -578,14 +646,15 @@ pub(super) fn check_published(dir: &Path, tag: &str, json: &str) -> Result<(), S
 }
 
 fn remember_published(dir: &Path, tag: &str, json: &[u8]) -> anyhow::Result<()> {
-  save_receipt(dir, tag, json, None)
+  save_receipt(dir, tag, json, None, Vec::new())
 }
 
-fn save_receipt(dir: &Path, tag: &str, json: &[u8], pending: Option<(String, String)>) -> anyhow::Result<()> {
+fn save_receipt(dir: &Path, tag: &str, json: &[u8], pending: Option<(String, String)>, mirrors: Vec<(String, String)>) -> anyhow::Result<()> {
   let receipt = PublishedPatch {
     tag: tag.to_owned(),
     manifest_sha256: crate::service::pack_snapshot::job_id(std::str::from_utf8(json)?),
     pending,
+    mirrors,
   };
   crate::utils::paths::check_install_path(dir, Path::new(PUBLISHED))?;
   let path = dir.join(format!(".gw-patch-{}.tmp", uuid::Uuid::new_v4()));
@@ -594,12 +663,17 @@ fn save_receipt(dir: &Path, tag: &str, json: &[u8], pending: Option<(String, Str
   Ok(())
 }
 
-fn can_resume(dir: &Path, tag: &str, provider: &str, project: &str) -> anyhow::Result<bool> {
+fn read_receipt(dir: &Path) -> anyhow::Result<Option<PublishedPatch>> {
   let path = dir.join(PUBLISHED);
-  if !path.try_exists()? { return Ok(false); }
+  if !path.try_exists()? { return Ok(None); }
   crate::utils::paths::check_install_path(dir, Path::new(PUBLISHED))?;
-  let receipt: PublishedPatch = serde_json::from_slice(&fs::read(path)?)?;
-  Ok(receipt.tag == tag && receipt.pending.is_some_and(|(p, id)| p == provider && id == project))
+  Ok(Some(serde_json::from_slice(&fs::read(path)?)?))
+}
+
+fn can_resume(dir: &Path, tag: &str, provider: &str, project: &str) -> anyhow::Result<bool> {
+  Ok(read_receipt(dir)?.is_some_and(|receipt| {
+    receipt.tag == tag && receipt.pending.iter().chain(&receipt.mirrors).any(|(p, id)| p == provider && id == project)
+  }))
 }
 
 // Publication dates change when a release is re-created. Follow base_patch
@@ -657,6 +731,202 @@ fn restore_inputs(
   Ok(())
 }
 
+async fn dev_updates_project(client: &ApiClient, id: &str, name: &str) -> anyhow::Result<String> {
+  let api = client.get_provider(id)?;
+  api.load_manifest().await?;
+  anyhow::ensure!(!api.get_token().trim().is_empty(), "DEV_UPLOAD_TOKEN_REQUIRED");
+  let releases = api.get_releases(false).await?;
+  let release = releases.into_iter().find(|r| r.name == name || dev_channel(&r.name) || dev_channel(&r.path))
+    .ok_or_else(|| anyhow::anyhow!("Global War Dev not found on {id}"))?;
+  let key = if api.is_suppot_subgroups() { release.id.to_string() } else { release.name.clone() };
+  let repos = api.get_updates_repos_by_name(&key).await?;
+  if let Some(repo) = repos.into_iter().next() {
+    return Ok(if api.is_suppot_subgroups() { repo.id.to_string() } else { repo.name });
+  }
+  let created = if api.is_suppot_subgroups() {
+    api.create_repo("updates_1", "updates_1", &key).await?
+  } else {
+    let repo_name = format!("{}_updates_1", make_tag_name(&release.name));
+    api.create_repo(&repo_name, &release.name, "").await?
+  };
+  api.invalidate_projects_cache();
+  Ok(if api.is_suppot_subgroups() { created.id.to_string() } else { created.name })
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn publish_patch_assets(
+  reporter: &StageReporter<PatchUploadStage>, api: &(dyn ApiProvider + Send + Sync),
+  project_id: &str, tag_name: &str, pack_dir: &Path, files: &[ReleaseManifestFile], json: &[u8],
+  cancel_tx: &broadcast::Sender<()>, cancel_rx: &mut broadcast::Receiver<()>,
+  already_exists: bool, first_patch: bool, dev: bool, done: &std::sync::atomic::AtomicU32,
+) -> Result<(), StageFailure<PatchUploadStage>> {
+  use PatchUploadStage as Stage;
+  // ------------------------------------------------------------------
+  // 5. Create tag + release.
+  // ------------------------------------------------------------------
+  reporter.start(Stage::CreateRelease);
+  if cancel_requested(cancel_rx) {
+    return Err(reporter.fail(Stage::CreateRelease, "Upload cancelled", Some(crate::consts::ERR_USER_CANCELLED)));
+  }
+  let first_assets: Vec<CreateReleaseAsset> = files
+    .iter()
+    .map(|file| {
+      let url = crate::handlers::upload_v2::build_asset_url(&api.get_asset_url(), project_id, "gw_releases", tag_name, &file.name);
+      CreateReleaseAsset {
+        file_name: file.name.clone(),
+        file_download_url: url,
+      }
+    })
+    .collect();
+
+  let mut uploaded = std::collections::HashSet::new();
+  let upload_template = if already_exists {
+    let remote = api.get_release_assets_sha256(project_id, tag_name).await
+      .map_err(|e| reporter.fail(Stage::CreateRelease, e.to_string(), None))?;
+    uploaded = matching_uploads(files, &remote)
+      .map_err(|e| reporter.fail(Stage::CreateRelease, e.to_string(), None))?;
+    api.ensure_release_asset_links(project_id, tag_name, &first_assets).await
+      .map_err(|e| reporter.fail(Stage::CreateRelease, e.to_string(), None))?;
+    api.get_release_upload_url(project_id, tag_name).await
+      .map_err(|e| reporter.fail(Stage::CreateRelease, e.to_string(), None))?
+  } else {
+    if first_patch {
+      let _ = api.add_file_to_repo(project_id, ".gitkeep", "", "Initialize updates repo", DEFAULT_BRANCH).await;
+    }
+    reporter.log(format!("Creating tag '{}' in updates repo ...", tag_name));
+    if let Err(e) = api.create_tag(project_id, tag_name, DEFAULT_BRANCH).await {
+      reporter.warn(Stage::CreateRelease, format!("create_tag '{}' failed (may already exist): {}", tag_name, e), None);
+    }
+    reporter.log(format!("Creating release '{}' ...", tag_name));
+    let created = api.create_release(project_id, tag_name, first_assets).await
+      .map_err(|e| reporter.fail(Stage::CreateRelease, format!("create_release '{}' failed: {}", tag_name, e), None))?;
+
+    if !dev {
+      save_receipt(pack_dir, tag_name, json, Some((api.id().to_owned(), project_id.to_owned())), Vec::new())
+        .map_err(|e| reporter.fail(Stage::CreateRelease, e.to_string(), None))?;
+    }
+    created.upload_url
+  };
+  reporter.done(Stage::CreateRelease);
+
+  // ------------------------------------------------------------------
+  // 6. Upload every asset (with server-side hash verification).
+  // ------------------------------------------------------------------
+  reporter.start(Stage::Upload);
+  let grand_total: u64 = files.iter().map(|f| f.size).sum();
+  let total_count = files.len() as u32 * if dev { 2 } else { 1 };
+  let mut uploaded_before: u64 = 0;
+
+  for file in files {
+    let asset_url = build_asset_url(&upload_template, project_id, "gw_releases", tag_name, &file.name);
+    let asset_name = file.name.clone();
+    let display = if dev { format!("{} · {}", api.id(), asset_name) } else { asset_name.clone() };
+    let total_size = file.size;
+    let file_path = pack_dir.join(&asset_name);
+
+    // Upload + server-side hash verification loop: on a mismatch the remote
+    // asset is deleted and re-uploaded, up to MAX_UPLOAD_VERIFY_RETRIES times.
+    let mut verify_attempts: u32 = 0;
+    if uploaded.contains(&asset_name) {
+      reporter.log(format!("File {} already verified on server", &asset_name));
+    }
+    while !uploaded.contains(&asset_name) {
+      // Cancel check before each attempt.
+      if cancel_requested(cancel_rx) {
+        return Err(reporter.fail(
+          Stage::Upload,
+          format!("Patch upload cancelled before file: {}", &file.name),
+          Some(crate::consts::ERR_USER_CANCELLED),
+        ));
+      }
+
+      emit_file_status(&reporter.target, &display, UploadFileStatus::Uploading);
+      let actually_uploaded = upload_patch_asset_stream(
+        &reporter.target,
+        api,
+        &file_path,
+        display.clone(),
+        asset_url.clone(),
+        total_size,
+        uploaded_before,
+        grand_total,
+        cancel_tx.subscribe(),
+      )
+      .await
+      .map_err(|e| {
+        if e == crate::consts::ERR_USER_CANCELLED {
+          reporter.fail(
+            Stage::Upload,
+            format!("Patch upload cancelled during file: {}", &asset_name),
+            Some(crate::consts::ERR_USER_CANCELLED),
+          )
+        } else {
+          reporter.fail(Stage::Upload, e, None)
+        }
+      })?;
+
+      if actually_uploaded < total_size {
+        return Err(reporter.fail(
+          Stage::Upload,
+          format!("Upload of '{}' was interrupted ({} of {} bytes)", &asset_name, actually_uploaded, total_size),
+          Some(crate::consts::ERR_USER_CANCELLED),
+        ));
+      }
+
+      let Some(expected) = file.sha256.as_deref().filter(|s| !s.is_empty()) else {
+        break;
+      };
+
+      emit_file_status(&reporter.target, &display, UploadFileStatus::Verifying);
+      match super::upload_v2::uploaded_hash(api, project_id, tag_name, &asset_name).await {
+        Ok(remote) if remote.eq_ignore_ascii_case(expected) => {
+          reporter.log(format!("File {}: sha256 verified on server", &asset_name));
+          break;
+        }
+        Ok(remote) => {
+          verify_attempts += 1;
+          if verify_attempts > crate::consts::MAX_UPLOAD_VERIFY_RETRIES {
+            return Err(reporter.fail(
+              Stage::Upload,
+              format!("File {}: server sha256 {} != local {} after {} attempts", &asset_name, &remote, expected, crate::consts::MAX_UPLOAD_VERIFY_RETRIES),
+              Some(crate::consts::ERR_UPLOAD_HASH_MISMATCH),
+            ));
+          }
+          reporter.log(format!("File {}: server sha256 {} != local {}, deleting asset and re-uploading (attempt {}/{})", &asset_name, &remote, expected, verify_attempts, crate::consts::MAX_UPLOAD_VERIFY_RETRIES));
+          if let Err(e) = api.delete_release_asset(project_id, tag_name, &asset_name).await {
+            // Fatal: see the identical comment in upload_v2.rs — GitHub
+            // rejects a re-upload under an existing asset name, so a failed
+            // delete must not be swallowed as a warning.
+            return Err(reporter.fail(
+              Stage::Upload,
+              format!("File {}: failed to delete stale asset before re-upload: {}", &asset_name, e),
+              Some(crate::consts::ERR_UPLOAD_HASH_MISMATCH),
+            ));
+          }
+          emit_file_status(&reporter.target, &display, UploadFileStatus::Retrying);
+        }
+        Err(e) => return Err(reporter.fail(Stage::Upload, e.to_string(), None)),
+      }
+    }
+
+    uploaded_before += total_size;
+    let done_count = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    emit_file_status(&reporter.target, &display, UploadFileStatus::Done);
+    reporter.target.emit_files_count(done_count, total_count);
+    reporter.log(format!("File {} uploaded successful !", &asset_name));
+  }
+
+  if dev {
+    let remote = api.get_release_assets_sha256(project_id, tag_name).await
+      .map_err(|e| reporter.fail(Stage::Upload, e.to_string(), None))?;
+    let matched = matching_uploads(files, &remote).map_err(|e| reporter.fail(Stage::Upload, e.to_string(), None))?;
+    if matched.len() != files.len() {
+      return Err(reporter.fail(Stage::Upload, "Incomplete remote patch inventory", Some(crate::consts::ERR_UPLOAD_HASH_MISMATCH.into())));
+    }
+  }
+  Ok(())
+}
+
 /// Body of [`upload_patch`], split into stages. Every failure is reported by
 /// `reporter.fail` (stage event + log) before it is returned.
 #[allow(clippy::too_many_arguments)]
@@ -677,6 +947,7 @@ async fn run_upload_patch(
   use PatchUploadStage as Stage;
   let app = &reporter.target.app;
   let tag_name = reporter.target.patch_tag.clone();
+  let dev = dev_channel(name);
 
   // ------------------------------------------------------------------
   // 1. Prepare: validate, find the updates repo, detect base_patch.
@@ -688,10 +959,11 @@ async fn run_upload_patch(
   let (cancel_tx, mut cancel_rx) = broadcast::channel::<()>(1);
   let already_running = {
     let mut map = crate::utils::locks::lock(cancel_map);
-    if map.contains_key(&cancel_key) {
+    if map.contains_key(&cancel_key) || (dev && map.contains_key(super::upload_v2::FULL_UPLOAD)) {
       true
     } else {
       map.insert(cancel_key.clone(), cancel_tx.clone());
+      if dev { map.insert(super::upload_v2::FULL_UPLOAD.into(), cancel_tx.clone()); }
       false
     }
   };
@@ -703,7 +975,11 @@ async fn run_upload_patch(
     log::warn!("upload_patch: {}", &message);
     return Err((Stage::Prepare, message, Some(crate::consts::ERR_PATCH_UPLOAD_ALREADY_RUNNING.to_string())));
   }
-  scopeguard::defer! { crate::utils::locks::lock(cancel_map).remove(&cancel_key); };
+  scopeguard::defer! {
+    let mut map = crate::utils::locks::lock(cancel_map);
+    map.remove(&cancel_key);
+    if dev { map.remove(super::upload_v2::FULL_UPLOAD); }
+  };
 
   reporter.start(Stage::Prepare);
 
@@ -745,54 +1021,88 @@ async fn run_upload_patch(
     let service_guard = service.lock().await;
     service_guard.api_client.clone()
   };
-  let api = api_client.current_provider().map_err(|e| {
-    log_full_error(&e);
-    reporter.fail(Stage::Prepare, e.to_string(), None)
-  })?;
-
   reporter.log(format!("Uploading patch '{}' for release '{}' ...", &tag_name, name));
-
-  let updates_project = resolve_updates_project(&api_client, name).await.map_err(|e| {
-    log_full_error(&e);
-    let message = e.to_string();
-    let code = is_updates_repo_missing(&message).then_some(crate::consts::ERR_UPDATES_REPO_NOT_FOUND);
-    reporter.fail(Stage::Prepare, message, code)
-  })?;
-  let project_id = project_id_for(&api_client, &updates_project).map_err(|e| {
-    log_full_error(&e);
-    reporter.fail(Stage::Prepare, e.to_string(), None)
-  })?;
-
-  reporter.log(format!("Updates repo: {}", &project_id));
-
-  // Detect base_patch = latest existing patch release in the chain.
-  //
-  // The listing must be fresh: it is cached for CACHE_TTL_RELEASE_SECS, and
-  // a re-upload right after deleting a half-uploaded release on the
-  // provider's site would still see that release — the patch then became its
-  // own base (0.5.5-patch3 shipped with base_patch = 0.5.5-patch3 and no
-  // player could install it).
-  crate::utils::http_cache::invalidate_urls_containing(&format!("{}/releases", &project_id)).await;
-  let repo_releases = api.get_repo_releases(&project_id).await.map_err(|e| {
-    log_full_error(&e);
-    reporter.fail(Stage::Prepare, e.to_string(), None)
-  })?;
-  let already_exists = repo_releases.iter().any(|r| r.tag_name == tag_name);
+  let dev_head = if dev {
+    if !dev_build(&tag_name) || snapshot_source_dir.is_none() || game_source_dir.as_deref().is_none_or(str::is_empty) || saved.commits.is_empty() {
+      return Err(reporter.fail(Stage::Prepare, "DEV_PATCH_SOURCE_REQUIRED", Some("DEV_PATCH_SOURCE_REQUIRED".into())));
+    }
+    let head = dev_index_head(Some(&tag_name)).await.map_err(|e| reporter.fail(Stage::Prepare, e.to_string(), None))?;
+    let expected = head.expected_git_tag();
+    if saved.base_tag.as_deref() != Some(expected) || tag_name.as_str() <= expected {
+      return Err(reporter.fail(Stage::Prepare, "STALE_DEV_BUILD", Some("STALE_DEV_BUILD".into())));
+    }
+    Some(head)
+  } else {
+    None
+  };
+  let projects = if dev {
+    let (github, gitlab) = tokio::try_join!(
+      dev_updates_project(&api_client, DEV_PROVIDERS[0], name),
+      dev_updates_project(&api_client, DEV_PROVIDERS[1], name),
+    ).map_err(|e| reporter.fail(Stage::Prepare, e.to_string(), None))?;
+    vec![(DEV_PROVIDERS[0].to_owned(), github), (DEV_PROVIDERS[1].to_owned(), gitlab)]
+  } else {
+    let updates_project = resolve_updates_project(&api_client, name).await.map_err(|e| {
+      log_full_error(&e);
+      let message = e.to_string();
+      let code = is_updates_repo_missing(&message).then_some(crate::consts::ERR_UPDATES_REPO_NOT_FOUND);
+      reporter.fail(Stage::Prepare, message, code)
+    })?;
+    let project_id = project_id_for(&api_client, &updates_project).map_err(|e| reporter.fail(Stage::Prepare, e.to_string(), None))?;
+    let api = api_client.current_provider().map_err(|e| reporter.fail(Stage::Prepare, e.to_string(), None))?;
+    vec![(api.id().to_owned(), project_id)]
+  };
   let pack_dir = Path::new(patch_dir).join(crate::consts::PATCH_ARCHIVE_DIR);
-  if already_exists && !can_resume(&pack_dir, &tag_name, api.id(), &project_id)
-    .map_err(|e| reporter.fail(Stage::Prepare, e.to_string(), None))?
-  {
-    return Err(reporter.fail(Stage::Prepare, format!("Release '{}' already exists", tag_name), Some(crate::consts::ERR_RELEASE_EXISTS)));
+  let mut already_exists_on = Vec::new();
+  let mut base_patch = None;
+  for (provider, project_id) in &projects {
+    let api = api_client.get_provider(provider).map_err(|e| reporter.fail(Stage::Prepare, e.to_string(), None))?;
+    reporter.log(format!("{} updates repository: {}", api.id(), project_id));
+    crate::utils::http_cache::invalidate_urls_containing(&format!("{}/releases", project_id)).await;
+    let repo_releases = api.get_repo_releases(project_id).await.map_err(|e| reporter.fail(Stage::Prepare, e.to_string(), None))?;
+    let already_exists = repo_releases.iter().any(|r| r.tag_name == tag_name);
+    if already_exists && !can_resume(&pack_dir, &tag_name, api.id(), project_id)
+      .map_err(|e| reporter.fail(Stage::Prepare, e.to_string(), None))?
+    {
+      return Err(reporter.fail(Stage::Prepare, format!("Release '{}' already exists on {}", tag_name, api.id()), Some(crate::consts::ERR_RELEASE_EXISTS)));
+    }
+    already_exists_on.push(already_exists);
+    let mut links = Vec::new();
+    for release in repo_releases.iter().filter(|r| r.tag_name != tag_name) {
+      if let Some(head) = &dev_head
+        && head.rolling && (!dev_build(&release.tag_name) || release.tag_name <= head.base)
+      {
+        continue;
+      }
+      let (m, _) = crate::service::index_publisher::checked_patch(api, project_id, &release.tag_name, &release.assets)
+        .await.map_err(|e| reporter.fail(Stage::Prepare, format!("{}: {:#}", release.tag_name, e), None))?;
+      if dev_head.as_ref().is_none_or(|head| !head.rolling || m.base_release_tag.as_ref() == Some(&head.base)) {
+        links.push((release.tag_name.clone(), m.base_patch));
+      }
+    }
+    let tip = chain_tip(links).map_err(|e| reporter.fail(Stage::Prepare, e.to_string(), None))?;
+    if let Some(head) = &dev_head
+      && tip.as_deref() != head.patch.as_deref()
+    {
+      return Err(reporter.fail(Stage::Prepare, "DEV_PATCH_INDEX_MISMATCH", Some("DEV_PATCH_INDEX_MISMATCH".into())));
+    }
+    base_patch = tip;
   }
-  let mut links = Vec::new();
-  for release in repo_releases.iter().filter(|r| r.tag_name != tag_name) {
-    let (m, _) = crate::service::index_publisher::checked_patch(api, &project_id, &release.tag_name, &release.assets)
-      .await.map_err(|e| reporter.fail(Stage::Prepare, format!("{}: {:#}", release.tag_name, e), None))?;
-    links.push((release.tag_name.clone(), m.base_patch));
+  if let Some(head) = &dev_head {
+    // Collected Git diff points to the chain tip. The wire manifest pins the
+    // full build separately, including when a previous patch is its parent.
+    base_release_tag = saved.base_tag.clone();
+    if prior.as_ref().is_some_and(|p| p.base_release_tag.as_ref() != Some(&head.base)) {
+      return Err(reporter.fail(Stage::Prepare, "STALE_DEV_BUILD", Some("STALE_DEV_BUILD".into())));
+    }
   }
-  let base_patch = chain_tip(links).map_err(|e| reporter.fail(Stage::Prepare, e.to_string(), None))?;
   restore_inputs(&saved, prior.as_ref(), base_patch.as_deref(), &mut deleted_files, &mut base_release_tag, &mut updated_fields)
     .map_err(|e| reporter.fail(Stage::Prepare, e.to_string(), None))?;
+  if let Some(head) = dev_head {
+    base_release_tag = Some(head.base);
+  }
+  let (selected_provider, _) = &projects[0];
+  let api = api_client.get_provider(selected_provider).map_err(|e| reporter.fail(Stage::Prepare, e.to_string(), None))?;
   if let Some(bp) = &base_patch {
     reporter.log(format!("Base patch: {}", bp));
   } else {
@@ -982,194 +1292,71 @@ async fn run_upload_patch(
     PatchUploadManifestPayload {
       patch_tag: tag_name.clone(),
       release_name: name.to_string(),
-      files: manifest
-        .files
-        .iter()
-        .map(|f| PatchManifestEntry {
-          name: f.name.clone(),
-          size: f.size,
-        })
-        .collect(),
+      files: projects.iter().flat_map(|(id, _)| manifest.files.iter().map(move |f| PatchManifestEntry {
+        name: if dev { format!("{id} · {}", f.name) } else { f.name.clone() },
+        size: f.size,
+      })).collect(),
     },
   );
   reporter.done(Stage::Packing);
 
-  // ------------------------------------------------------------------
-  // 5. Create tag + release.
-  // ------------------------------------------------------------------
-  reporter.start(Stage::CreateRelease);
-  if cancel_requested(&mut cancel_rx) {
-    return Err(reporter.fail(Stage::CreateRelease, "Upload cancelled", Some(crate::consts::ERR_USER_CANCELLED)));
+  if dev {
+    save_receipt(&pack_dir, &tag_name, &json, None, projects.clone())
+      .map_err(|e| reporter.fail(Stage::CreateRelease, e.to_string(), None))?;
   }
-  let first_assets: Vec<CreateReleaseAsset> = manifest
-    .files
-    .iter()
-    .map(|file| {
-      let url = crate::handlers::upload_v2::build_asset_url(&api.get_asset_url(), &project_id, "gw_releases", &tag_name, &file.name);
-      CreateReleaseAsset {
-        file_name: file.name.clone(),
-        file_download_url: url,
-      }
-    })
-    .collect();
-
-  let mut uploaded = std::collections::HashSet::new();
-  let upload_template = if already_exists {
-    let remote = api.get_release_assets_sha256(&project_id, &tag_name).await
-      .map_err(|e| reporter.fail(Stage::CreateRelease, e.to_string(), None))?;
-    uploaded = matching_uploads(&manifest.files, &remote)
-      .map_err(|e| reporter.fail(Stage::CreateRelease, e.to_string(), None))?;
-    api.ensure_release_asset_links(&project_id, &tag_name, &first_assets).await
-      .map_err(|e| reporter.fail(Stage::CreateRelease, e.to_string(), None))?;
-    api.get_release_upload_url(&project_id, &tag_name).await
-      .map_err(|e| reporter.fail(Stage::CreateRelease, e.to_string(), None))?
-  } else {
-    if base_patch.is_none() {
-      let _ = api.add_file_to_repo(&project_id, ".gitkeep", "", "Initialize updates repo", DEFAULT_BRANCH).await;
+  let done = std::sync::atomic::AtomicU32::new(0);
+  reporter.target.emit_files_count(0, manifest.files.len() as u32 * projects.len() as u32);
+  let publish = async |i: usize| {
+    let (provider, project_id) = &projects[i];
+    let mut stop = cancel_tx.subscribe();
+    if !cancel_rx.is_empty() {
+      return Err(reporter.fail(Stage::CreateRelease, "Upload cancelled", Some(crate::consts::ERR_USER_CANCELLED)));
     }
-    reporter.log(format!("Creating tag '{}' in updates repo ...", &tag_name));
-    if let Err(e) = api.create_tag(&project_id, &tag_name, DEFAULT_BRANCH).await {
-      reporter.warn(Stage::CreateRelease, format!("create_tag '{}' failed (may already exist): {}", &tag_name, e), None);
-    }
-    reporter.log(format!("Creating release '{}' ...", &tag_name));
-    let created = api.create_release(&project_id, &tag_name, first_assets).await
-      .map_err(|e| reporter.fail(Stage::CreateRelease, format!("create_release '{}' failed: {}", &tag_name, e), None))?;
-    save_receipt(&pack_dir, &tag_name, &json, Some((api.id().to_owned(), project_id.clone())))
-      .map_err(|e| reporter.fail(Stage::CreateRelease, e.to_string(), None))?;
-    created.upload_url
+    let api = api_client.get_provider(provider).map_err(|e| reporter.fail(Stage::CreateRelease, e.to_string(), None))?;
+    reporter.log(format!("{} · {}", api.id(), tag_name));
+    publish_patch_assets(reporter, api, project_id, &tag_name, &pack_dir, &manifest.files, &json,
+      &cancel_tx, &mut stop, already_exists_on[i], base_patch.is_none(), dev, &done).await
   };
-  reporter.done(Stage::CreateRelease);
-
-  // ------------------------------------------------------------------
-  // 6. Upload every asset (with server-side hash verification).
-  // ------------------------------------------------------------------
-  reporter.start(Stage::Upload);
-  let grand_total: u64 = manifest.files.iter().map(|f| f.size).sum();
-  let total_count = manifest.files.len() as u32;
-  let mut done_count: u32 = 0;
-  let mut uploaded_before: u64 = 0;
-  reporter.target.emit_files_count(done_count, total_count);
-
-  for file in &manifest.files {
-    let asset_url = build_asset_url(&upload_template, &project_id, "gw_releases", &tag_name, &file.name);
-    let asset_name = file.name.clone();
-    let total_size = file.size;
-    let file_path = pack_dir.join(&asset_name);
-
-    // Upload + server-side hash verification loop: on a mismatch the remote
-    // asset is deleted and re-uploaded, up to MAX_UPLOAD_VERIFY_RETRIES times.
-    let mut verify_attempts: u32 = 0;
-    if uploaded.contains(&asset_name) {
-      reporter.log(format!("File {} already verified on server", &asset_name));
-    }
-    while !uploaded.contains(&asset_name) {
-      // Cancel check before each attempt.
-      if cancel_requested(&mut cancel_rx) {
-        return Err(reporter.fail(
-          Stage::Upload,
-          format!("Patch upload cancelled before file: {}", &file.name),
-          Some(crate::consts::ERR_USER_CANCELLED),
-        ));
-      }
-
-      emit_file_status(&reporter.target, &asset_name, UploadFileStatus::Uploading);
-      let actually_uploaded = upload_patch_asset_stream(
-        &reporter.target,
-        api,
-        &file_path,
-        asset_name.clone(),
-        asset_url.clone(),
-        total_size,
-        uploaded_before,
-        grand_total,
-        cancel_tx.subscribe(),
-      )
-      .await
-      .map_err(|e| {
-        if e == crate::consts::ERR_USER_CANCELLED {
-          reporter.fail(
-            Stage::Upload,
-            format!("Patch upload cancelled during file: {}", &asset_name),
-            Some(crate::consts::ERR_USER_CANCELLED),
-          )
-        } else {
-          reporter.fail(Stage::Upload, e, None)
-        }
-      })?;
-
-      if actually_uploaded < total_size {
-        return Err(reporter.fail(
-          Stage::Upload,
-          format!("Upload of '{}' was interrupted ({} of {} bytes)", &asset_name, actually_uploaded, total_size),
-          Some(crate::consts::ERR_USER_CANCELLED),
-        ));
-      }
-
-      let Some(expected) = file.sha256.as_deref().filter(|s| !s.is_empty()) else {
-        break;
-      };
-
-      emit_file_status(&reporter.target, &asset_name, UploadFileStatus::Verifying);
-      match super::upload_v2::uploaded_hash(api, &project_id, &tag_name, &asset_name).await {
-        Ok(remote) if remote.eq_ignore_ascii_case(expected) => {
-          reporter.log(format!("File {}: sha256 verified on server", &asset_name));
-          break;
-        }
-        Ok(remote) => {
-          verify_attempts += 1;
-          if verify_attempts > crate::consts::MAX_UPLOAD_VERIFY_RETRIES {
-            return Err(reporter.fail(
-              Stage::Upload,
-              format!("File {}: server sha256 {} != local {} after {} attempts", &asset_name, &remote, expected, crate::consts::MAX_UPLOAD_VERIFY_RETRIES),
-              Some(crate::consts::ERR_UPLOAD_HASH_MISMATCH),
-            ));
-          }
-          reporter.log(format!("File {}: server sha256 {} != local {}, deleting asset and re-uploading (attempt {}/{})", &asset_name, &remote, expected, verify_attempts, crate::consts::MAX_UPLOAD_VERIFY_RETRIES));
-          if let Err(e) = api.delete_release_asset(&project_id, &tag_name, &asset_name).await {
-            // Fatal: see the identical comment in upload_v2.rs — GitHub
-            // rejects a re-upload under an existing asset name, so a failed
-            // delete must not be swallowed as a warning.
-            return Err(reporter.fail(
-              Stage::Upload,
-              format!("File {}: failed to delete stale asset before re-upload: {}", &asset_name, e),
-              Some(crate::consts::ERR_UPLOAD_HASH_MISMATCH),
-            ));
-          }
-          emit_file_status(&reporter.target, &asset_name, UploadFileStatus::Retrying);
-        }
-        Err(e) => return Err(reporter.fail(Stage::Upload, e.to_string(), None)),
-      }
-    }
-
-    uploaded_before += total_size;
-    done_count += 1;
-    emit_file_status(&reporter.target, &asset_name, UploadFileStatus::Done);
-    reporter.target.emit_files_count(done_count, total_count);
-    reporter.log(format!("File {} uploaded successful !", &asset_name));
+  if dev {
+    tokio::try_join!(publish(0), publish(1))?;
+  } else {
+    publish(0).await?;
   }
-
-  remember_published(&pack_dir, &tag_name, &json)
-    .map_err(|e| reporter.fail(Stage::Upload, e.to_string(), None))?;
+  if cancel_requested(&mut cancel_rx) {
+    return Err(reporter.fail(Stage::Upload, "Upload cancelled", Some(crate::consts::ERR_USER_CANCELLED)));
+  }
+  if !dev {
+    remember_published(&pack_dir, &tag_name, &json)
+      .map_err(|e| reporter.fail(Stage::Upload, e.to_string(), None))?;
+  }
   reporter.log(format!("Patch '{}' uploaded successful !", &tag_name));
+  reporter.done(Stage::Upload);
+
+  if dev {
+    reporter.start(Stage::PublishIndex);
+    let base = manifest.base_release_tag.as_deref().ok_or_else(|| reporter.fail(Stage::PublishIndex, "Missing Dev base", None))?;
+    let digest = crate::service::pack_snapshot::job_id(std::str::from_utf8(&json)
+      .map_err(|e| reporter.fail(Stage::PublishIndex, e.to_string(), None))?);
+    for (provider, project_id) in &projects {
+      let api = api_client.get_provider(provider).map_err(|e| reporter.fail(Stage::PublishIndex, e.to_string(), None))?;
+      if !api.is_repo_public(project_id).await.map_err(|e| reporter.fail(Stage::PublishIndex, e.to_string(), None))? {
+        api.set_repo_public(project_id, true).await.map_err(|e| reporter.fail(Stage::PublishIndex, e.to_string(), None))?;
+      }
+      crate::service::index_publisher::publish_dev_patch(api, name, base, &tag_name, &digest).await
+        .map_err(|e| reporter.fail(Stage::PublishIndex, format!("{}: {e}", api.id()), None))?;
+    }
+    reporter.done(Stage::PublishIndex);
+  } else {
+    reporter.skipped(
+      Stage::PublishIndex,
+      "Release index was not re-published: add the release notes on the provider's site, then press \"Republish index\"".to_string(),
+      Some(crate::consts::SKIP_INDEX_PUBLISH_MANUAL),
+    );
+  }
   if let Err(e) = crate::service::pack_snapshot::uploaded(app, snapshot_id) {
     reporter.warn(Stage::Upload, format!("Snapshot queue: {e}"), None);
   }
-  reporter.done(Stage::Upload);
-
-  // ------------------------------------------------------------------
-  // 7. The release index is NOT re-published: it carries the release notes,
-  //    which the developer adds on the provider's site after the upload.
-  //    Players see the patch once the index is republished by hand.
-  // ------------------------------------------------------------------
-  {
-    let mut svc = service.lock().await;
-    svc.invalidate_releases();
-  }
-  reporter.skipped(
-    Stage::PublishIndex,
-    "Release index was not re-published: add the release notes on the provider's site, then press \"Republish index\"".to_string(),
-    Some(crate::consts::SKIP_INDEX_PUBLISH_MANUAL),
-  );
+  service.lock().await.invalidate_releases();
 
   // ------------------------------------------------------------------
   // 8. Tag the game git repositories with the patch tag (anchors the
@@ -1194,7 +1381,11 @@ async fn run_upload_patch(
             },
           );
         };
-        patch_collect::tag_game_repos(Path::new(&source), &tag, &saved.commits, &on_repo)
+        if dev {
+          patch_collect::tag_dev_repos(Path::new(&source), &tag, &saved.commits, &on_repo)
+        } else {
+          patch_collect::tag_game_repos(Path::new(&source), &tag, &saved.commits, &on_repo)
+        }
       })
       .await
       .map_err(|e| reporter.fail(Stage::TagRepos, e.to_string(), None))?;
@@ -1233,6 +1424,7 @@ async fn run_upload_patch(
   reporter.log(format!("Archive kept for manual re-upload: {}", pack_dir_str));
 
   log::info!("upload_patch done: release: {} patch: {} repos tagged: {}", name, &tag_name, repos.len());
+  let total_count = manifest.files.len() as u32 * projects.len() as u32;
   reporter.target.emit_files_count(total_count, total_count);
 
   let mut warnings = reporter.take_warnings();
@@ -1258,7 +1450,7 @@ mod tests {
   fn resume_only_our_own_verified_partial_patch() {
     let dir = staged_dir("resume");
     scopeguard::defer! { let _ = fs::remove_dir_all(&dir); };
-    save_receipt(&dir, "v2", b"{}", Some(("gh".into(), "project".into()))).unwrap();
+    save_receipt(&dir, "v2", b"{}", Some(("gh".into(), "project".into())), Vec::new()).unwrap();
     assert!(can_resume(&dir, "v2", "gh", "project").unwrap());
     assert!(!can_resume(&dir, "v2", "gl", "project").unwrap());
     assert!(!can_resume(&dir, "v2", "gh", "other").unwrap());
@@ -1275,6 +1467,25 @@ mod tests {
     assert!(matching_uploads(&assets, &[remote]).is_err());
     remember_published(&dir, "v2", b"{}").unwrap();
     assert!(!can_resume(&dir, "v2", "gh", "project").unwrap());
+  }
+
+  #[test]
+  fn dev_patch_retry_keeps_its_tag_and_both_repository_ids() {
+    let dir = staged_dir("dev-mirror-resume");
+    scopeguard::defer! { let _ = fs::remove_dir_all(&dir); };
+    let archive = dir.join(crate::consts::PATCH_ARCHIVE_DIR);
+    fs::create_dir_all(&archive).unwrap();
+    let tag = dev_patch_tag(dir.to_string_lossy().into_owned()).unwrap();
+    assert!(dev_build(&tag));
+    save_receipt(&archive, &tag, b"{}", None, vec![
+      ("github".into(), "gw_updates_1".into()),
+      ("gitlab".into(), "42".into()),
+    ]).unwrap();
+    assert_eq!(dev_patch_tag(dir.to_string_lossy().into_owned()).unwrap(), tag);
+    assert!(can_resume(&archive, &tag, "github", "gw_updates_1").unwrap());
+    assert!(can_resume(&archive, &tag, "gitlab", "42").unwrap());
+    assert!(!can_resume(&archive, &tag, "gitlab", "43").unwrap());
+    assert!(check_published(&archive, &tag, "[]").is_err());
   }
 
   #[test]
@@ -1383,7 +1594,7 @@ mod tests {
   #[test]
   fn pack_excludes_match_platform_paths() {
     use globset::{GlobBuilder, GlobSetBuilder};
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     let mut builder = GlobSetBuilder::new();
     for pattern in patch_pack_excludes() {

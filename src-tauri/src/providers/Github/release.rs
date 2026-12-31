@@ -403,6 +403,22 @@ pub async fn __get_release_assets_sha256(s: &Github, project_id: &str, tag_name:
     .collect())
 }
 
+/// Releases own their uploaded assets. Keep the Git tag as the build's immutable reference.
+pub async fn __remove_dev_release(s: &Github, project_id: &str, tag_name: &str) -> Result<()> {
+  let repo = format!("{}/repos/{}/{}", s.host, GITHUB_ORG, project_id);
+  let lookup = s.get(&format!("{repo}/releases/tags/{}", urlencoding::encode(tag_name))).send().await?;
+  if lookup.status() == reqwest::StatusCode::NOT_FOUND {
+    return Ok(());
+  }
+  let release: ReleaseGithub = lookup.error_for_status()?.json().await?;
+  anyhow::ensure!(release.tag_name == tag_name && release.published_at.is_some(), "Unexpected release while pruning Dev");
+  let response = s.delete(&format!("{repo}/releases/{}", release.id)).send().await?;
+  if response.status() != reqwest::StatusCode::NOT_FOUND {
+    response.error_for_status()?;
+  }
+  Ok(())
+}
+
 /// Delete an asset from a release (re-upload path after a hash mismatch).
 pub async fn __delete_release_asset(s: &Github, project_id: &str, tag_name: &str, file_name: &str) -> Result<()> {
   let assets = __get_release_assets_sha256_detail(s, project_id, tag_name).await?;

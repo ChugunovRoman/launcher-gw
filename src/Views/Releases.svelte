@@ -188,7 +188,7 @@
     });
   }
 
-  async function handleCollectPatch(event: Event) {
+  async function handleCollectPatch(event: Event, releaseName: string) {
     event.stopPropagation();
 
     if (!patchSourcePath.trim() || collectingPatch) return;
@@ -206,6 +206,7 @@
       patchResult = await invoke<PatchCollectResult>("collect_patch", {
         sourceDir: patchSourcePath,
         excludePatterns: patchExcludePatterns,
+        releaseName,
       });
       patchSourceMode = patchResult.collect_mode;
       // Every collected prop is enabled by default — the developer only has to
@@ -229,7 +230,7 @@
       invoke("set_patch_upload_dir", { path: patchResult.patch_dir });
     } catch (e) {
       console.error("handleCollectPatch failed:", e);
-      patchError = String(e);
+      patchError = errText(e);
     } finally {
       collectingPatch = false;
     }
@@ -344,9 +345,9 @@
     event.stopPropagation();
 
     const state = readUploadState(get(patchUploads), releaseNameStr);
-    if (!state.uploadPath.trim() || !state.uploadName.trim() || isPatchUploadActive(state)) return;
-
-    if (patchSnapshot && (!fullGame || !gameTag(state.uploadName))) return;
+    const dev = isDevChannel(releaseNameStr);
+    if (!state.uploadPath.trim() || (!dev && !state.uploadName.trim()) || isPatchUploadActive(state)) return;
+    if ((dev || patchSnapshot) && (!fullGame || (!dev && !gameTag(state.uploadName)))) return;
 
     // Every event carries `release_name`; the first `stage prepare running`
     // event confirms the start and resets the state again.
@@ -364,11 +365,15 @@
     const collectMode: CollectMode | null = fromCollect && patchResult ? patchResult.collect_mode : null;
 
     try {
+      const patchName = dev ? await invoke<string>("dev_patch_tag", { patchDir: state.uploadPath }) : state.uploadName;
+      if (dev) {
+        updateUploadState(releaseNameStr, (s) => { s.uploadName = patchName; });
+      }
       const result = await invoke<PatchUploadResult>("upload_patch", {
         name: releaseNameStr,
-        patchName: state.uploadName,
+        patchName,
         patchDir: state.uploadPath,
-        snapshotSourceDir: patchSnapshot ? fullGame : null,
+        snapshotSourceDir: dev || patchSnapshot ? fullGame : null,
         gameSourceDir: collectMode === "folder" ? null : patchSourcePath || null,
         deletedFiles: fromCollect && patchResult ? patchResult.deleted_files : [],
         baseReleaseTag: fromCollect && patchResult ? patchResult.base_tag : null,
@@ -378,6 +383,7 @@
         engineVersion: state.engineVersion.trim() || null,
       });
       applyUploadFallback(releaseNameStr, { result });
+      if (dev) await fetchVersions();
     } catch (e) {
       console.error("handleUploadPatch failed:", e);
       applyUploadFallback(releaseNameStr, { error: errText(e) });
@@ -535,16 +541,10 @@
     });
 
     try {
-      const channel = isDevChannel($releaseName) && $versions.find(v => isDevChannel(v.name));
-      if (channel) releaseName.set(channel.name);
-      else await invoke<void>("create_release_repos", {
-        name: $releaseName,
-        path: $releasePath,
-      });
-
-      // Stage 1 acceptance: the release must appear in the list right away,
-      // not only after step_finalize republishes the index.
-      await fetchVersions();
+      if (!isDevChannel($releaseName)) {
+        await invoke<void>("create_release_repos", { name: $releaseName, path: $releasePath });
+        await fetchVersions();
+      }
 
       await startUploadingRelease();
     } catch (e) {
@@ -570,6 +570,13 @@
     } catch (e) {
       console.error("startUploadingRelease failed:", e);
       createError = errText(e);
+      if (isDevChannel($releaseName)) {
+        const cfg = await invoke<AppConfig>("get_config").catch(() => undefined);
+        if (cfg && !cfg.progress_upload) {
+          showUploading.set(false);
+          expandedName = "__add__";
+        }
+      }
     }
 
     await fetchVersions();
@@ -844,7 +851,7 @@
           </p>
           <div class="row">
             <UiButton variant="primary" onclick={handleCreateRelease} disabled={!$releaseName.trim() || !$releasePath.trim()}>
-              {$_("app.releases.create")}
+              {$_(isDevChannel($releaseName) ? "ui.dev.rel.publishDev" : "app.releases.create")}
             </UiButton>
           </div>
         </div>
@@ -1014,9 +1021,7 @@
         {/if}
 
         <div class="stepbody">
-          {#if isDevChannel(name) && step !== 3}
-            <Alert tone="info" text={$_("app.pack.rolling")} />
-          {:else if step === 1}
+          {#if step === 1}
             <CollectStep
               sourcePath={patchSourcePath}
               sourceMode={patchSourceMode}
@@ -1027,7 +1032,7 @@
               feSelected={feSelectedFields}
               onchoose={choosePatchSourcePath}
               onreset={resetExcludePatterns}
-              oncollect={handleCollectPatch}
+              oncollect={(e) => handleCollectPatch(e, name)}
               ontoggle={toggleFeField}
               onshowFragment={handleShowFeFragment} />
             {#if patchResult}
@@ -1037,11 +1042,15 @@
             {/if}
           {:else if step === 2}
             <div class="snapshot-options">
-              <label class="ui-check">
-                <input type="checkbox" bind:checked={patchSnapshot} disabled={isPatchUploadActive(ups)} />
-                {$_("app.pack.snapshot")}
-              </label>
-              {#if patchSnapshot}
+              {#if isDevChannel(name)}
+                <small class="ui-dim">{$_("ui.dev.rel.devPatch")}</small>
+              {:else}
+                <label class="ui-check">
+                  <input type="checkbox" bind:checked={patchSnapshot} disabled={isPatchUploadActive(ups)} />
+                  {$_("app.pack.snapshot")}
+                </label>
+              {/if}
+              {#if patchSnapshot || isDevChannel(name)}
                 <small class="ui-dim">{$_("app.pack.snapshotHint")}</small>
                 <Field label={$_("app.pack.fullGame")}>
                   <input type="text" readonly value={fullGame} title={fullGame} class="ui-input" />
@@ -1057,7 +1066,8 @@
             </div>
             <UploadStep
               {ups}
-              snapshotInvalid={patchSnapshot && (!fullGame || !gameTag(ups.uploadName))}
+              dev={isDevChannel(name)}
+              snapshotInvalid={isDevChannel(name) ? !fullGame : patchSnapshot && (!fullGame || !gameTag(ups.uploadName))}
               canCancel={canCancelPatchUpload(ups)}
               onchoose={(e) => choosePatchUploadPath(e, name)}
               onname={(value) =>
@@ -1071,14 +1081,14 @@
               ondetect={() => detectPatchEngine(name)}
               onupload={(e) => handleUploadPatch(e, name)}
               oncancel={(e) => handleCancelPatchUpload(e, name)} />
-            <Alert tone="info" compact text={$_("app.releases.patch.hint.indexPublishManual")}>
+            <Alert tone="info" compact text={$_(isDevChannel(name) ? "ui.dev.rel.devPatchIndex" : "app.releases.patch.hint.indexPublishManual")}>
               {#snippet actions()}
                 <button class="ui-link" onclick={() => (step = 3)}>{$_("ui.dev.rel.step3")}</button>
               {/snippet}
             </Alert>
           {:else}
             <div class="pane">
-              <Alert tone="info" title={$_("ui.dev.rel.step3Title")} text={$_("app.releases.patch.hint.indexPublishManual")} />
+              <Alert tone="info" title={$_("ui.dev.rel.step3Title")} text={$_(isDevChannel(name) ? "ui.dev.rel.devPatchIndex" : "app.releases.patch.hint.indexPublishManual")} />
               <div class="row">
                 <UiButton variant="primary" onclick={() => selectRelease("__republish__")}>
                   {$_("ui.dev.rel.openIndex")}

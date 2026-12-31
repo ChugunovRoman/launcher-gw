@@ -121,8 +121,18 @@ pub async fn __load_manifest(s: &Github) -> Result<()> {
   Ok(())
 }
 
+pub async fn __publish_launcher_bg(s: &Github, bytes: &[u8]) -> Result<()> {
+  let path = "src/static/bg.webp";
+  let url = format!("{}/repos/{}/{}/contents/{}?ref=master", s.host, MAIN_DEVELOPER_NAME, GITHUB_LAUNCHER_REPO_NAME, path);
+  let response = s.get(&url).header("Accept", "application/vnd.github.raw").send().await?;
+  if response.status() != reqwest::StatusCode::NOT_FOUND && response.error_for_status()?.bytes().await?.as_ref() == bytes {
+    return Ok(());
+  }
+  __put_file_bytes(s, MAIN_DEVELOPER_NAME, GITHUB_LAUNCHER_REPO_NAME, path, bytes, "Update launcher background", "master").await
+}
+
 pub async fn __get_launcher_bg(s: &Github) -> Result<Vec<u8>> {
-  __get_file_raw_github(s, MAIN_DEVELOPER_NAME, GITHUB_LAUNCHER_REPO_NAME, "src%2Fstatic%2Fbg.jpg").await
+  __get_file_raw_github(s, MAIN_DEVELOPER_NAME, GITHUB_LAUNCHER_REPO_NAME, "src%2Fstatic%2Fbg.webp").await
 }
 
 pub async fn __get_file_content_size(s: &Github, direct_url: &str) -> Result<u64> {
@@ -147,13 +157,13 @@ pub async fn __get_file_content_size(s: &Github, direct_url: &str) -> Result<u64
 }
 
 pub async fn __add_file_to_repo(s: &Github, repo_id: &str, file_name: &str, content: &str, commmit_msg: &str, branch: &str) -> Result<()> {
-  __put_file_bytes(s, repo_id, file_name, content.as_bytes(), commmit_msg, branch).await
+  __put_file_bytes(s, GITHUB_ORG, repo_id, file_name, content.as_bytes(), commmit_msg, branch).await
 }
 
 /// A binary file (an image of the version media / news) into a repo of the org: the same Contents API flow as
 /// [`__add_file_to_repo`], which base64-encodes the bytes anyway.
 pub async fn __add_binary_file_to_repo(s: &Github, repo_id: &str, file_path: &str, content: &[u8], commmit_msg: &str, branch: &str) -> Result<()> {
-  __put_file_bytes(s, repo_id, file_path, content, commmit_msg, branch).await
+  __put_file_bytes(s, GITHUB_ORG, repo_id, file_path, content, commmit_msg, branch).await
 }
 
 /// Does `file_path` exist on `branch` of a repo of the org (Contents API: 200 / 404).
@@ -189,8 +199,8 @@ pub async fn __read_repo_file(s: &Github, repo_id: &str, file_path: &str, branch
   }
 }
 
-async fn __put_file_bytes(s: &Github, repo_id: &str, file_name: &str, content: &[u8], commmit_msg: &str, branch: &str) -> Result<()> {
-  let url = format!("{}/repos/{}/{}/contents/{}", s.host, GITHUB_ORG, repo_id, file_name);
+async fn __put_file_bytes(s: &Github, owner: &str, repo_id: &str, file_name: &str, content: &[u8], commmit_msg: &str, branch: &str) -> Result<()> {
+  let url = format!("{}/repos/{}/{}/contents/{}", s.host, owner, repo_id, file_name);
   let content_base64 = general_purpose::STANDARD.encode(content);
 
   // The GitHub Contents API requires the existing file's `sha` when updating.

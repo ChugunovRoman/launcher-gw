@@ -100,9 +100,7 @@ pub fn canonical_engine_asset_name(id: &crate::utils::engine::EngineAssetId) -> 
 pub struct LauncherIndex {
   pub version: String,
   pub assets: Vec<IndexLauncherAsset>,
-  /// ETag of the launcher background image (bg.jpg).  The player compares
-  /// this with the saved value — if they match, the bg is served from disk
-  /// with zero network requests.
+  /// Legacy index hint. Background commits now revalidate independently via HTTP.
   #[serde(default)]
   pub bg_etag: Option<String>,
 }

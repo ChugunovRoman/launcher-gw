@@ -48,6 +48,7 @@ pub fn register_handlers(app: Builder<Wry>) -> Builder<Wry> {
     handlers::media::get_news_seen,
     handlers::media::mark_news_seen,
     handlers::media::publish_index_media,
+    handlers::service::publish_launcher_bg,
     handlers::patch_install::get_patch_partials,
     handlers::patch_install::discard_patch_download,
     handlers::process::preview_run_params,
@@ -104,6 +105,7 @@ pub fn register_handlers(app: Builder<Wry>) -> Builder<Wry> {
     handlers::upload_v2::continue_upload_v2,
     // patches (developer: collect & upload)
     handlers::patches::collect_patch,
+    handlers::patches::dev_patch_tag,
     handlers::patches::detect_patch_source_mode,
     handlers::patches::upload_patch,
     handlers::patches::cancel_patch_upload,

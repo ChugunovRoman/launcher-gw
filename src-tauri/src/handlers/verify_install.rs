@@ -158,6 +158,13 @@ fn player_file(path: &str) -> bool {
 pub(crate) fn apply_dev_build(
   root: &Path, stage: &Path, base: Option<&ReleaseManifest>, index: Option<&Path>, tag: &str,
 ) -> anyhow::Result<()> {
+  apply_dev_delta(root, stage, base, index, tag, &Default::default())
+}
+
+pub(crate) fn apply_dev_delta(
+  root: &Path, stage: &Path, base: Option<&ReleaseManifest>, index: Option<&Path>, tag: &str,
+  retained: &std::collections::HashSet<String>,
+) -> anyhow::Result<()> {
   use crate::service::pack_snapshot::{installed_dev, MARKER};
   anyhow::ensure!(installed_dev(stage).as_deref() == Some(tag)
     && installed_dev(root).is_none_or(|old| old.as_str() < tag), "STALE_DEV_BUILD");
@@ -166,7 +173,7 @@ pub(crate) fn apply_dev_build(
     let path = target(&old.file);
     let rel = Path::new(&path);
     crate::utils::paths::check_install_path(root, rel)?;
-    if stage.join(rel).try_exists()? || !root.join(rel).is_file() { continue; }
+    if retained.contains(&key(&path)) || stage.join(rel).try_exists()? || !root.join(rel).is_file() { continue; }
     if let Some(hash) = &old.file.sha256 {
       if crate::utils::hash::sha256_file(&root.join(rel), None, None)?.eq_ignore_ascii_case(hash) {
         deleted.push(path);

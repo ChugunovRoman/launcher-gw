@@ -16,6 +16,7 @@
   import ReleasesView from "./Releases.svelte";
   import TokensView from "./Tokens.svelte";
   import MediaEditor from "../Components/Dev/MediaEditor.svelte";
+  import BackgroundEditor from "../Components/Dev/BackgroundEditor.svelte";
   import NewsEditor from "../Components/Dev/NewsEditor.svelte";
 
   const LEGACY_VIEWS: DevTab[] = ["releases", "pack", "unpack", "tokens"];
@@ -73,6 +74,8 @@
         <MediaEditor />
       {:else if tab === "news"}
         <NewsEditor />
+      {:else if tab === "background"}
+        <BackgroundEditor />
       {:else}
         <TokensView />
       {/if}
