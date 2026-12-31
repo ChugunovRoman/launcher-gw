@@ -199,8 +199,10 @@ jobs:
             | .launcher.bg_etag = (if $etag == "" then null else $etag end)
             | .launcher.assets = $assets
             | .generated_at = (now | todate)' current.json > new.json
-          CONTENT=$(base64 -w0 new.json)
-          jq -n --arg msg "Update launcher to $TAG" --arg content "$CONTENT" --arg sha "$SHA" \
+          # base64 индекса (~135 КБ) не влезает в один аргумент командной строки
+          # (лимит Linux 128 КБ), поэтому контент читается из файла.
+          base64 -w0 new.json > new.b64
+          jq -n --arg msg "Update launcher to $TAG" --arg sha "$SHA" --rawfile content new.b64 \
             '{message:$msg, content:$content, sha:$sha, branch:"master"}' > body.json
           curl -fsS -X PUT -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
             https://api.github.com/repos/Global-War-Releases/index/contents/index.json -d @body.json
