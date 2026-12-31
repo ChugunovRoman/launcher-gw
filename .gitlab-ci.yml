@@ -81,19 +81,20 @@ build-linux:
     paths:
       - dist/linux/
 
-# Windows: x86_64 и arm64 собираются кросс-сборкой через cargo-xwin на одном образе.
-# Имена файлов — контракт самообновления (Launcher.exe — x86_64, Launcher-arm64.exe — arm64).
+# Windows x86_64 собирается здесь кросс-сборкой через cargo-xwin.
+# Windows arm64 (Launcher-arm64.exe) GitLab собрать не может: ring 0.17 для
+# aarch64-pc-windows-msvc принудительно зовёт clang, а cargo-xwin отдаёт
+# include-каталоги MSVC-синтаксисом (/imsvc), которого ни GNU-clang, ни
+# clang-cl не принимают. Билд приходит из GitHub-релиза (джоба publish-mirrored),
+# где его собирает нативный MSVC ARM64 на windows-latest.
 build-windows:
   stage: build
   image: ivangabriele/tauri:debian-bookworm-20
   rules:
     - if: $CI_COMMIT_TAG
-  parallel:
-    matrix:
-      - WIN_TARGET: x86_64-pc-windows-msvc
-        WIN_ASSET: Launcher.exe
-      - WIN_TARGET: aarch64-pc-windows-msvc
-        WIN_ASSET: Launcher-arm64.exe
+  variables:
+    WIN_TARGET: x86_64-pc-windows-msvc
+    WIN_ASSET: Launcher.exe
   before_script:
     - export PATH="$CARGO_HOME/bin:$PATH"
     - rustup default stable
@@ -101,27 +102,6 @@ build-windows:
     - apt-get -y install nsis clang lld llvm
     - rustup target add ${WIN_TARGET}
     - cargo install --locked --quiet cargo-xwin
-    # ring 0.17 на aarch64-pc-windows-msvc принудительно берёт обычный clang, а
-    # cargo-xwin передаёт include-каталоги MSVC-синтаксисом (/imsvc), которого
-    # GNU-драйвер clang не понимает. Шим в PATH переводит /imsvc в -imsvc;
-    # остальные крейты идут через clang-cl (другое имя бинарника) и не задеты.
-    - |
-      if [ "${WIN_TARGET}" = "aarch64-pc-windows-msvc" ]; then
-        real_clang=$(command -v clang)
-        mkdir -p /usr/local/bin/clang-msvc-shim
-        {
-          echo '#!/bin/bash'
-          echo 'args=()'
-          echo 'for a in "$@"; do'
-          echo '  case "$a" in /imsvc) a="-imsvc" ;; esac'
-          echo '  args+=("$a")'
-          echo 'done'
-          echo "exec ${real_clang} \"\${args[@]}\""
-        } > /usr/local/bin/clang-msvc-shim/clang
-        chmod +x /usr/local/bin/clang-msvc-shim/clang
-        export PATH="/usr/local/bin/clang-msvc-shim:$PATH"
-        echo "clang shim: $real_clang"
-      fi
     - npm ci
   script:
     - npm run gen-icons
@@ -143,9 +123,11 @@ publish-release:
   before_script:
     - apk add --no-cache git curl jq
   script: |
-      # 1. Загрузка в Generic Packages: Linux x86_64 и Windows x86_64 + arm64.
+      # 1. Загрузка в Generic Packages: Linux x86_64 и Windows x86_64.
       #    Имена файлов — контракт самообновления, они же имена ссылок релиза.
-      for f in dist/linux/${APP_NAME} dist/windows/${APP_NAME}.exe dist/windows/${APP_NAME}-arm64.exe; do
+      #    Остальные сборки (Linux arm64, Windows arm64, macOS) добавляет
+      #    publish-mirrored из GitHub-релиза.
+      for f in dist/linux/${APP_NAME} dist/windows/${APP_NAME}.exe; do
         name=$(basename "$f")
         curl --header "JOB-TOKEN: $CI_JOB_TOKEN" --upload-file "$f" "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/stalker-gw/${CI_COMMIT_TAG}/${name}"
       done
@@ -159,8 +141,6 @@ publish-release:
           url: "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/stalker-gw/${CI_COMMIT_TAG}/${APP_NAME}"
         - name: 'Launcher.exe'
           url: "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/stalker-gw/${CI_COMMIT_TAG}/${APP_NAME}.exe"
-        - name: 'Launcher-arm64.exe'
-          url: "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/stalker-gw/${CI_COMMIT_TAG}/${APP_NAME}-arm64.exe"
 
 # --- ЭТАП 4: Обновление launcher-секции индекса ---
 update-index:
@@ -180,23 +160,21 @@ update-index:
     set -euo pipefail
     INDEX_API="${CI_API_V4_URL}/projects/85506224/repository/files/index.json"
     WIN_SIZE=$(wc -c < dist/windows/Launcher.exe)
-    WINA_SIZE=$(wc -c < dist/windows/Launcher-arm64.exe)
     LIN_SIZE=$(wc -c < dist/linux/Launcher)
     WIN_SHA=$(sha256sum dist/windows/Launcher.exe | cut -d' ' -f1)
-    WINA_SHA=$(sha256sum dist/windows/Launcher-arm64.exe | cut -d' ' -f1)
     LIN_SHA=$(sha256sum dist/linux/Launcher | cut -d' ' -f1)
     BG_ETAG=$(curl -fsSIL "${CI_API_V4_URL}/projects/75545910/repository/files/data%2Fbg%2Fbg.jpg/raw?ref=master" | tr -d '\r' | awk 'tolower($1)=="etag:"{sub(/^etag:[ \t]*/,""); print}' | tail -n1)
     curl -fsS -H "PRIVATE-TOKEN: ${LAUNCHER_INDEX_TOKEN}" "${INDEX_API}/raw?ref=master" -o current.json
     BASE_URL="${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/stalker-gw/${CI_COMMIT_TAG}"
-    # Собранные здесь сборки; Linux arm64 и macOS дописывает джоба publish-mirrored.
+    # Собранные здесь сборки; Linux arm64, Windows arm64 и macOS дописывает
+    # джоба publish-mirrored.
     jq --arg tag "$CI_COMMIT_TAG" --arg etag "$BG_ETAG" --arg base "$BASE_URL" \
-       --argjson ws "$WIN_SIZE" --argjson ls "$LIN_SIZE" --argjson was "$WINA_SIZE" \
-       --arg wsha "$WIN_SHA" --arg lsha "$LIN_SHA" --arg washa "$WINA_SHA" '
+       --argjson ws "$WIN_SIZE" --argjson ls "$LIN_SIZE" \
+       --arg wsha "$WIN_SHA" --arg lsha "$LIN_SHA" '
       .launcher.version = $tag
       | .launcher.bg_etag = (if $etag == "" then null else $etag end)
       | .launcher.assets = [
           {name:"Launcher.exe", platform:"windows", size:$ws, sha256:$wsha, url:($base + "/Launcher.exe")},
-          {name:"Launcher-arm64.exe", platform:"windows", size:$was, sha256:$washa, url:($base + "/Launcher-arm64.exe")},
           {name:"Launcher", platform:"linux", size:$ls, sha256:$lsha, url:($base + "/Launcher")}
         ]
       | .generated_at = (now | todate)' current.json > new.json
@@ -211,11 +189,13 @@ update-index:
     fi
 # --- Зеркальные сборки: берутся из GitHub-релиза ---
 # Тег пушится в оба репозитория, GitHub Actions собирает всё, что GitLab собрать
-# не может: macOS под обе архитектуры (на GitLab нет macOS-раннеров) и Linux arm64
-# (у GitLab нет arm64-раннеров, а кросс-сборка Tauri/GTK хрупкая). Джоба ждёт эти
-# ассеты, заливает их в Generic Packages проекта, добавляет ссылки в GitLab-релиз
-# (через API — описание релиза не перезаписывается) и прописывает их в
-# launcher-секцию индекса, по которой работает самообновление.
+# не может: macOS под обе архитектуры (на GitLab нет macOS-раннеров), Linux arm64
+# (нет arm64-раннеров, кросс-сборка Tauri/GTK хрупкая) и Windows arm64 (ring 0.17
+# для этой цели требует GNU-clang, а cargo-xwin отдаёт MSVC-синтаксис /imsvc —
+# их не принимает ни clang, ни clang-cl). Джоба ждёт эти ассеты, заливает их в
+# Generic Packages проекта, добавляет ссылки в GitLab-релиз (через API — описание
+# релиза не перезаписывается) и прописывает их в launcher-секцию индекса, по
+# которой работает самообновление.
 publish-mirrored:
   stage: release
   image: alpine:latest
@@ -224,7 +204,7 @@ publish-mirrored:
   needs:
     - job: update-index
   variables:
-    MIRRORED_ASSETS: "Launcher-arm64 Launcher-macos-arm64 Launcher-macos-x86_64"
+    MIRRORED_ASSETS: "Launcher-arm64 Launcher-arm64.exe Launcher-macos-arm64 Launcher-macos-x86_64"
     GH_REPO: "ChugunovRoman/launcher-gw"
     WAIT_MINUTES: "45"
   before_script:
@@ -244,7 +224,7 @@ publish-mirrored:
         fi
         sleep 30
       done
-      # 2. Скачиваем и проверяем формат: Mach-O для macOS, ELF для Linux
+      # 2. Скачиваем и проверяем формат: Mach-O (macOS), PE (Windows), ELF (Linux)
       mkdir -p dist/mirrored
       curl -fsSL -o "dist/mirrored/${NAME}" "$GH_ASSET_URL"
       ls -l "dist/mirrored/${NAME}"
@@ -254,6 +234,12 @@ publish-mirrored:
           case "$magic" in
             cafebabe|bebafeca|cffaedfe|feedfacf|cefaedfe|feedface) echo "${NAME}: Mach-O ok (${magic})" ;;
             *) echo "${NAME}: скачанный файл не Mach-O (magic=${magic})" >&2; exit 1 ;;
+          esac
+          ;;
+        *.exe)
+          case "$magic" in
+            4d5a*) echo "${NAME}: PE ok" ;;
+            *) echo "${NAME}: скачанный файл не PE (magic=${magic})" >&2; exit 1 ;;
           esac
           ;;
         *)
