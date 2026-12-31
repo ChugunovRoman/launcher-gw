@@ -524,6 +524,18 @@ mod tests {
     let universal = vec![asset("Launcher-macos")];
     let picked = select_launcher_asset(&universal, ReleasePlatform::MacOS, Some(LauncherArch::Arm64)).unwrap();
     assert_eq!(picked.name, "Launcher-macos");
+    // The per-architecture builds are published only by the manual workflow: when the asset of
+    // this architecture is missing, the universal binary is taken, never the other architecture.
+    let arm_and_universal = vec![asset("Launcher-macos-x86_64"), asset("Launcher-macos")];
+    let picked = select_launcher_asset(&arm_and_universal, ReleasePlatform::MacOS, Some(LauncherArch::Arm64)).unwrap();
+    assert_eq!(picked.name, "Launcher-macos");
+    let intel_and_universal = vec![asset("Launcher-macos-arm64"), asset("Launcher-macos")];
+    let picked = select_launcher_asset(&intel_and_universal, ReleasePlatform::MacOS, Some(LauncherArch::X86_64)).unwrap();
+    assert_eq!(picked.name, "Launcher-macos");
+    // With its own architecture published, the universal binary is not taken.
+    let all = vec![asset("Launcher-macos"), asset("Launcher-macos-arm64"), asset("Launcher-macos-x86_64")];
+    let picked = select_launcher_asset(&all, ReleasePlatform::MacOS, Some(LauncherArch::Arm64)).unwrap();
+    assert_eq!(picked.name, "Launcher-macos-arm64");
     // An asset of another architecture is never installed.
     let intel_only = vec![asset("Launcher-macos-x86_64")];
     assert!(select_launcher_asset(&intel_only, ReleasePlatform::MacOS, Some(LauncherArch::Arm64)).is_none());
