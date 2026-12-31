@@ -16,10 +16,12 @@ pub const VERSIONS_DIR: &str = "versions";
 
 pub const EXE_WIN_NAME: &str = "Launcher.exe";
 pub const EXE_LINUX_NAME: &str = "Launcher";
-// Published name of the universal macOS binary. The self-update picks the
-// asset by this name (see ReleasePlatform::from_launcher_name), so CI must
-// upload the macOS build under exactly this name.
+// Published names of the macOS launcher binaries. The self-update picks the
+// asset by name and architecture (see parse_launcher_asset), so CI must upload
+// the macOS builds under exactly these names.
 pub const EXE_MACOS_NAME: &str = "Launcher-macos";
+pub const EXE_MACOS_ARM64_NAME: &str = "Launcher-macos-arm64";
+pub const EXE_MACOS_X86_64_NAME: &str = "Launcher-macos-x86_64";
 pub const BASE_DIR: &str = "com.ruut.stalker";
 pub const CONFIG_NAME: &str = "config.json";
 

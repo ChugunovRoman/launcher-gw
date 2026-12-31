@@ -20,18 +20,80 @@ impl ReleasePlatform {
   /// Classify a launcher asset by the name it is published under.
   ///
   /// Accepts the binary file names (`Launcher.exe`, `Launcher`,
-  /// `Launcher-macos`), the GitLab release-link labels (`Windows`, `Linux`,
-  /// `MacOS`) and the lowercase index `platform` strings. Anything else
-  /// returns None: the self-update replaces the RUNNING executable, so a
-  /// stray release asset (checksum file, bundle, source archive) must never
-  /// be mistaken for a platform binary.
+  /// `Launcher-macos`, `Launcher-macos-arm64`), the GitLab release-link labels
+  /// (`Windows`, `Linux`, `MacOS`) and the lowercase index `platform` strings.
+  /// Anything else returns None: the self-update replaces the RUNNING
+  /// executable, so a stray release asset (checksum file, bundle, source
+  /// archive) must never be mistaken for a platform binary.
   pub fn from_launcher_name(name: &str) -> Option<ReleasePlatform> {
-    match name.to_ascii_lowercase().as_str() {
-      "launcher.exe" | "windows" => Some(ReleasePlatform::Windows),
-      "launcher" | "linux" => Some(ReleasePlatform::Linux),
-      "launcher-macos" | "macos" | "darwin" => Some(ReleasePlatform::MacOS),
+    parse_launcher_asset(name).map(|(platform, _)| platform)
+  }
+}
+
+/// Architecture a launcher binary is built for.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum LauncherArch {
+  Arm64,
+  X86_64,
+}
+
+impl LauncherArch {
+  /// Architecture of the running launcher; None on targets we ship no
+  /// per-architecture build for (an arch-agnostic asset is used instead).
+  pub fn current() -> Option<LauncherArch> {
+    if cfg!(target_arch = "aarch64") {
+      Some(LauncherArch::Arm64)
+    } else if cfg!(target_arch = "x86_64") {
+      Some(LauncherArch::X86_64)
+    } else {
+      None
+    }
+  }
+
+  pub fn parse(token: &str) -> Option<LauncherArch> {
+    match token.to_ascii_lowercase().as_str() {
+      "arm64" | "aarch64" => Some(LauncherArch::Arm64),
+      "x86_64" | "x64" | "amd64" => Some(LauncherArch::X86_64),
       _ => None,
     }
+  }
+}
+
+/// Classify a launcher asset by published name: its platform plus the
+/// architecture the name carries (`Launcher-macos-arm64`, `Launcher-arm64.exe`,
+/// `Launcher-arm64`), if any.
+///
+/// The bare Windows/Linux names (`Launcher.exe`, `Launcher`) are the x86_64
+/// builds; `None` as the architecture is left for the platform labels
+/// (`Windows`, `Linux`, `macos`) and for the universal `Launcher-macos`, which
+/// runs on any architecture of its platform.
+/// `None` as the whole result means the name is no launcher binary.
+pub fn parse_launcher_asset(name: &str) -> Option<(ReleasePlatform, Option<LauncherArch>)> {
+  let lower = name.to_ascii_lowercase();
+  match lower.as_str() {
+    // Bare binaries: the x86_64 build of the platform.
+    "launcher.exe" => return Some((ReleasePlatform::Windows, Some(LauncherArch::X86_64))),
+    "launcher" => return Some((ReleasePlatform::Linux, Some(LauncherArch::X86_64))),
+    // Platform labels (GitLab release links, index `platform` strings) and the
+    // universal macOS binary.
+    "windows" => return Some((ReleasePlatform::Windows, None)),
+    "linux" => return Some((ReleasePlatform::Linux, None)),
+    "launcher-macos" | "macos" | "darwin" => return Some((ReleasePlatform::MacOS, None)),
+    _ => {}
+  }
+  // Per-architecture builds: `<base>-<arch>` with an optional `.exe`:
+  // `Launcher-arm64`, `Launcher-arm64.exe`, `Launcher-macos-arm64`.
+  let (stem, suffix) = lower.rsplit_once('-')?;
+  let (arch_token, extension) = match suffix.rsplit_once('.') {
+    Some((arch, ext)) => (arch, Some(ext)),
+    None => (suffix, None),
+  };
+  let arch = LauncherArch::parse(arch_token)?;
+  match (stem, extension) {
+    ("launcher", Some("exe")) => Some((ReleasePlatform::Windows, Some(arch))),
+    ("launcher", None) => Some((ReleasePlatform::Linux, Some(arch))),
+    ("launcher-macos" | "macos" | "darwin", None) => Some((ReleasePlatform::MacOS, Some(arch))),
+    _ => None,
   }
 }
 
@@ -185,7 +247,7 @@ pub struct AssetSha256 {
 
 #[cfg(test)]
 mod tests {
-  use super::ReleasePlatform;
+  use super::{parse_launcher_asset, LauncherArch, ReleasePlatform};
 
   /// The self-update replaces the running executable with the matched asset,
   /// so classification must be exact: known launcher names only, everything
@@ -211,5 +273,46 @@ mod tests {
     assert_eq!(ReleasePlatform::from_launcher_name("Launcher.dmg"), None);
     assert_eq!(ReleasePlatform::from_launcher_name("Launcher.zip"), None);
     assert_eq!(ReleasePlatform::from_launcher_name(""), None);
+  }
+
+  /// Per-architecture builds carry their architecture in the name; the bare
+  /// Windows/Linux names are the x86_64 builds, the universal `Launcher-macos`
+  /// stays arch-agnostic and unknown suffixes are rejected.
+  #[test]
+  fn launcher_asset_carries_its_architecture() {
+    assert_eq!(
+      parse_launcher_asset("Launcher-macos-arm64"),
+      Some((ReleasePlatform::MacOS, Some(LauncherArch::Arm64)))
+    );
+    assert_eq!(
+      parse_launcher_asset("Launcher-macos-x86_64"),
+      Some((ReleasePlatform::MacOS, Some(LauncherArch::X86_64)))
+    );
+    assert_eq!(
+      parse_launcher_asset("macos-aarch64"),
+      Some((ReleasePlatform::MacOS, Some(LauncherArch::Arm64)))
+    );
+    // Linux and Windows arm64 builds; the bare names are x86_64.
+    assert_eq!(
+      parse_launcher_asset("Launcher-arm64"),
+      Some((ReleasePlatform::Linux, Some(LauncherArch::Arm64)))
+    );
+    assert_eq!(
+      parse_launcher_asset("Launcher-arm64.exe"),
+      Some((ReleasePlatform::Windows, Some(LauncherArch::Arm64)))
+    );
+    assert_eq!(parse_launcher_asset("Launcher.exe"), Some((ReleasePlatform::Windows, Some(LauncherArch::X86_64))));
+    assert_eq!(parse_launcher_asset("Launcher"), Some((ReleasePlatform::Linux, Some(LauncherArch::X86_64))));
+    // The universal macOS binary and the platform labels stay arch-agnostic.
+    assert_eq!(parse_launcher_asset("Launcher-macos"), Some((ReleasePlatform::MacOS, None)));
+    assert_eq!(parse_launcher_asset("Windows"), Some((ReleasePlatform::Windows, None)));
+    assert_eq!(parse_launcher_asset("Linux"), Some((ReleasePlatform::Linux, None)));
+    assert_eq!(parse_launcher_asset("macos"), Some((ReleasePlatform::MacOS, None)));
+    // Unknown suffixes and other formats are not launcher binaries.
+    assert_eq!(parse_launcher_asset("Launcher-macos-riscv64"), None);
+    assert_eq!(parse_launcher_asset("Launcher-arm64.dmg"), None);
+    assert_eq!(parse_launcher_asset("Launcher-macos-arm64.dmg"), None);
+    assert_eq!(parse_launcher_asset("Launcher-arm64.sha256"), None);
+    assert_eq!(parse_launcher_asset("Launcher-macos-arm64"), Some((ReleasePlatform::MacOS, Some(LauncherArch::Arm64))));
   }
 }

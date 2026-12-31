@@ -11,7 +11,15 @@ env:
 jobs:
   # --- ЭТАП 1: Сборка под Linux ---
   build-linux:
-    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            asset: Launcher
+          - runner: ubuntu-24.04-arm
+            asset: Launcher-arm64
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -33,16 +41,27 @@ jobs:
           npm run gen-icons
           npm run tauri build
           mkdir -p ./upload
-          cp src-tauri/target/release/${{ env.APP_NAME }} ./upload/${{ env.APP_NAME }}
+          cp src-tauri/target/release/${{ env.APP_NAME }} ./upload/${{ matrix.asset }}
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: linux-binary
-          path: ./upload/${{ env.APP_NAME }}
+          name: linux-binary-${{ matrix.asset }}
+          path: ./upload/${{ matrix.asset }}
 
   # --- ЭТАП 2: Сборка под Windows (параллельно) ---
+  # x86_64 собирается нативно, arm64 — кросс-сборкой на том же раннере: в образе
+  # windows-latest есть ARM64-инструменты MSVC (VC.Tools.ARM64). Имена ассетов —
+  # контракт самообновления: Launcher.exe (x86_64), Launcher-arm64.exe (arm64).
   build-windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-pc-windows-msvc
+            asset: Launcher.exe
+          - target: aarch64-pc-windows-msvc
+            asset: Launcher-arm64.exe
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -53,24 +72,39 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           cache: true
+          targets: ${{ matrix.target }}
 
       - name: Build
         run: |
           npm ci
           npm run gen-icons
-          npm run tauri build
+          npm run tauri build -- --target ${{ matrix.target }}
           mkdir upload
-          copy src-tauri\target\release\${{ env.APP_NAME }}.exe upload\${{ env.APP_NAME }}.exe
+          copy src-tauri\target\${{ matrix.target }}\release\${{ env.APP_NAME }}.exe upload\${{ matrix.asset }}
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: windows-binary
-          path: upload/${{ env.APP_NAME }}.exe
+          name: windows-binary-${{ matrix.target }}
+          path: upload/${{ matrix.asset }}
 
-  # --- ЭТАП 2b: Сборка под macOS (параллельно, universal: arm64 + x86_64) ---
+  # --- ЭТАП 2b: Сборка под macOS (параллельно, нативные сборки под каждую архитектуру) ---
+  # Каждая архитектура собирается на своём раннере: macos-latest — Apple Silicon,
+  # macos-15-intel — Intel. Ассеты получаются отдельные и вдвое меньше
+  # универсального бинарника. Имена ассетов — контракт самообновления
+  # (EXE_MACOS_ARM64_NAME / EXE_MACOS_X86_64_NAME в consts.rs).
   build-macos:
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            target: aarch64-apple-darwin
+            asset: Launcher-macos-arm64
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            asset: Launcher-macos-x86_64
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -79,22 +113,22 @@ jobs:
           cache: 'npm'
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          targets: ${{ matrix.target }}
 
       - name: Build
         run: |
           npm ci
           npm run gen-icons
-          npm run tauri build -- --target universal-apple-darwin
+          npm run tauri build -- --target ${{ matrix.target }}
           mkdir -p ./upload
-          # Published name is the self-update contract (EXE_MACOS_NAME)
-          cp src-tauri/target/universal-apple-darwin/release/${{ env.APP_NAME }} ./upload/Launcher-macos
+          # Published name is the self-update contract
+          cp src-tauri/target/${{ matrix.target }}/release/${{ env.APP_NAME }} ./upload/${{ matrix.asset }}
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: macos-binary
-          path: upload/Launcher-macos
+          name: macos-binary-${{ matrix.target }}
+          path: upload/${{ matrix.asset }}
 
   # --- ЭТАП 3: Создание релиза ---
   publish-release:
@@ -139,26 +173,31 @@ jobs:
         run: |
           set -euo pipefail
           cd ./release-assets
-          WIN_SIZE=$(stat -c%s Launcher.exe)
-          LIN_SIZE=$(stat -c%s Launcher)
-          MAC_SIZE=$(stat -c%s Launcher-macos)
-          WIN_SHA=$(sha256sum Launcher.exe | cut -d' ' -f1)
-          LIN_SHA=$(sha256sum Launcher | cut -d' ' -f1)
-          MAC_SHA=$(sha256sum Launcher-macos | cut -d' ' -f1)
+          BASE="https://github.com/ChugunovRoman/launcher-gw/releases/download/$TAG"
+          # Все сборки релиза: x86_64 и arm64 для Windows/Linux, две архитектуры macOS.
+          # Имя файла — контракт самообновления (parse_launcher_asset в лаунчере).
+          : > assets.jsonl
+          for f in Launcher.exe Launcher-arm64.exe Launcher Launcher-arm64 Launcher-macos-arm64 Launcher-macos-x86_64; do
+            if [ ! -f "$f" ]; then echo "::error::missing launcher asset $f"; exit 1; fi
+            case "$f" in
+              *macos*) platform=macos ;;
+              *.exe) platform=windows ;;
+              *) platform=linux ;;
+            esac
+            size=$(stat -c%s "$f")
+            sha=$(sha256sum "$f" | cut -d' ' -f1)
+            jq -n --arg name "$f" --arg platform "$platform" --arg url "$BASE/$f" --arg sha "$sha" --argjson size "$size" \
+              '{name:$name, platform:$platform, size:$size, sha256:$sha, url:$url}' >> assets.jsonl
+          done
           BG_ETAG=$(curl -fsSIL "https://github.com/ChugunovRoman/launcher-gw/raw/master/src%2Fstatic%2Fbg.jpg" | tr -d '\r' | awk 'tolower($1)=="etag:"{sub(/^etag:[ \t]*/,""); print}' | tail -n1)
           curl -fsS -H "Authorization: Bearer $GH_TOKEN" \
             https://api.github.com/repos/Global-War-Releases/index/contents/index.json -o meta.json
           SHA=$(jq -r '.sha' meta.json)
           jq -r '.content' meta.json | base64 -d > current.json
-          jq --arg tag "$TAG" --arg etag "$BG_ETAG" --argjson ws "$WIN_SIZE" --argjson ls "$LIN_SIZE" --argjson ms "$MAC_SIZE" \
-             --arg wsha "$WIN_SHA" --arg lsha "$LIN_SHA" --arg msha "$MAC_SHA" '
+          jq --arg tag "$TAG" --arg etag "$BG_ETAG" --slurpfile assets assets.jsonl '
             .launcher.version = $tag
             | .launcher.bg_etag = (if $etag == "" then null else $etag end)
-            | .launcher.assets = [
-                {name:"Launcher.exe", platform:"windows", size:$ws, sha256:$wsha, url:("https://github.com/ChugunovRoman/launcher-gw/releases/download/" + $tag + "/Launcher.exe")},
-                {name:"Launcher", platform:"linux", size:$ls, sha256:$lsha, url:("https://github.com/ChugunovRoman/launcher-gw/releases/download/" + $tag + "/Launcher")},
-                {name:"Launcher-macos", platform:"macos", size:$ms, sha256:$msha, url:("https://github.com/ChugunovRoman/launcher-gw/releases/download/" + $tag + "/Launcher-macos")}
-              ]
+            | .launcher.assets = $assets
             | .generated_at = (now | todate)' current.json > new.json
           CONTENT=$(base64 -w0 new.json)
           jq -n --arg msg "Update launcher to $TAG" --arg content "$CONTENT" --arg sha "$SHA" \

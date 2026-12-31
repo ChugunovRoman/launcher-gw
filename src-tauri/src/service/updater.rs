@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::consts::{BASE_DIR, GITHUB_LAUNCHER_REPO_NAME, LAUNCHER_SHA256_MISMATCH, MAIN_DEVELOPER_NAME, REPO_LAUNCGER_ID_2};
 use crate::providers::ApiClient::ApiClient::ApiClient;
-use crate::providers::dto::{ReleaseAssetGit, ReleaseGit, ReleasePlatform};
+use crate::providers::dto::{parse_launcher_asset, LauncherArch, ReleaseAssetGit, ReleaseGit, ReleasePlatform};
 use crate::utils::paths::get_exe_name;
 use crate::utils::resources::launcher_exe;
 use anyhow::{Context, Result, bail};
@@ -162,14 +162,11 @@ impl ServiceUpdater {
 
     log::debug!("ServiceUpdater.download, asset_name: {:?}", &asset_name);
 
-    // Match by published asset name, not by the leniently classified
-    // `platform` field: the classifier files any unknown asset under MacOS,
-    // and this download REPLACES the running executable — a checksum or
-    // archive file must never be picked instead of the real binary.
-    if let Some(target) = release
-      .assets
-      .iter()
-      .find(|asset| ReleasePlatform::from_launcher_name(&asset.name) == Some(asset_name))
+    // Match by published asset name (platform + architecture), not by the
+    // leniently classified `platform` field: this download REPLACES the
+    // running executable — a checksum, an archive or a binary for another
+    // architecture must never be picked instead of the real one.
+    if let Some(target) = select_launcher_asset(&release.assets, asset_name, LauncherArch::current())
     {
       log::debug!("ServiceUpdater.download, target: {:?}", &target);
 
@@ -305,11 +302,45 @@ fn current_platform() -> ReleasePlatform {
   }
 }
 
+/// Asset this build replaces itself with: the binary of this platform and, for
+/// the assets that name their architecture, of the running architecture.
+/// Fallbacks: an arch-agnostic asset where it can actually run (the universal
+/// macOS binary) and the x86_64 Windows binary on ARM64 Windows, which runs it
+/// under emulation. A binary of another architecture never matches on Linux.
+fn select_launcher_asset<'a>(
+  assets: &'a [ReleaseAssetGit],
+  platform: ReleasePlatform,
+  arch: Option<LauncherArch>,
+) -> Option<&'a ReleaseAssetGit> {
+  let mut universal = None;
+  let mut emulated = None;
+  for asset in assets {
+    let Some((asset_platform, asset_arch)) = parse_launcher_asset(&asset.name) else {
+      continue;
+    };
+    if asset_platform != platform {
+      continue;
+    }
+    match asset_arch {
+      Some(a) if Some(a) == arch => return Some(asset),
+      None if platform == ReleasePlatform::MacOS => universal = universal.or(Some(asset)),
+      // Windows on ARM runs the x86_64 binary under emulation; Linux does not.
+      Some(LauncherArch::X86_64)
+        if platform == ReleasePlatform::Windows && arch == Some(LauncherArch::Arm64) =>
+      {
+        emulated = emulated.or(Some(asset))
+      }
+      _ => {}
+    }
+  }
+  universal.or(emulated)
+}
+
 /// True when the asset list carries a binary for this platform. The match is
 /// by published name — the same predicate `download` selects with — so the
 /// guard exactly predicts whether an update can be installed.
 fn has_platform_asset(assets: &[ReleaseAssetGit]) -> bool {
-  assets.iter().any(|a| ReleasePlatform::from_launcher_name(&a.name) == Some(current_platform()))
+  select_launcher_asset(assets, current_platform(), LauncherArch::current()).is_some()
 }
 
 // ---------------------------------------------------------------------------
@@ -468,5 +499,60 @@ mod tests {
     let json = serde_json::to_value(LauncherUpdateState::default()).unwrap();
     assert_eq!(json["status"], "idle");
     assert!(json["stage"].is_null());
+  }
+
+  fn asset(name: &str) -> ReleaseAssetGit {
+    ReleaseAssetGit {
+      name: name.to_string(),
+      platform: ReleasePlatform::MacOS,
+      size: 1,
+      download_link: format!("https://example.invalid/{}", name),
+    }
+  }
+
+  /// The macOS builds are published per architecture; the self-update must
+  /// take the binary of its own architecture and fall back to the universal
+  /// one only when no per-architecture asset is listed.
+  #[test]
+  fn macos_assets_are_selected_by_architecture() {
+    let both = vec![asset("Launcher-macos-arm64"), asset("Launcher-macos-x86_64")];
+    let picked = select_launcher_asset(&both, ReleasePlatform::MacOS, Some(LauncherArch::Arm64)).unwrap();
+    assert_eq!(picked.name, "Launcher-macos-arm64");
+    let picked = select_launcher_asset(&both, ReleasePlatform::MacOS, Some(LauncherArch::X86_64)).unwrap();
+    assert_eq!(picked.name, "Launcher-macos-x86_64");
+    // A universal binary is the fallback for any architecture.
+    let universal = vec![asset("Launcher-macos")];
+    let picked = select_launcher_asset(&universal, ReleasePlatform::MacOS, Some(LauncherArch::Arm64)).unwrap();
+    assert_eq!(picked.name, "Launcher-macos");
+    // An asset of another architecture is never installed.
+    let intel_only = vec![asset("Launcher-macos-x86_64")];
+    assert!(select_launcher_asset(&intel_only, ReleasePlatform::MacOS, Some(LauncherArch::Arm64)).is_none());
+    // Stray release files and other platforms are ignored.
+    let stray = vec![asset("Launcher-macos-arm64.sha256"), asset("Launcher.exe")];
+    assert!(select_launcher_asset(&stray, ReleasePlatform::MacOS, Some(LauncherArch::Arm64)).is_none());
+  }
+
+  /// Windows and Linux ship x86_64 and arm64 builds; the bare names are the
+  /// x86_64 ones. Linux never falls back to an x86_64 binary on arm64, Windows
+  /// keeps it as the emulated fallback.
+  #[test]
+  fn arm64_builds_are_selected_for_arm64() {
+    let assets = vec![
+      asset("Launcher.exe"),
+      asset("Launcher-arm64.exe"),
+      asset("Launcher"),
+      asset("Launcher-arm64"),
+    ];
+    let pick = |platform, arch| select_launcher_asset(&assets, platform, arch).map(|a| a.name.as_str());
+    assert_eq!(pick(ReleasePlatform::Windows, Some(LauncherArch::X86_64)), Some("Launcher.exe"));
+    assert_eq!(pick(ReleasePlatform::Windows, Some(LauncherArch::Arm64)), Some("Launcher-arm64.exe"));
+    assert_eq!(pick(ReleasePlatform::Linux, Some(LauncherArch::X86_64)), Some("Launcher"));
+    assert_eq!(pick(ReleasePlatform::Linux, Some(LauncherArch::Arm64)), Some("Launcher-arm64"));
+    let x64_only = vec![asset("Launcher"), asset("Launcher.exe")];
+    assert!(select_launcher_asset(&x64_only, ReleasePlatform::Linux, Some(LauncherArch::Arm64)).is_none());
+    assert_eq!(
+      select_launcher_asset(&x64_only, ReleasePlatform::Windows, Some(LauncherArch::Arm64)).map(|a| a.name.as_str()),
+      Some("Launcher.exe")
+    );
   }
 }

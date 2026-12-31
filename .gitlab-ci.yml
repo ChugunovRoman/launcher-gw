@@ -81,24 +81,32 @@ build-linux:
     paths:
       - dist/linux/
 
+# Windows: x86_64 и arm64 собираются кросс-сборкой через cargo-xwin на одном образе.
+# Имена файлов — контракт самообновления (Launcher.exe — x86_64, Launcher-arm64.exe — arm64).
 build-windows:
   stage: build
   image: ivangabriele/tauri:debian-bookworm-20
   rules:
     - if: $CI_COMMIT_TAG
+  parallel:
+    matrix:
+      - WIN_TARGET: x86_64-pc-windows-msvc
+        WIN_ASSET: Launcher.exe
+      - WIN_TARGET: aarch64-pc-windows-msvc
+        WIN_ASSET: Launcher-arm64.exe
   before_script:
     - export PATH="$CARGO_HOME/bin:$PATH"
     - rustup default stable
     - apt-get update
     - apt-get -y install nsis clang lld llvm
-    - rustup target add x86_64-pc-windows-msvc
+    - rustup target add ${WIN_TARGET}
     - cargo install --locked --quiet cargo-xwin
     - npm ci
   script:
     - npm run gen-icons
-    - npm run tauri-build-windows
+    - npm run tauri -- build --runner cargo-xwin --target ${WIN_TARGET}
     - mkdir -p ./dist/windows
-    - cp src-tauri/target/x86_64-pc-windows-msvc/release/${APP_NAME}.exe ./dist/windows/${APP_NAME}.exe
+    - cp src-tauri/target/${WIN_TARGET}/release/${APP_NAME}.exe ./dist/windows/${WIN_ASSET}
   artifacts:
     paths:
       - dist/windows/
@@ -114,19 +122,24 @@ publish-release:
   before_script:
     - apk add --no-cache git curl jq
   script: |
-      # 1. Загрузка в Generic Packages
-      curl --header "JOB-TOKEN: $CI_JOB_TOKEN" --upload-file dist/linux/${APP_NAME} "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/stalker-gw/${CI_COMMIT_TAG}/${APP_NAME}"
-      curl --header "JOB-TOKEN: $CI_JOB_TOKEN" --upload-file dist/windows/${APP_NAME}.exe "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/stalker-gw/${CI_COMMIT_TAG}/${APP_NAME}.exe"
+      # 1. Загрузка в Generic Packages: Linux x86_64 и Windows x86_64 + arm64.
+      #    Имена файлов — контракт самообновления, они же имена ссылок релиза.
+      for f in dist/linux/${APP_NAME} dist/windows/${APP_NAME}.exe dist/windows/${APP_NAME}-arm64.exe; do
+        name=$(basename "$f")
+        curl --header "JOB-TOKEN: $CI_JOB_TOKEN" --upload-file "$f" "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/stalker-gw/${CI_COMMIT_TAG}/${name}"
+      done
   release:
     name: 'Release $CI_COMMIT_TAG'
     tag_name: '$CI_COMMIT_TAG'
     description: 'Portable binaries for GW Launcher'
     assets:
       links:
-        - name: 'Linux'
+        - name: 'Launcher'
           url: "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/stalker-gw/${CI_COMMIT_TAG}/${APP_NAME}"
-        - name: 'Windows'
+        - name: 'Launcher.exe'
           url: "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/stalker-gw/${CI_COMMIT_TAG}/${APP_NAME}.exe"
+        - name: 'Launcher-arm64.exe'
+          url: "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/stalker-gw/${CI_COMMIT_TAG}/${APP_NAME}-arm64.exe"
 
 # --- ЭТАП 4: Обновление launcher-секции индекса ---
 update-index:
@@ -146,18 +159,23 @@ update-index:
     set -euo pipefail
     INDEX_API="${CI_API_V4_URL}/projects/85506224/repository/files/index.json"
     WIN_SIZE=$(wc -c < dist/windows/Launcher.exe)
+    WINA_SIZE=$(wc -c < dist/windows/Launcher-arm64.exe)
     LIN_SIZE=$(wc -c < dist/linux/Launcher)
     WIN_SHA=$(sha256sum dist/windows/Launcher.exe | cut -d' ' -f1)
+    WINA_SHA=$(sha256sum dist/windows/Launcher-arm64.exe | cut -d' ' -f1)
     LIN_SHA=$(sha256sum dist/linux/Launcher | cut -d' ' -f1)
     BG_ETAG=$(curl -fsSIL "${CI_API_V4_URL}/projects/75545910/repository/files/data%2Fbg%2Fbg.jpg/raw?ref=master" | tr -d '\r' | awk 'tolower($1)=="etag:"{sub(/^etag:[ \t]*/,""); print}' | tail -n1)
     curl -fsS -H "PRIVATE-TOKEN: ${LAUNCHER_INDEX_TOKEN}" "${INDEX_API}/raw?ref=master" -o current.json
     BASE_URL="${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/stalker-gw/${CI_COMMIT_TAG}"
+    # Собранные здесь сборки; Linux arm64 и macOS дописывает джоба publish-mirrored.
     jq --arg tag "$CI_COMMIT_TAG" --arg etag "$BG_ETAG" --arg base "$BASE_URL" \
-       --argjson ws "$WIN_SIZE" --argjson ls "$LIN_SIZE" --arg wsha "$WIN_SHA" --arg lsha "$LIN_SHA" '
+       --argjson ws "$WIN_SIZE" --argjson ls "$LIN_SIZE" --argjson was "$WINA_SIZE" \
+       --arg wsha "$WIN_SHA" --arg lsha "$LIN_SHA" --arg washa "$WINA_SHA" '
       .launcher.version = $tag
       | .launcher.bg_etag = (if $etag == "" then null else $etag end)
       | .launcher.assets = [
           {name:"Launcher.exe", platform:"windows", size:$ws, sha256:$wsha, url:($base + "/Launcher.exe")},
+          {name:"Launcher-arm64.exe", platform:"windows", size:$was, sha256:$washa, url:($base + "/Launcher-arm64.exe")},
           {name:"Launcher", platform:"linux", size:$ls, sha256:$lsha, url:($base + "/Launcher")}
         ]
       | .generated_at = (now | todate)' current.json > new.json
@@ -170,14 +188,14 @@ update-index:
         -H "Content-Type: application/json" "${INDEX_API}" -d @body.json)
       if [ "$STATUS2" != "201" ]; then echo "PUT=$STATUS POST=$STATUS2"; cat resp.json; exit 1; fi
     fi
-# --- macOS: сборка берётся из GitHub-релиза (на GitLab нет macOS-раннеров) ---
-# Тег пушится в оба репозитория: GitHub Actions собирает universal-бинарник
-# Launcher-macos и кладёт его в свой релиз (ChugunovRoman/launcher-gw).
-# Джоба ждёт этот ассет, заливает его в Generic Packages проекта, добавляет
-# ссылку в GitLab-релиз (через API — описание релиза не перезаписывается) и
-# прописывает macOS-ассет в launcher-секцию индекса, по которой работает
-# самообновление (assets: platform "macos", name Launcher-macos, size, sha256).
-publish-macos:
+# --- Зеркальные сборки: берутся из GitHub-релиза ---
+# Тег пушится в оба репозитория, GitHub Actions собирает всё, что GitLab собрать
+# не может: macOS под обе архитектуры (на GitLab нет macOS-раннеров) и Linux arm64
+# (у GitLab нет arm64-раннеров, а кросс-сборка Tauri/GTK хрупкая). Джоба ждёт эти
+# ассеты, заливает их в Generic Packages проекта, добавляет ссылки в GitLab-релиз
+# (через API — описание релиза не перезаписывается) и прописывает их в
+# launcher-секцию индекса, по которой работает самообновление.
+publish-mirrored:
   stage: release
   image: alpine:latest
   rules:
@@ -185,80 +203,103 @@ publish-macos:
   needs:
     - job: update-index
   variables:
-    MACOS_ASSET_NAME: "Launcher-macos"
+    MIRRORED_ASSETS: "Launcher-arm64 Launcher-macos-arm64 Launcher-macos-x86_64"
     GH_REPO: "ChugunovRoman/launcher-gw"
     WAIT_MINUTES: "45"
   before_script:
     - apk add --no-cache curl jq coreutils bash
   script: |
     set -euo pipefail
-    GH_ASSET_URL="https://github.com/${GH_REPO}/releases/download/${CI_COMMIT_TAG}/${MACOS_ASSET_NAME}"
-    # 1. Ждём сборку macOS в GitHub-релизе (GitHub Actions идёт параллельно пайплайну)
-    echo "Ждём ${MACOS_ASSET_NAME} в GitHub-релизе ${CI_COMMIT_TAG} (до ${WAIT_MINUTES} мин)..."
-    deadline=$(( $(date +%s) + WAIT_MINUTES * 60 ))
-    until curl -fsSLI -o /dev/null "$GH_ASSET_URL"; do
-      if [ "$(date +%s)" -ge "$deadline" ]; then
-        echo "В GitHub-релизе ${CI_COMMIT_TAG} нет ассета ${MACOS_ASSET_NAME}" >&2
-        exit 1
-      fi
-      sleep 30
-    done
-    # 2. Скачиваем и проверяем, что это Mach-O, а не страница ошибки
-    mkdir -p dist/macos
-    curl -fsSL -o "dist/macos/${MACOS_ASSET_NAME}" "$GH_ASSET_URL"
-    ls -l dist/macos
-    magic=$(head -c 4 "dist/macos/${MACOS_ASSET_NAME}" | od -An -tx1 | tr -d ' \n')
-    case "$magic" in
-      cafebabe|bebafeca|cffaedfe|feedfacf|cefaedfe|feedface) echo "Mach-O ok: ${magic}" ;;
-      *) echo "Скачанный файл не Mach-O (magic=${magic})" >&2; exit 1 ;;
-    esac
-    MAC_SIZE=$(wc -c < "dist/macos/${MACOS_ASSET_NAME}")
-    MAC_SHA=$(sha256sum "dist/macos/${MACOS_ASSET_NAME}" | cut -d' ' -f1)
-    PKG_URL="${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/stalker-gw/${CI_COMMIT_TAG}/${MACOS_ASSET_NAME}"
-    # 3. Загрузка в Generic Packages. Повторный запуск джобы: тот же sha256 —
-    #    пропускаем, другой — удаляем старый файл и заливаем заново
-    skip_upload=0
-    PKG_ID=$(curl -fsS -H "JOB-TOKEN: $CI_JOB_TOKEN" \
-      "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages?package_type=generic&package_name=stalker-gw&per_page=100" \
-      | jq -r --arg v "$CI_COMMIT_TAG" '.[] | select(.version == $v) | .id' | head -n1 || true)
-    if [ -n "${PKG_ID:-}" ]; then
-      FILES=$(curl -fsS -H "JOB-TOKEN: $CI_JOB_TOKEN" \
-        "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/${PKG_ID}/package_files?per_page=100")
-      FILE_ID=$(printf '%s' "$FILES" | jq -r --arg n "$MACOS_ASSET_NAME" '.[] | select(.file_name == $n) | .id' | head -n1)
-      FILE_SHA=$(printf '%s' "$FILES" | jq -r --arg n "$MACOS_ASSET_NAME" '.[] | select(.file_name == $n) | .file_sha256 // ""' | head -n1)
-      if [ -n "${FILE_ID:-}" ]; then
-        if [ "$FILE_SHA" = "$MAC_SHA" ]; then
-          echo "${MACOS_ASSET_NAME} уже загружен с тем же sha256 — пропускаем загрузку"
-          skip_upload=1
-        else
-          curl -fsS -X DELETE -H "JOB-TOKEN: $CI_JOB_TOKEN" \
-            "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/${PKG_ID}/package_files/${FILE_ID}" || true
+    : > mirrored_assets.jsonl
+    for NAME in $MIRRORED_ASSETS; do
+      GH_ASSET_URL="https://github.com/${GH_REPO}/releases/download/${CI_COMMIT_TAG}/${NAME}"
+      # 1. Ждём сборку в GitHub-релизе (GitHub Actions идёт параллельно пайплайну)
+      echo "Ждём ${NAME} в GitHub-релизе ${CI_COMMIT_TAG} (до ${WAIT_MINUTES} мин)..."
+      deadline=$(( $(date +%s) + WAIT_MINUTES * 60 ))
+      until curl -fsSLI -o /dev/null "$GH_ASSET_URL"; do
+        if [ "$(date +%s)" -ge "$deadline" ]; then
+          echo "В GitHub-релизе ${CI_COMMIT_TAG} нет ассета ${NAME}" >&2
+          exit 1
+        fi
+        sleep 30
+      done
+      # 2. Скачиваем и проверяем формат: Mach-O для macOS, ELF для Linux
+      mkdir -p dist/mirrored
+      curl -fsSL -o "dist/mirrored/${NAME}" "$GH_ASSET_URL"
+      ls -l "dist/mirrored/${NAME}"
+      magic=$(head -c 4 "dist/mirrored/${NAME}" | od -An -tx1 | tr -d ' \n')
+      case "$NAME" in
+        *macos*)
+          case "$magic" in
+            cafebabe|bebafeca|cffaedfe|feedfacf|cefaedfe|feedface) echo "${NAME}: Mach-O ok (${magic})" ;;
+            *) echo "${NAME}: скачанный файл не Mach-O (magic=${magic})" >&2; exit 1 ;;
+          esac
+          ;;
+        *)
+          case "$magic" in
+            7f454c46) echo "${NAME}: ELF ok" ;;
+            *) echo "${NAME}: скачанный файл не ELF (magic=${magic})" >&2; exit 1 ;;
+          esac
+          ;;
+      esac
+      SIZE=$(wc -c < "dist/mirrored/${NAME}")
+      SHA=$(sha256sum "dist/mirrored/${NAME}" | cut -d' ' -f1)
+      PKG_URL="${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/stalker-gw/${CI_COMMIT_TAG}/${NAME}"
+      # 3. Загрузка в Generic Packages. Повторный запуск джобы: тот же sha256 —
+      #    пропускаем, другой — удаляем старый файл и заливаем заново
+      skip_upload=0
+      PKG_ID=$(curl -fsS -H "JOB-TOKEN: $CI_JOB_TOKEN" \
+        "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages?package_type=generic&package_name=stalker-gw&per_page=100" \
+        | jq -r --arg v "$CI_COMMIT_TAG" '.[] | select(.version == $v) | .id' | head -n1 || true)
+      if [ -n "${PKG_ID:-}" ]; then
+        FILES=$(curl -fsS -H "JOB-TOKEN: $CI_JOB_TOKEN" \
+          "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/${PKG_ID}/package_files?per_page=100")
+        FILE_ID=$(printf '%s' "$FILES" | jq -r --arg n "$NAME" '.[] | select(.file_name == $n) | .id' | head -n1)
+        FILE_SHA=$(printf '%s' "$FILES" | jq -r --arg n "$NAME" '.[] | select(.file_name == $n) | .file_sha256 // ""' | head -n1)
+        if [ -n "${FILE_ID:-}" ]; then
+          if [ "$FILE_SHA" = "$SHA" ]; then
+            echo "${NAME} уже загружен с тем же sha256 — пропускаем загрузку"
+            skip_upload=1
+          else
+            curl -fsS -X DELETE -H "JOB-TOKEN: $CI_JOB_TOKEN" \
+              "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/${PKG_ID}/package_files/${FILE_ID}" || true
+          fi
         fi
       fi
-    fi
-    if [ "$skip_upload" != "1" ]; then
-      curl -fsS --header "JOB-TOKEN: $CI_JOB_TOKEN" --upload-file "dist/macos/${MACOS_ASSET_NAME}" "$PKG_URL"
-    fi
-    # 4. Ссылка в GitLab-релизе (аддитивно, описание релиза не трогаем)
-    RELEASE=$(curl -fsS -H "JOB-TOKEN: $CI_JOB_TOKEN" "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/releases/${CI_COMMIT_TAG}")
-    if printf '%s' "$RELEASE" | jq -e --arg n "$MACOS_ASSET_NAME" '.assets.links[] | select(.name == $n)' > /dev/null 2>&1; then
-      echo "Ссылка ${MACOS_ASSET_NAME} уже есть в релизе ${CI_COMMIT_TAG}"
-    else
-      curl -fsS -X POST -H "JOB-TOKEN: $CI_JOB_TOKEN" \
-        "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/releases/${CI_COMMIT_TAG}/assets/links" \
-        --data-urlencode "name=${MACOS_ASSET_NAME}" \
-        --data-urlencode "url=${PKG_URL}" \
-        --data-urlencode "link_type=package" > /dev/null
-      echo "Ссылка ${MACOS_ASSET_NAME} добавлена в релиз ${CI_COMMIT_TAG}"
-    fi
-    # 5. Индекс лаунчера: заменяем только macOS-ассет, остальные платформы не трогаем
+      if [ "$skip_upload" != "1" ]; then
+        curl -fsS --header "JOB-TOKEN: $CI_JOB_TOKEN" --upload-file "dist/mirrored/${NAME}" "$PKG_URL"
+      fi
+      # 4. Ссылка в GitLab-релизе (аддитивно, описание релиза не трогаем)
+      RELEASE=$(curl -fsS -H "JOB-TOKEN: $CI_JOB_TOKEN" "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/releases/${CI_COMMIT_TAG}")
+      if printf '%s' "$RELEASE" | jq -e --arg n "$NAME" '.assets.links[] | select(.name == $n)' > /dev/null 2>&1; then
+        echo "Ссылка ${NAME} уже есть в релизе ${CI_COMMIT_TAG}"
+      else
+        curl -fsS -X POST -H "JOB-TOKEN: $CI_JOB_TOKEN" \
+          "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/releases/${CI_COMMIT_TAG}/assets/links" \
+          --data-urlencode "name=${NAME}" \
+          --data-urlencode "url=${PKG_URL}" \
+          --data-urlencode "link_type=package" > /dev/null
+        echo "Ссылка ${NAME} добавлена в релиз ${CI_COMMIT_TAG}"
+      fi
+      # Запись для индекса: по name лаунчер выбирает бинарник своей архитектуры
+      case "$NAME" in
+        *macos*) PLATFORM="macos" ;;
+        *.exe) PLATFORM="windows" ;;
+        *) PLATFORM="linux" ;;
+      esac
+      jq -n --arg name "$NAME" --arg platform "$PLATFORM" --arg url "$PKG_URL" --arg sha "$SHA" --argjson size "$SIZE" \
+        '{name:$name, platform:$platform, size:$size, sha256:$sha, url:$url}' >> mirrored_assets.jsonl
+      echo "Зеркальный ассет ${NAME} ${CI_COMMIT_TAG} опубликован: ${PKG_URL} (${SIZE} байт, sha256 ${SHA})"
+    done
+    # 5. Индекс лаунчера: заменяем записи зеркальных ассетов по имени, собранные
+    #    GitLab'ом (windows/linux x86_64) не трогаем
     INDEX_API="${CI_API_V4_URL}/projects/85506224/repository/files/index.json"
     curl -fsS -H "PRIVATE-TOKEN: ${LAUNCHER_INDEX_TOKEN}" "${INDEX_API}/raw?ref=master" -o current.json
-    jq --arg name "$MACOS_ASSET_NAME" --arg url "$PKG_URL" --arg sha "$MAC_SHA" --argjson size "$MAC_SIZE" '
-      .launcher.assets = ([.launcher.assets[] | select(.platform != "macos" and .name != $name)]
-        + [{name:$name, platform:"macos", size:$size, sha256:$sha, url:$url}])
+    jq --slurpfile mirrored mirrored_assets.jsonl '
+      ($mirrored | map(.name)) as $names
+      | .launcher.assets = ([.launcher.assets[] | select(.name as $n | ($names | index($n)) | not)] + $mirrored)
       | .generated_at = (now | todate)' current.json > new.json
-    jq -n --rawfile c new.json --arg msg "Add macOS launcher ${CI_COMMIT_TAG}" \
+    jq -n --rawfile c new.json --arg msg "Add mirrored launcher builds ${CI_COMMIT_TAG}" \
       '{content:$c, commit_message:$msg, branch:"master"}' > body.json
     STATUS=$(curl -s -o resp.json -w "%{http_code}" -X PUT -H "PRIVATE-TOKEN: ${LAUNCHER_INDEX_TOKEN}" \
       -H "Content-Type: application/json" "${INDEX_API}" -d @body.json)
@@ -267,4 +308,4 @@ publish-macos:
         -H "Content-Type: application/json" "${INDEX_API}" -d @body.json)
       if [ "$STATUS2" != "201" ]; then echo "PUT=$STATUS POST=$STATUS2"; cat resp.json; exit 1; fi
     fi
-    echo "macOS-ассет ${CI_COMMIT_TAG} опубликован: ${PKG_URL} (${MAC_SIZE} байт, sha256 ${MAC_SHA})"
+    echo "Зеркальные ассеты ${CI_COMMIT_TAG} прописаны в индекс"
