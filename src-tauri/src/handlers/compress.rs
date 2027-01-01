@@ -1958,7 +1958,7 @@ mod tests {
       "addons/ci/build-all.ps1", "addons/ci/package.sh", "addons/cmake/GwPlugin.cmake",
       "addons/sdk/include/gwp/gwp_api.h", "addons/sdk/include/gwp/gwp.hpp",
       "addons/shared/gw_shared/include/gw/shared/data_bus.hpp",
-      "addons/demo/CMakeLists.txt", "addons/demo/bin/demo.dll", "addons/demo/src/demo.cpp",
+      "addons/demo/AGENTS.md", "addons/demo/CMakeLists.txt", "addons/demo/bin/demo.dll", "addons/demo/src/demo.cpp",
       "addons/demo/src/start.script",
       "addons/examples/sample/addon.ltx", "addons/examples/sample/CMakeLists.txt",
       "addons/examples/sample/src/sample.cpp",

@@ -153,7 +153,8 @@ pub const SHIPPED_ADDON_SDK_PATTERNS: &[&str] = &[
   "addons/sdk/**",
   // Shared code of the plugins (headers, compiled into every plugin)
   "addons/shared/**",
-  // Every addon that has a plugin: its build file, its sources; the manifests of the samples as well
+  // Every addon in the folder: its build file, its sources and the development guide; the manifests of the samples
+  "addons/*/AGENTS.md",
   "addons/*/CMakeLists.txt",
   "addons/*/src/**",
   "addons/examples/*/*.ltx",
@@ -230,7 +231,9 @@ mod tests {
       "addons/sdk/include/gwp/gwp.hpp",
       "addons/sdk/README.md",
       "addons/shared/gw_shared/include/gw/shared/data_bus.hpp",
+      "addons/gw_npc/AGENTS.md",
       "addons/gw_npc/CMakeLists.txt",
+      "addons/examples/gw_sample_hello/AGENTS.md",
       "addons/gw_npc/src/gw_npc.cpp",
       "addons/gw_npc/src/state_mgr/state_mgr.h",
       "addons/examples/gw_sample_hello/CMakeLists.txt",

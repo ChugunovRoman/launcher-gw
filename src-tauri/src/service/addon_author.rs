@@ -68,8 +68,10 @@ const RESERVED_IDS: [&str; 7] = ["gw_eoc", "gw_npc", "gw_release", "gw_native", 
 /// `desktop.ini`, `Thumbs.db` (written by Windows Explorer) are never a part of an addon either. Compared in lower case.
 pub const EXCLUDED_DIRS: [&str; 6] = [".git", ".github", "catalog", ".gw_merge", ".vscode", ".idea"];
 /// `bump.sh` — the release helper of the author (catalog/template/bump.sh): an OS script, never a part of the package.
-pub const EXCLUDED_FILES: [&str; 8] =
-  [".gitignore", ".gitattributes", ".gitmodules", crate::service::addon_install::MARKER_FILE, ".git", "desktop.ini", "thumbs.db", "bump.sh"];
+/// `AGENTS.md` — the development guide of the addon (agents and people) next to addon.ltx: a document of the repo, not
+/// a file of the addon.
+pub const EXCLUDED_FILES: [&str; 9] =
+  [".gitignore", ".gitattributes", ".gitmodules", crate::service::addon_install::MARKER_FILE, ".git", "desktop.ini", "thumbs.db", "bump.sh", "agents.md"];
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Findings
