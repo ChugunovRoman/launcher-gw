@@ -1409,9 +1409,41 @@ pub(crate) mod tests {
     let header = "/* Plugin API version. */\n#define GWP_API_VERSION_MAJOR 0u\n#define GWP_API_VERSION_MINOR 1u\n#define GWP_API_VERSION_PATCH 0u\n#define GWP_MAKE_VERSION(a) x\n";
     assert_eq!(parse_gwp_api_header(header).as_deref(), Some("0.1.0"));
     assert_eq!(parse_gwp_api_header("#define GWP_API_VERSION_MAJOR 1\n"), None);
-    let real = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../xray-16/src/xrAddonHost/include/gwp/gwp_api.h");
-    if let Ok(text) = std::fs::read_to_string(real) {
-      assert!(parse_gwp_api_header(&text).is_some());
+    let sibling = |rel: &str| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(rel);
+    // A checkout may normalize line endings on its own (a Windows one: CRLF): the content is what is compared
+    let lf = |rel: &str| {
+      std::fs::read(sibling(rel))
+        .ok()
+        .map(|bytes| bytes.into_iter().filter(|b| *b != b'\r').collect::<Vec<u8>>())
+    };
+    let engine = lf("xray-16/src/xrAddonHost/include/gwp/gwp_api.h");
+    let shipped = lf("GlobalWar/addons/sdk/include/gwp/gwp_api.h");
+    if let Some(text) = &engine {
+      assert!(parse_gwp_api_header(&String::from_utf8_lossy(text)).is_some());
+    }
+    if let Some(text) = &shipped {
+      assert!(
+        parse_gwp_api_header(&String::from_utf8_lossy(text)).is_some(),
+        "the SDK copy shipped with the game names its Plugin API version"
+      );
+    }
+    // The addons folder ships a copy of the engine's Plugin API headers: it must not lag behind the engine
+    // (`GlobalWar/addons/ci/sync-sdk.ps1`).
+    if let (Some(engine_text), Some(shipped_text)) = (engine, shipped) {
+      assert!(
+        engine_text == shipped_text,
+        "GlobalWar/addons/sdk/include/gwp/gwp_api.h differs from xray-16: run addons/ci/sync-sdk.ps1"
+      );
+      let hpp = |rel: &str| lf(rel);
+      if let (Some(engine_hpp), Some(shipped_hpp)) = (
+        hpp("xray-16/src/xrAddonHost/include/gwp/gwp.hpp"),
+        hpp("GlobalWar/addons/sdk/include/gwp/gwp.hpp"),
+      ) {
+        assert!(
+          engine_hpp == shipped_hpp,
+          "GlobalWar/addons/sdk/include/gwp/gwp.hpp differs from xray-16: run addons/ci/sync-sdk.ps1"
+        );
+      }
     }
   }
 }

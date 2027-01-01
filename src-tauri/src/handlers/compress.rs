@@ -1209,6 +1209,31 @@ pub async fn extract_archive(
   .map_err(|e| e.to_string())?
 }
 
+/// The masks of a game release, a patch and the addon packs of the workshop: [`crate::utils::exclude::game_patterns`]
+/// plus the developer files of the mod's checkout. The checkout of `addons/` (a native plugin SDK) is masked down to
+/// what does not ship with the game: its sources, CMake setup, shared code and samples ship, and win over the masks
+/// ([`crate::utils::exclude::shipped_addon_sdk`]).
+pub(crate) fn package_patterns(root: &Path, extra: &[String]) -> Vec<String> {
+  let mut masks = crate::utils::exclude::game_patterns(extra);
+  masks.extend([
+    "CLAUDE.md", "AGENTS.md", "hear*.ltx", "pr50gw.ltx", "ucl_tracy.ltx",
+    "appdata/addons", "appdata/addons_merged", "appdata/level_packs", "appdata/saves",
+    "appdata/hear*", "appdata/ucl_tracy",
+  ].map(str::to_owned));
+  let addons = root.join("addons");
+  if addons.join("CMakePresets.json").is_file() && addons.join("CMakeLists.txt").is_file() {
+    // The SDK of the addons (sources, CMake setup, shared code, samples) ships with the game so a player can build
+    // the addons from the sources of the game (`utils::exclude::shipped_addon_sdk` wins over the masks). Only what
+    // no mask covers stays out here: the archives the addons CI builds, the developer test addons and the compiled
+    // libraries of the samples (the samples ship as sources; the engine loads them with `-addon_dir`).
+    for name in ["dist", "releases", "tests"] {
+      masks.push(format!("addons/{name}"));
+    }
+    masks.push("addons/examples/*/bin".to_owned());
+  }
+  masks
+}
+
 /// The files of a pack (`src_dir` without what the exclude masks match) as
 /// `(source, path in the archive, size)` with their total size, and its
 /// official addons (11 §8.2, §8.6): their markers `source = game` are among
@@ -1225,29 +1250,10 @@ pub async fn extract_archive(
 /// A folder of development inside `src_dir` that `appdata\addons.ltx` links
 /// by `path` is never packed, whatever the masks and `include_catalog` say
 /// (noted in [`OfficialAddons::warnings`]).
+///
+/// The sources and build files of the addons SDK are packed whatever the masks say
+/// ([`crate::utils::exclude::shipped_addon_sdk`]): a player builds the addons from the sources of the game.
 #[allow(clippy::type_complexity)]
-// The development checkout also contains a native plugin SDK and local
-// fsgame profiles. Do not treat arbitrary directories of a mod as SDK files.
-pub(crate) fn package_patterns(root: &Path, extra: &[String]) -> Vec<String> {
-  let mut masks = crate::utils::exclude::game_patterns(extra);
-  masks.extend([
-    "CLAUDE.md", "AGENTS.md", "hear*.ltx", "pr50gw.ltx", "ucl_tracy.ltx",
-    "appdata/addons", "appdata/addons_merged", "appdata/level_packs", "appdata/saves",
-    "appdata/hear*", "appdata/ucl_tracy",
-  ].map(str::to_owned));
-  let addons = root.join("addons");
-  if addons.join("CMakePresets.json").is_file() && addons.join("CMakeLists.txt").is_file() {
-    for name in ["ci", "cmake", "dist", "examples", "releases", "shared", "tests"] {
-      if !addons.join(name).join("addon.ltx").is_file() {
-        masks.push(format!("addons/{name}"));
-      }
-    }
-    masks.extend(["addons/CMakePresets.json", "addons/README.md",
-      "addons/*/src/*.cpp", "addons/*/src/*.h", "addons/*/src/*.hpp"].map(str::to_owned));
-  }
-  masks
-}
-
 fn collect_pack_files(src_dir: &Path, exclude: &[String], include_catalog: bool) -> Result<(Vec<(PackSource, PathBuf, u64)>, u64, OfficialAddons), String> {
   let mut builder = GlobSetBuilder::new();
   for pattern in exclude {
@@ -1271,7 +1277,7 @@ fn collect_pack_files(src_dir: &Path, exclude: &[String], include_catalog: bool)
     match e.path().strip_prefix(src_dir) {
       Ok(rel) => {
         !crate::service::install::reserved(rel)
-          && !setter.is_match(rel)
+          && (!setter.is_match(rel) || crate::utils::exclude::shipped_addon_sdk(rel))
           && !layout.is_linked(rel)
           && (include_catalog || !catalog_installed(e.path(), rel, layout.root.as_deref()))
       }
@@ -1939,22 +1945,42 @@ mod tests {
     fs::remove_dir_all(root).unwrap();
   }
 
+  /// The addons SDK (sources, CMake setup, shared code, samples) ships with the game so a player builds the addons
+  /// from the sources of the game; build outputs, the developer folders and what the masks cut stay out.
   #[test]
   fn development_files_stay_out_of_the_game() {
     let dir = temp_pack_dir("checkout");
     scopeguard::defer! { let _ = fs::remove_dir_all(&dir); };
-    let assets = ["fsgame.ltx", "addons/tests/addon.ltx", "addons/demo/bin/demo.dll", "addons/demo/src/start.script"];
-    for name in assets.into_iter().chain(["addons/CMakeLists.txt", "addons/CMakePresets.json",
-      "addons/dist/debug.zip", "addons/examples/sample/addon.ltx", "addons/demo/src/demo.cpp",
-      "pr50gw.ltx", "appdata/addons_merged/stale.script", "CLAUDE.md"]) {
+    let assets = [
+      "fsgame.ltx",
+      // the addons SDK
+      "addons/README.md", "addons/CMakeLists.txt", "addons/CMakePresets.json",
+      "addons/ci/build-all.ps1", "addons/ci/package.sh", "addons/cmake/GwPlugin.cmake",
+      "addons/sdk/include/gwp/gwp_api.h", "addons/sdk/include/gwp/gwp.hpp",
+      "addons/shared/gw_shared/include/gw/shared/data_bus.hpp",
+      "addons/demo/CMakeLists.txt", "addons/demo/bin/demo.dll", "addons/demo/src/demo.cpp",
+      "addons/demo/src/start.script",
+      "addons/examples/sample/addon.ltx", "addons/examples/sample/CMakeLists.txt",
+      "addons/examples/sample/src/sample.cpp",
+    ];
+    let excluded = [
+      // development folders and build outputs of the SDK
+      "addons/tests/addon.ltx", "addons/tests/sample/src/a.cpp", "addons/build/demo/src/demo.obj",
+      "addons/.zig/zig.exe", "addons/dist/debug.zip", "addons/releases/plugins.zip",
+      "addons/examples/sample/bin/windows/x64/sample.dll", "addons/demo/src/demo.pdb",
+      // developer files of the mod
+      "pr50gw.ltx", "appdata/addons_merged/stale.script", "CLAUDE.md",
+    ];
+    for name in assets.into_iter().chain(excluded) {
       let p = dir.join(name);
       fs::create_dir_all(p.parent().unwrap()).unwrap();
       fs::write(p, b"").unwrap();
     }
     let (files, _, _) = collect_pack_files(&dir, &package_patterns(&dir, &[]), false).unwrap();
     let names = pack_names(&files);
+    for name in assets { assert!(names.iter().any(|x| x == name), "{name} must be packed: {names:?}"); }
+    for name in excluded { assert!(!names.iter().any(|x| x == name), "{name} must stay out: {names:?}"); }
     assert_eq!(names.len(), assets.len(), "{names:?}");
-    for name in assets { assert!(names.iter().any(|x| x.replace('\\', "/") == name)); }
   }
 
   fn temp_pack_dir(tag: &str) -> PathBuf {

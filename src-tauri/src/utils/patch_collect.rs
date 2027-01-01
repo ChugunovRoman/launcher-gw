@@ -891,7 +891,12 @@ fn diff_fe_default_config(repo: &git2::Repository, delta: &git2::DiffDelta<'_>) 
 }
 
 fn excluded(set: Option<&GlobSet>, rel: &Path) -> bool {
-  crate::service::install::reserved(rel) || set.is_some_and(|s| rel.ancestors().any(|p| s.is_match(p)))
+  crate::service::install::reserved(rel)
+    || set.is_some_and(|s| {
+      // A file of the addons SDK ships over the mask that matches it (`*.txt` of the defaults drops every
+      // CMakeLists.txt of the SDK — `utils::exclude::shipped_addon_sdk`); a masked folder above it still cuts.
+      rel.ancestors().any(|p| s.is_match(p) && !crate::utils::exclude::shipped_addon_sdk(p))
+    })
 }
 
 fn stage_plugin_bins(root: &Path, patch: &Path, tree: &git2::Tree, diff: &git2::Diff, masks: Option<&GlobSet>) -> Result<u32> {
@@ -1304,6 +1309,44 @@ mod tests {
     assert!(set.is_match(Path::new("gamedata/levels/aver/.git/config")));
     assert!(set.is_match(Path::new("appdata/logs/x.log")));
     assert!(!set.is_match(Path::new("gamedata/levels/aver/level.ltx")));
+  }
+
+  /// The addons SDK ships with a patch as it does with a release: its sources and build files win over the masks,
+  /// the developer folders and the build outputs of the SDK do not.
+  #[test]
+  fn the_addon_sdk_passes_the_masks_of_a_patch() {
+    let source = temp_root("sdk");
+    fs::create_dir_all(source.join("addons")).unwrap();
+    fs::write(source.join("addons/CMakeLists.txt"), b"#").unwrap();
+    fs::write(source.join("addons/CMakePresets.json"), b"{}").unwrap();
+    let set = build_exclude_set(&crate::handlers::compress::package_patterns(&source, &[])).unwrap();
+    let ex = |rel: &str| excluded(set.as_ref(), Path::new(rel));
+
+    for rel in [
+      "addons/CMakeLists.txt",
+      "addons/CMakePresets.json",
+      "addons/ci/package.sh",
+      "addons/cmake/GwPlugin.cmake",
+      "addons/shared/gw_shared/include/gw/shared/data_bus.hpp",
+      "addons/gw_npc/CMakeLists.txt",
+      "addons/gw_npc/src/gw_npc.cpp",
+      "addons/examples/gw_sample_hello/src/gw_sample_hello.cpp",
+    ] {
+      assert!(!ex(rel), "{rel} ships with the patch");
+    }
+    for rel in [
+      "addons/tests/test_entry/addon.ltx",
+      "addons/tests/test_entry/src/a.cpp",
+      "addons/build/x/src/a.cpp",
+      "addons/.zig/zig.exe",
+      "addons/dist/gw_addons_bin.zip",
+      "addons/releases/plugins.zip",
+      "addons/examples/gw_sample_hello/bin/windows/x64/gw_sample_hello.dll",
+      "addons/gw_npc/src/x.pdb",
+    ] {
+      assert!(ex(rel), "{rel} stays out of the patch");
+    }
+    let _ = fs::remove_dir_all(&source);
   }
 
   /// Every save-breaking marker must match its intended spelling and ignore

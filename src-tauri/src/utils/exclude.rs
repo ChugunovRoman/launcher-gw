@@ -135,9 +135,60 @@ pub fn default_set() -> GlobSet {
   build_set(&with_defaults(&[])).unwrap_or_else(|_| GlobSet::empty())
 }
 
+/// Sources, headers and build files of the addons SDK that ship with the game (a release archive and a patch alike):
+/// the player builds the addons from the sources of the game, the releases used to carry the compiled libraries only.
+/// They win over the exclude masks of a pack — `*.txt` of [`DEFAULT_EXCLUDE_PATTERNS`] would drop every
+/// `CMakeLists.txt` of the SDK, `*.sh` the build scripts of `addons/ci/`. Build outputs of the SDK
+/// (`addons/build`, `addons/.zig*`, the `bin/` of the samples) and the developer folders (`addons/dist`,
+/// `addons/releases`, `addons/tests`) are not here and stay masked.
+pub const SHIPPED_ADDON_SDK_PATTERNS: &[&str] = &[
+  // The manual of the SDK and its superbuild
+  "addons/README.md",
+  "addons/CMakeLists.txt",
+  "addons/CMakePresets.json",
+  // Local build scripts and cross-compilation toolchains
+  "addons/ci/**",
+  "addons/cmake/**",
+  // The Plugin API headers (gwp/gwp_api.h, gwp/gwp.hpp): a copy of the engine's, so the addons build without it
+  "addons/sdk/**",
+  // Shared code of the plugins (headers, compiled into every plugin)
+  "addons/shared/**",
+  // Every addon that has a plugin: its build file, its sources; the manifests of the samples as well
+  "addons/*/CMakeLists.txt",
+  "addons/*/src/**",
+  "addons/examples/*/*.ltx",
+];
+
+/// What never ships, even inside the SDK folders: build outputs a developer's tool leaves next to the sources
+/// (symbols, objects, archives), the repository/editor state and the developer-only folders of the SDK
+/// (`addons/build`, the zig toolchain of `addons/.zig`, the archives of `addons/dist` and `addons/releases`, the test
+/// addons of `addons/tests`, the compiled libraries of the samples).
+pub const NEVER_SHIPPED_PATTERNS: &[&str] = &[
+  "*.pdb", "*.obj", "*.o", "*.a", "*.lib", "*.exp", "*.ilk", "*.log", "*.tmp", "*~",
+  "*.git", "*.git/**", ".git*", "*/.git*", ".vs", ".vs/**", "*/.vs/**", ".vscode", ".vscode/**", "*/.vscode/**",
+  "addons/build", "addons/build/**", "addons/.zig*", "addons/dist", "addons/dist/**",
+  "addons/releases", "addons/releases/**", "addons/tests", "addons/tests/**",
+  "addons/examples/*/bin", "addons/examples/*/bin/**",
+];
+
+/// Whether `rel` (relative to the packed folder) is a file of the addons SDK that always goes into the archive,
+/// whatever the exclude masks say: see [`SHIPPED_ADDON_SDK_PATTERNS`] and [`NEVER_SHIPPED_PATTERNS`].
+pub fn shipped_addon_sdk(rel: &std::path::Path) -> bool {
+  static SETS: std::sync::LazyLock<(GlobSet, GlobSet)> = std::sync::LazyLock::new(|| {
+    let build = |patterns: &[&str]| {
+      let patterns: Vec<String> = patterns.iter().map(|p| p.to_string()).collect();
+      build_set(&patterns).unwrap_or_else(|_| GlobSet::empty())
+    };
+    (build(SHIPPED_ADDON_SDK_PATTERNS), build(NEVER_SHIPPED_PATTERNS))
+  });
+  SETS.0.is_match(rel) && !SETS.1.is_match(rel)
+}
+
+
 #[cfg(test)]
 mod tests {
   use super::*;
+  use std::path::Path;
 
   #[test]
   fn the_defaults_stay_whatever_the_view_sends() {
@@ -159,5 +210,48 @@ mod tests {
     assert!(set.is_match("bin/xrCore.pdb"));
     assert!(!set.is_match("gamedata/levels/aver/level.ltx"), "game data is packed");
     assert!(!set.is_match("gamedata/scripts/axr_main.script"));
+  }
+
+  /// The addons SDK ships with the game: its build files win over `*.txt`/`*.sh` of the defaults, while build
+  /// outputs and the developer folders are not part of it.
+  #[test]
+  fn the_addon_sdk_ships_over_the_masks() {
+    let masks = default_set();
+    assert!(masks.is_match("addons/CMakeLists.txt"), "`*.txt` drops the builders by itself");
+    for rel in [
+      "addons/README.md",
+      "addons/CMakeLists.txt",
+      "addons/CMakePresets.json",
+      "addons/ci/build-all.ps1",
+      "addons/ci/package.sh",
+      "addons/cmake/GwPlugin.cmake",
+      "addons/cmake/toolchains/zig.cmake",
+      "addons/sdk/include/gwp/gwp_api.h",
+      "addons/sdk/include/gwp/gwp.hpp",
+      "addons/sdk/README.md",
+      "addons/shared/gw_shared/include/gw/shared/data_bus.hpp",
+      "addons/gw_npc/CMakeLists.txt",
+      "addons/gw_npc/src/gw_npc.cpp",
+      "addons/gw_npc/src/state_mgr/state_mgr.h",
+      "addons/examples/gw_sample_hello/CMakeLists.txt",
+      "addons/examples/gw_sample_hello/addon.ltx",
+      "addons/examples/gw_sample_hello/src/gw_sample_hello.cpp",
+      "addons/examples/gw_sample_config/settings.ltx",
+    ] {
+      assert!(shipped_addon_sdk(Path::new(rel)), "{rel} belongs to the shipped addons SDK");
+    }
+    for rel in [
+      "addons/build/x/src/a.cpp",
+      "addons/.zig/zig.exe",
+      "addons/dist/gw_addons_bin.zip",
+      "addons/releases/plugins.zip",
+      "addons/tests/test_entry/addon.ltx",
+      "addons/examples/gw_sample_hello/bin/windows/x64/gw_sample_hello.dll",
+      "addons/gw_npc/src/x.pdb",
+      "addons/gw_npc/.gitignore",
+      "gamedata/scripts/axr_main.script",
+    ] {
+      assert!(!shipped_addon_sdk(Path::new(rel)), "{rel} is not the shipped addons SDK");
+    }
   }
 }
